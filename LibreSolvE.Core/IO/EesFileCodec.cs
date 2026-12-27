@@ -19,6 +19,18 @@ public enum EesContainerKind
 }
 
 /// <summary>
+/// Decoded F-Chart binary Variable Info record (stored in 338-byte contiguous slots starting at tail[2076]
+/// in v11/v12 .EES and .EEZ files).
+/// </summary>
+public sealed record EesVariableInfo(
+    string Name,
+    double StoredValue,
+    double Guess,
+    double Lower,
+    double Upper,
+    string Units);
+
+/// <summary>
 /// Preserves the native binary F-Chart .EES / .EEZ envelope alongside the editable Equations Window
 /// text so LibreSolvE can natively read, solve, modify, and save real F-Chart .EES and .EEZ files
 /// without corrupting their binary headers, plots, tables, or diagram windows.
@@ -30,6 +42,10 @@ public sealed class EesDocumentEnvelope
     public string? SourcePath { get; init; }
     public string? EesVersion { get; init; }
     public string? ImplicitUnitSystemDirective { get; init; }
+
+    // Decoded Variable Info (guesses, bounds, units) & table titles from the binary tail
+    public List<EesVariableInfo> VariableInfos { get; init; } = new();
+    public List<string> EmbeddedTableNames { get; init; } = new();
 
     // Preserved binary metadata for lossless round-trip modification of F-Chart .EES / .EEZ
     public byte[]? BinaryHeader16 { get; init; }
@@ -51,6 +67,38 @@ public sealed class EesDocumentEnvelope
             return ImplicitUnitSystemDirective + "\n" + EquationsText;
         }
         return EquationsText;
+    }
+
+    /// <summary>
+    /// Applies decoded F-Chart binary Variable Info (initial guesses, lower/upper bounds, display units)
+    /// into LseRunOptions without overwriting explicit user overrides.
+    /// </summary>
+    public void ApplyToRunOptions(LseRunOptions options)
+    {
+        if (VariableInfos.Count == 0) return;
+        options.VariableUnitDefaults ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var vi in VariableInfos)
+        {
+            if (string.IsNullOrWhiteSpace(vi.Name)) continue;
+            bool hasExisting = options.SolverSettings.AllVariableSettings.TryGetValue(vi.Name, out var existing);
+
+            // Prefer non-sentinel Guess; fallback to StoredValue if Guess is missing/sentinel (-9999)
+            double guess = double.IsFinite(vi.Guess) && Math.Abs(vi.Guess + 9999.0) > 1e-6
+                ? vi.Guess
+                : (double.IsFinite(vi.StoredValue) && Math.Abs(vi.StoredValue + 9999.0) > 1e-6 ? vi.StoredValue : double.NaN);
+
+            if (double.IsFinite(guess) && (!hasExisting || !existing!.HasGuessValue))
+                options.SolverSettings.SetGuessValue(vi.Name, guess);
+
+            double? lo = double.IsFinite(vi.Lower) ? vi.Lower : null;
+            double? hi = double.IsFinite(vi.Upper) ? vi.Upper : null;
+            if ((lo.HasValue || hi.HasValue) && (!hasExisting || (!existing!.HasLowerBound && !existing.HasUpperBound)))
+                options.SolverSettings.SetBounds(vi.Name, lo, hi);
+
+            if (!string.IsNullOrWhiteSpace(vi.Units) && vi.Units != "-" && !options.VariableUnitDefaults.ContainsKey(vi.Name))
+                options.VariableUnitDefaults[vi.Name] = vi.Units;
+        }
     }
 }
 
@@ -172,6 +220,8 @@ public static class EesFileCodec
                 SourcePath = sourcePath,
                 EesVersion = innerEnv.EesVersion,
                 ImplicitUnitSystemDirective = innerEnv.ImplicitUnitSystemDirective,
+                VariableInfos = innerEnv.VariableInfos,
+                EmbeddedTableNames = innerEnv.EmbeddedTableNames,
                 BinaryHeader16 = innerEnv.BinaryHeader16,
                 BinaryPayloadWasRtf = innerEnv.BinaryPayloadWasRtf,
                 BinaryPayloadHadNullTerminator = innerEnv.BinaryPayloadHadNullTerminator,
@@ -214,6 +264,7 @@ public static class EesFileCodec
             }
 
             string? implicitUnitSys = DecodeImplicitUnitSystem(tail);
+            var (varInfos, tableNames) = DecodeBinaryVariableInfosAndTables(tail);
             return new EesDocumentEnvelope
             {
                 Kind = EesContainerKind.BinaryEes,
@@ -221,6 +272,8 @@ public static class EesFileCodec
                 SourcePath = sourcePath,
                 EesVersion = version,
                 ImplicitUnitSystemDirective = implicitUnitSys,
+                VariableInfos = varInfos,
+                EmbeddedTableNames = tableNames,
                 BinaryHeader16 = header16,
                 BinaryPayloadWasRtf = isRtf,
                 BinaryPayloadHadNullTerminator = hadNull,
@@ -332,7 +385,106 @@ public static class EesFileCodec
             : (tail[2] == 1 ? "bar" : tail[2] == 2 ? "MPa" : "kPa");
         string energy = isEng ? "Btu" : "kJ";
         string basis = tail[3] == 1 ? "molar" : "mass";
-        return $"$UnitSystem {sys} {temp} {press} {energy} {basis}";
+        string trig = "";
+        if (tail.Length >= 16)
+        {
+            double trigScale = ReadExt80(tail.AsSpan(6, 10));
+            if (Math.Abs(trigScale - Math.PI / 180.0) < 1e-4) trig = " Deg";
+            else if (Math.Abs(trigScale - 1.0) < 1e-4) trig = " Rad";
+        }
+        return $"$UnitSystem {sys} {temp} {press} {energy} {basis}{trig}";
+    }
+
+    // 10-byte sentinel repeated 3x right before the contiguous 338-byte Variable Info records at tail[2076]
+    private static readonly byte[] VarInfoSentinel10 = { 0xC7, 0x79, 0x07, 0xEA, 0xE3, 0x1B, 0x3C, 0xA4, 0x12, 0xB3 };
+
+    /// <summary>
+    /// Decodes an 80-bit x87 IEEE extended-precision floating-point number (Delphi Extended).
+    /// Values with magnitude >= 1e300 (F-Chart's +/-1e1000 sentinel bounds) map cleanly to +/-Infinity.
+    /// </summary>
+    internal static double ReadExt80(ReadOnlySpan<byte> b)
+    {
+        if (b.Length < 10) return double.NaN;
+        ulong mant = BinaryPrimitives.ReadUInt64LittleEndian(b[..8]);
+        ushort se = BinaryPrimitives.ReadUInt16LittleEndian(b.Slice(8, 2));
+        double sign = (se & 0x8000) != 0 ? -1.0 : 1.0;
+        int exp = se & 0x7FFF;
+        if (exp == 0 && mant == 0) return 0.0;
+        if (exp == 0x7FFF) return sign * double.PositiveInfinity;
+        int e2 = exp - 16383;
+        if (e2 > 996) return sign * double.PositiveInfinity; // > ~1e300 -> unbounded
+        if (e2 < -1022) return 0.0;
+        double frac = mant / (double)(1UL << 63);
+        return sign * frac * Math.Pow(2.0, e2);
+    }
+
+    private static (List<EesVariableInfo> VarInfos, List<string> TableNames) DecodeBinaryVariableInfosAndTables(byte[] tail)
+    {
+        var varInfos = new List<EesVariableInfo>();
+        var tableNames = new List<string>();
+        if (tail.Length < 2076 + 110) return (varInfos, tableNames);
+
+        // Verify the 10-byte F-Chart sentinel immediately preceding tail[2076]
+        if (!tail.AsSpan(2066, 10).SequenceEqual(VarInfoSentinel10))
+            return (varInfos, tableNames);
+
+        int pos = 2076;
+        const int Stride = 338;
+        while (pos + 110 <= tail.Length)
+        {
+            byte nlen = tail[pos];
+            if (nlen == 0 || nlen > 30) break;
+            bool asciiOk = true;
+            for (int k = 1; k <= nlen; k++)
+            {
+                byte ch = tail[pos + k];
+                if (ch < 0x20 || ch > 0x7E) { asciiOk = false; break; }
+            }
+            if (!asciiOk) break;
+
+            string name = Encoding.ASCII.GetString(tail, pos + 1, nlen).Trim();
+            double stored = ReadExt80(tail.AsSpan(pos + 31, 10));
+            double guess = ReadExt80(tail.AsSpan(pos + 41, 10));
+            double lower = ReadExt80(tail.AsSpan(pos + 51, 10));
+            double upper = ReadExt80(tail.AsSpan(pos + 61, 10));
+            byte ulen = tail[pos + 77];
+            string units = "";
+            if (ulen > 0 && ulen <= 30 && pos + 78 + ulen <= tail.Length)
+            {
+                bool uOk = true;
+                for (int k = 0; k < ulen; k++)
+                {
+                    byte ch = tail[pos + 78 + k];
+                    if (ch < 0x20 || ch > 0x7E) { uOk = false; break; }
+                }
+                if (uOk) units = Encoding.ASCII.GetString(tail, pos + 78, ulen).Trim();
+            }
+
+            if (!string.IsNullOrWhiteSpace(name))
+                varInfos.Add(new EesVariableInfo(name, stored, guess, lower, upper, units));
+
+            pos += Stride;
+        }
+
+        // Scan immediately following table section for Pascal ShortString "Table N" titles
+        if (pos + 64 < tail.Length)
+        {
+            int scanEnd = Math.Min(tail.Length - 8, pos + 2048);
+            for (int p = pos; p < scanEnd; p++)
+            {
+                byte tl = tail[p];
+                if (tl >= 5 && tl <= 30 && p + 1 + tl <= tail.Length &&
+                    tail[p + 1] == (byte)'T' && tail[p + 2] == (byte)'a' &&
+                    tail[p + 3] == (byte)'b' && tail[p + 4] == (byte)'l' && tail[p + 5] == (byte)'e')
+                {
+                    string tName = Encoding.ASCII.GetString(tail, p + 1, tl).Trim();
+                    if (!tableNames.Contains(tName, StringComparer.OrdinalIgnoreCase))
+                        tableNames.Add(tName);
+                }
+            }
+        }
+
+        return (varInfos, tableNames);
     }
 
     private static byte[] BuildDefaultHeader16(string version)

@@ -21,7 +21,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "2.2.0";
+    private const string AppVersion = "2.3.0";
 
     public static int Main(string[] args)
     {
@@ -164,9 +164,9 @@ internal static class Program
             if (env.Kind == EesContainerKind.EngineeringSuiteRis)
                 AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
             else if (env.Kind == EesContainerKind.BinaryEes)
-                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded binary F-Chart .EES (version {Markup.Escape(env.EesVersion ?? "unknown")}).");
+                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded binary F-Chart .EES (version {Markup.Escape(env.EesVersion ?? "unknown")}, {env.VariableInfos.Count} Variable Info records).");
             else if (env.Kind == EesContainerKind.CompressedEez)
-                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded compressed F-Chart .EEZ (inner {Markup.Escape(env.EezInnerEntryName ?? ".EES")}, version {Markup.Escape(env.EesVersion ?? "unknown")}).");
+                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded compressed F-Chart .EEZ (inner {Markup.Escape(env.EezInnerEntryName ?? ".EES")}, version {Markup.Escape(env.EesVersion ?? "unknown")}, {env.VariableInfos.Count} Variable Info records).");
         }
         if (overrides.Count > 0)
             source = ApplyVariableOverrides(source, overrides);
@@ -178,6 +178,7 @@ internal static class Program
             FailOnUnitMismatch = strictUnits,
             AutoUnits = autoUnits
         };
+        env.ApplyToRunOptions(options);
 
         var result = LseEngine.Run(source, options);
 
@@ -723,8 +724,12 @@ internal static class Program
                     ? (srcEl.GetString() ?? "")
                     : "";
                 string? file = root.TryGetProperty("file", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
+                EesDocumentEnvelope? serveEnv = null;
                 if (string.IsNullOrEmpty(source) && !string.IsNullOrEmpty(file) && File.Exists(file))
-                    source = EesFileCodec.Load(file).GetEffectiveSource();
+                {
+                    serveEnv = EesFileCodec.Load(file);
+                    source = serveEnv.GetEffectiveSource();
+                }
 
                 var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                 if (root.TryGetProperty("overrides", out var ovEl) && ovEl.ValueKind == JsonValueKind.Object)
@@ -748,13 +753,15 @@ internal static class Program
                     ? bdEl.GetString()
                     : (!string.IsNullOrEmpty(file) ? Path.GetDirectoryName(Path.GetFullPath(file)) : null);
 
-                var res = LseEngine.Run(source, new LseRunOptions
+                var serveOpts = new LseRunOptions
                 {
                     SolverSettings = solverSettings,
                     BaseDirectory = baseDir,
                     AutoUnits = autoUnits,
                     FailOnUnitMismatch = strictUnits
-                });
+                };
+                serveEnv?.ApplyToRunOptions(serveOpts);
+                var res = LseEngine.Run(source, serveOpts);
 
                 if (!res.Succeeded || res.Store == null)
                 {

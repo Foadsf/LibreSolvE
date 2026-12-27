@@ -41,6 +41,28 @@ public sealed record BlockRowItem(int Index, int Size, string Method, int Iterat
 public sealed record ResidualRowItem(int Line, string Residual, string Equation);
 public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
 
+public sealed class VariableInfoRowItem : ViewModelBase
+{
+    public string Name { get; }
+    private string _guess = "1";
+    public string Guess { get => _guess; set => SetProperty(ref _guess, value); }
+    private string _lower = "-inf";
+    public string Lower { get => _lower; set => SetProperty(ref _lower, value); }
+    private string _upper = "inf";
+    public string Upper { get => _upper; set => SetProperty(ref _upper, value); }
+    private string _units = "";
+    public string Units { get => _units; set => SetProperty(ref _units, value); }
+
+    public VariableInfoRowItem(string name, string guess = "1", string lower = "-inf", string upper = "inf", string units = "")
+    {
+        Name = name;
+        _guess = guess;
+        _lower = lower;
+        _upper = upper;
+        _units = units;
+    }
+}
+
 public partial class MainWindowViewModel : ViewModelBase
 {
     private Window? _window;
@@ -69,12 +91,27 @@ public partial class MainWindowViewModel : ViewModelBase
     public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
 
     // Clean segmented sub-views (eliminates 9-tab bloat)
+    private bool _showSolutionTable = true;
+    public bool ShowSolutionTable { get => _showSolutionTable; set => SetProperty(ref _showSolutionTable, value); }
+    private bool _showVariableInfo;
+    public bool ShowVariableInfo { get => _showVariableInfo; set => SetProperty(ref _showVariableInfo, value); }
+
     private bool _showFormattedMath = true;
     public bool ShowFormattedMath { get => _showFormattedMath; set => SetProperty(ref _showFormattedMath, value); }
     private bool _showBlocksMath;
     public bool ShowBlocksMath { get => _showBlocksMath; set => SetProperty(ref _showBlocksMath, value); }
     private bool _showIntegralMath;
     public bool ShowIntegralMath { get => _showIntegralMath; set => SetProperty(ref _showIntegralMath, value); }
+    private bool _showLookupMath;
+    public bool ShowLookupMath { get => _showLookupMath; set => SetProperty(ref _showLookupMath, value); }
+
+    // Interactive Lookup Table workbench (wired directly into LseRunOptions.LookupTables)
+    private string _lookupTableName = "Table 1";
+    public string LookupTableName { get => _lookupTableName; set => SetProperty(ref _lookupTableName, value); }
+    private string _lookupTableCsvText = "T, cp, k\n300, 1.005, 0.0262\n400, 1.013, 0.0338\n500, 1.029, 0.0407\n600, 1.051, 0.0469";
+    public string LookupTableCsvText { get => _lookupTableCsvText; set => SetProperty(ref _lookupTableCsvText, value); }
+    private string _lookupTableStatus = "Ready: reference as Lookup('Table 1', Row, 'cp') or Interpolate('Table 1', 'cp', 'T', T=450)";
+    public string LookupTableStatus { get => _lookupTableStatus; set => SetProperty(ref _lookupTableStatus, value); }
 
     private bool _showSweepAnalyze = true;
     public bool ShowSweepAnalyze { get => _showSweepAnalyze; set => SetProperty(ref _showSweepAnalyze, value); }
@@ -195,6 +232,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public ObservableCollection<BlockRowItem> BlockRows { get; } = new();
     public ObservableCollection<ResidualRowItem> ResidualRows { get; } = new();
     public ObservableCollection<UnitIssueRowItem> UnitIssueRows { get; } = new();
+    public ObservableCollection<VariableInfoRowItem> VariableInfoRows { get; } = new();
     public ObservableCollection<string> QuickSnippets { get; } = new()
     {
         "Enthalpy(Water, T=500, P=8000)",
@@ -241,6 +279,10 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand LookupFluidCommand { get; }
     public ICommand PlotFluidDomeCommand { get; }
     public ICommand ComputeBuckinghamPiCommand { get; }
+    public ICommand UpdateGuessesFromSolutionCommand { get; }
+    public ICommand ApplyVariableInfoCommand { get; }
+    public ICommand ImportLookupCsvCommand { get; }
+    public ICommand ApplyLookupTableCommand { get; }
     public ICommand InsertSnippetCommand { get; }
     public ICommand ExitCommand { get; }
 
@@ -263,6 +305,10 @@ public partial class MainWindowViewModel : ViewModelBase
         LookupFluidCommand = new RelayCommand(RunFluidLookup);
         PlotFluidDomeCommand = new RelayCommand<string>(RunPlotFluidDome);
         ComputeBuckinghamPiCommand = new RelayCommand(RunInteractiveBuckinghamPi);
+        UpdateGuessesFromSolutionCommand = new RelayCommand(UpdateGuessesFromSolution);
+        ApplyVariableInfoCommand = new RelayCommand(RunFile);
+        ImportLookupCsvCommand = new AsyncRelayCommand(ImportLookupCsvAsync);
+        ApplyLookupTableCommand = new RelayCommand(ApplyLookupTableAndSolve);
         InsertSnippetCommand = new RelayCommand<string>(InsertSnippet);
         ExitCommand = new RelayCommand(() =>
         {
@@ -276,6 +322,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             _filePath = Program.InitialFilePath;
             _currentEnvelope = EesFileCodec.Load(_filePath);
+            LoadVariableInfoFromEnvelope(_currentEnvelope);
             EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
             RunFile();
         }
@@ -340,10 +387,12 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void LoadExample(ExampleItem ex)
     {
+        VariableInfoRows.Clear();
         if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
             _filePath = ex.FilePath;
             _currentEnvelope = EesFileCodec.Load(ex.FilePath);
+            LoadVariableInfoFromEnvelope(_currentEnvelope);
             EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
         }
         else if (ex.EmbeddedCode != null)
@@ -360,6 +409,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         _filePath = "";
         _currentEnvelope = null;
+        VariableInfoRows.Clear();
         EquationsVM.EquationText = "{ New LibreSolvE / EES Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
         ErrorBanner = "";
         StatusText = "New model";
@@ -403,8 +453,11 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             SolverSettings = new SolverSettings { SolverType = GetSelectedSolverType() },
             BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
-            AutoUnits = AutoUnitsEnabled
+            AutoUnits = AutoUnitsEnabled,
+            LookupTables = BuildLookupTableStore()
         };
+        ApplyVariableInfoToOptions(opts);
+        _currentEnvelope?.ApplyToRunOptions(opts);
 
         Task.Run(() =>
         {
@@ -436,6 +489,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 }
 
                 SolutionVM.UpdateResults(res.Store);
+                SyncVariableInfoFromStore(res.Store);
                 IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
                 RebuildPlots(res, null);
                 IsSolving = false;
@@ -772,6 +826,7 @@ public partial class MainWindowViewModel : ViewModelBase
             using var ms = new MemoryStream();
             await stream.CopyToAsync(ms);
             _currentEnvelope = EesFileCodec.LoadFromBytes(ms.ToArray(), _filePath);
+            LoadVariableInfoFromEnvelope(_currentEnvelope);
             EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
             string tag = _currentEnvelope.Kind is EesContainerKind.BinaryEes or EesContainerKind.CompressedEez
                 ? $" (native binary {_currentEnvelope.EesVersion ?? "EES"})"
@@ -850,6 +905,132 @@ public partial class MainWindowViewModel : ViewModelBase
             }
             StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
         }
+    }
+
+    private void LoadVariableInfoFromEnvelope(EesDocumentEnvelope env)
+    {
+        VariableInfoRows.Clear();
+        foreach (var vi in env.VariableInfos)
+        {
+            string g = double.IsFinite(vi.Guess) && Math.Abs(vi.Guess + 9999.0) > 1e-6 ? vi.Guess.ToString("G7", CultureInfo.InvariantCulture) : "1";
+            string lo = double.IsFinite(vi.Lower) ? vi.Lower.ToString("G7", CultureInfo.InvariantCulture) : "-inf";
+            string hi = double.IsFinite(vi.Upper) ? vi.Upper.ToString("G7", CultureInfo.InvariantCulture) : "inf";
+            VariableInfoRows.Add(new VariableInfoRowItem(vi.Name, g, lo, hi, vi.Units));
+        }
+    }
+
+    private void SyncVariableInfoFromStore(VariableStore? store)
+    {
+        if (store == null) return;
+        var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
+        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            if (existing.TryGetValue(name, out var row))
+            {
+                if (string.IsNullOrWhiteSpace(row.Units))
+                    row.Units = store.GetUnit(name);
+            }
+            else
+            {
+                double val = store.GetVariable(name);
+                string gStr = double.IsFinite(val) ? val.ToString("G6", CultureInfo.InvariantCulture) : "1";
+                VariableInfoRows.Add(new VariableInfoRowItem(name, gStr, "-inf", "inf", store.GetUnit(name)));
+            }
+        }
+    }
+
+    private void UpdateGuessesFromSolution()
+    {
+        var store = _lastResult?.Store;
+        if (store == null) return;
+        foreach (var row in VariableInfoRows)
+        {
+            if (store.HasVariable(row.Name))
+            {
+                double v = store.GetVariable(row.Name);
+                if (double.IsFinite(v))
+                    row.Guess = v.ToString("G8", CultureInfo.InvariantCulture);
+            }
+        }
+        StatusText = $"Updated {VariableInfoRows.Count} guess value(s) from current solution.";
+    }
+
+    private void ApplyVariableInfoToOptions(LseRunOptions opts)
+    {
+        if (VariableInfoRows.Count == 0) return;
+        opts.VariableUnitDefaults ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in VariableInfoRows)
+        {
+            if (double.TryParse(row.Guess?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double gv) && double.IsFinite(gv))
+                opts.SolverSettings.SetGuessValue(row.Name, gv);
+
+            double? lo = double.TryParse(row.Lower?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) && double.IsFinite(lv) ? lv : null;
+            double? hi = double.TryParse(row.Upper?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) && double.IsFinite(uv) ? uv : null;
+            if (lo.HasValue || hi.HasValue)
+                opts.SolverSettings.SetBounds(row.Name, lo, hi);
+
+            if (!string.IsNullOrWhiteSpace(row.Units) && row.Units != "-")
+                opts.VariableUnitDefaults[row.Name] = row.Units.Trim();
+        }
+    }
+
+    private LookupTableStore BuildLookupTableStore()
+    {
+        var store = new LookupTableStore();
+        string csv = LookupTableCsvText ?? "";
+        string name = string.IsNullOrWhiteSpace(LookupTableName) ? "Table 1" : LookupTableName.Trim();
+        var lines = csv.Replace("\r\n", "\n").Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+        if (lines.Count >= 2)
+        {
+            char sep = lines[0].Contains('\t') ? '\t' : ',';
+            var cols = lines[0].Split(sep).Select(c => c.Trim().Trim('"')).ToList();
+            var tbl = new LookupTable(name);
+            tbl.Columns.AddRange(cols);
+            for (int r = 1; r < lines.Count; r++)
+            {
+                var parts = lines[r].Split(sep);
+                var row = new double[cols.Count];
+                for (int c = 0; c < Math.Min(parts.Length, cols.Count); c++)
+                    double.TryParse(parts[c].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out row[c]);
+                tbl.Rows.Add(row);
+            }
+            store.RegisterTable(tbl);
+        }
+        return store;
+    }
+
+    private async Task ImportLookupCsvAsync()
+    {
+        if (_window == null) return;
+        var res = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import Lookup Table (CSV / TSV / LKT)",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Lookup Tables (*.csv, *.tsv, *.lkt, *.txt)") { Patterns = new[] { "*.csv", "*.tsv", "*.lkt", "*.txt" } },
+                FilePickerFileTypes.All
+            }
+        });
+        if (res?.Count > 0)
+        {
+            await using var s = await res[0].OpenReadAsync();
+            using var r = new StreamReader(s);
+            LookupTableCsvText = await r.ReadToEndAsync();
+            LookupTableName = Path.GetFileNameWithoutExtension(res[0].Name);
+            ApplyLookupTableAndSolve();
+        }
+    }
+
+    private void ApplyLookupTableAndSolve()
+    {
+        var store = BuildLookupTableStore();
+        string name = string.IsNullOrWhiteSpace(LookupTableName) ? "Table 1" : LookupTableName.Trim();
+        if (store.TryGetTable(name, out var tbl))
+            LookupTableStatus = $"Active table '{tbl.Name}': {tbl.Rows.Count} rows x {tbl.Columns.Count} cols ({string.Join(", ", tbl.Columns)})";
+        else
+            LookupTableStatus = "Table empty (need header row + at least 1 numeric data row).";
+        RunFile();
     }
 
     private async Task CopySolutionCsvAsync()

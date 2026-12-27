@@ -1,15 +1,15 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.2.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.3.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
 **LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
 ## Key Capabilities (EES Parity & Beyond)
 
-- **Native F-Chart Binary `.EES` & Compressed `.EEZ` Support (Read, Run & Lossless Modify)**:
-  - Directly opens, solves, modifies, and losslessly saves real F-Chart binary `.EES` (both v10/v11 CP1252 and v12+ RTF Equations Window) and compressed `.EEZ` (PKZIP) files in CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`), preserving original 16-byte F-Chart version headers, metadata comments, and binary workspace tails (tables/plots/diagrams) byte-for-byte
-  - Full real-EES directives & language parity: `$If`/`$IfNot`/`$Else`/`$EndIf` (`UnitSystem(...)`, `ParametricTable`, `MinMax`, `Uncertainty`), `$Common` inside `FUNCTION`/`PROCEDURE`, `$VarInfo` array ranges, `$AutoSetUnits`, built-in `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, ...), real EES identifiers (`Area\Vol`, `h&g`), trailing-dot floats (`1.`, `10.`), compound parenthesized `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments `X[1..N] = [v1, ...]`, and full string functions (`Concat$`, `SubString$`, `UpperCase$`, `LowerCase$`, `StringLen`, `StringPos`, `StringVal`)
+- **Native F-Chart Binary `.EES` & Compressed `.EEZ` Support (Read, Run, Decode Variable Info & Lossless Modify)**:
+  - Directly opens, solves, modifies, and losslessly saves real F-Chart binary `.EES` (both v10/v11 CP1252 and v12+ RTF Equations Window) and compressed `.EEZ` (PKZIP) files in CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`), decoding 338-byte binary Variable Info records (Guesses, Lower/Upper Bounds, Display Units) and preserving original 16-byte F-Chart version headers, metadata comments, and binary workspace tails (tables/plots/diagrams) byte-for-byte
+  - Full real-EES directives & language parity: `$If`/`$IfNot`/`$Else`/`$EndIf`, `$Load NASA` / `CALL nasa`, `$Common` & string parameters (`S$`) inside `FUNCTION`/`PROCEDURE`, `$VarInfo` array ranges, `$AutoSetUnits`, built-in `#` physical constants (`Po#`, `g#`, `R#`, ...), real EES identifiers (`Area\Vol`, `h&g`, `g|o_CO2`, `DELTAG|o_1`), trailing-dot floats, compound parenthesized `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, binary absorption mixtures (`NH3H2O` Patek-Klomfar + `LiBrH2O` ASHRAE + `MassFraction`), array literal list assignments `X[1..N] = [v1, ...]`, and full string functions (`Concat$`, `SubString$`, `UpperCase$`, `LowerCase$`, `StringLen`, `StringPos`, `StringVal`)
 - **Canonical EES Grammar (`GRAMMAR.ebnf` + ANTLR4)**:
   - Nested `{ ... }` and `" ... "` comments (`//` and `/* */` strictly rejected per EES Manual Ch. 1 Rule 3)
   - Scope-dependent `=` (simultaneous equations at main scope & `SUBPROGRAM`/`MODULE`) vs `:=` (sequential inside `FUNCTION`/`PROCEDURE`)
@@ -36,7 +36,7 @@
 - **Engineering Analysis, Reports & Migration**:
   - Multi-variable N-D bounded Nelder-Mead Optimization (`--maximize` / `--minimize`), 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, and canonical `lse import-ris` converter for `Foadsf/engineeringsuite` `.ris` files
 - **Studio GUI (`lse-gui`) & Terminal Workbench (`lse-tui`)**:
-  - Desktop Studio GUI with clean Light-default Alabaster theme (optional Dark toggle), collapsible searchable examples sidebar, scroll-synchronized line-numbered editor with `+ Insert` flyout, Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and streamlined 5-tab workbench (`Solution`, `Plots`, `Math`, `Analyze`, `Thermo & Pi`)
+  - Desktop Studio GUI with clean Light-default Alabaster theme (optional Dark toggle), collapsible searchable examples sidebar, scroll-synchronized line-numbered editor with `+ Insert` flyout, interactive **Variable Info** grid (Guess / Lower / Upper / Units + `Update Guesses`), editable **Lookup Tables** workbench (CSV import + live `Lookup`/`Interpolate`), Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and streamlined 5-tab workbench (`Solution`, `Plots`, `Math`, `Analyze`, `Thermo & Pi`)
   - Interactive Terminal Workbench (`lse-tui`) with Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
 
 ## Portable Monolithic Executables

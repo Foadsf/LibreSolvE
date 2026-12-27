@@ -303,22 +303,46 @@
                         CornerRadius="10"
                         Padding="10,6,10,10">
                     <TabControl SelectedIndex="{Binding SelectedTabIndex}">
-                        <!-- Tab 1: Solution (Variables + Inline Unit Warnings & Buckingham Pi) -->
+                        <!-- Tab 1: Solution (Segmented: Solution Table | Variable Info Editor) -->
                         <TabItem Header="Solution">
                             <DockPanel Margin="2,10,2,2">
                                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                                    <Border DockPanel.Dock="Left"
+                                            Background="{DynamicResource SegBg}"
+                                            CornerRadius="8"
+                                            Padding="3"
+                                            Margin="0,0,10,0">
+                                        <StackPanel Orientation="Horizontal" Spacing="2">
+                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
+                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
+                                        </StackPanel>
+                                    </Border>
                                     <TextBox DockPanel.Dock="Left"
-                                             Width="230"
-                                             Watermark="Filter variables or units..."
+                                             IsVisible="{Binding ShowSolutionTable}"
+                                             Width="190"
+                                             Watermark="Filter variables..."
                                              Text="{Binding SolutionVM.FilterText}"
                                              FontSize="12"
                                              CornerRadius="7" />
                                     <Button DockPanel.Dock="Right"
+                                            IsVisible="{Binding ShowSolutionTable}"
                                             HorizontalAlignment="Right"
                                             Classes="subtle"
                                             Content="Copy CSV"
                                             Command="{Binding CopySolutionCsvCommand}" />
+                                    <StackPanel DockPanel.Dock="Right"
+                                                IsVisible="{Binding ShowVariableInfo}"
+                                                Orientation="Horizontal"
+                                                Spacing="6"
+                                                HorizontalAlignment="Right">
+                                        <Button Classes="subtle" Content="Update Guesses" Command="{Binding UpdateGuessesFromSolutionCommand}" />
+                                        <Button Classes="accent" Content="Apply &amp; Solve" Command="{Binding ApplyVariableInfoCommand}" />
+                                    </StackPanel>
                                 </DockPanel>
+
+                                <Grid>
+                                    <!-- Sub-view A: Live Solution Table -->
+                                    <DockPanel IsVisible="{Binding ShowSolutionTable}">
 
                                 <!-- Inline Unit Warnings (only visible when issues exist) -->
                                 <Border DockPanel.Dock="Top"
@@ -400,8 +424,53 @@
                                                 </Border>
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </ScrollViewer>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    </DockPanel>
+
+                                    <!-- Sub-view B: Interactive EES Variable Info (Guess / Lower / Upper / Units) -->
+                                    <DockPanel IsVisible="{Binding ShowVariableInfo}">
+                                        <Grid DockPanel.Dock="Top" Margin="8,0,8,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.2*" />
+                                                <ColumnDefinition Width="1.0*" />
+                                                <ColumnDefinition Width="0.9*" />
+                                                <ColumnDefinition Width="0.9*" />
+                                                <ColumnDefinition Width="0.9*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="VARIABLE" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.5" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="1" Text="GUESS" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.5" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="2" Text="LOWER" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.5" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="3" Text="UPPER" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.5" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="4" Text="UNITS" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.5" Foreground="{DynamicResource TextMuted}" />
+                                        </Grid>
+                                        <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,4" />
+                                        <ScrollViewer>
+                                            <ItemsControl ItemsSource="{Binding VariableInfoRows}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:VariableInfoRowItem">
+                                                        <Border BorderBrush="{DynamicResource BorderHairline}" BorderThickness="0,0,0,1" Padding="6,4">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="1.2*" />
+                                                                    <ColumnDefinition Width="1.0*" />
+                                                                    <ColumnDefinition Width="0.9*" />
+                                                                    <ColumnDefinition Width="0.9*" />
+                                                                    <ColumnDefinition Width="0.9*" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" Margin="0,0,6,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
+                                                                <TextBox Grid.Column="1" Text="{Binding Guess}" Margin="0,0,6,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Padding="6,3" />
+                                                                <TextBox Grid.Column="2" Text="{Binding Lower}" Margin="0,0,6,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Padding="6,3" />
+                                                                <TextBox Grid.Column="3" Text="{Binding Upper}" Margin="0,0,6,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Padding="6,3" />
+                                                                <TextBox Grid.Column="4" Text="{Binding Units}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Padding="6,3" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </DockPanel>
+                                </Grid>
                             </DockPanel>
                         </TabItem>
 
@@ -450,6 +519,7 @@
                                         <RadioButton Classes="seg" GroupName="MathSub" Content="Formatted Equations" IsChecked="{Binding ShowFormattedMath}" />
                                         <RadioButton Classes="seg" GroupName="MathSub" Content="Blocks &amp; Solver" IsChecked="{Binding ShowBlocksMath}" />
                                         <RadioButton Classes="seg" GroupName="MathSub" Content="Integral Table" IsChecked="{Binding ShowIntegralMath}" />
+                                        <RadioButton Classes="seg" GroupName="MathSub" Content="Lookup Tables" IsChecked="{Binding ShowLookupMath}" />
                                     </StackPanel>
                                 </Border>
 
@@ -533,6 +603,38 @@
                                     <Border IsVisible="{Binding ShowIntegralMath}">
                                         <views:IntegralTableView DataContext="{Binding IntegralTableVM}" />
                                     </Border>
+
+                                    <!-- Editable Lookup Table Workbench -->
+                                    <DockPanel IsVisible="{Binding ShowLookupMath}">
+                                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <TextBlock Text="Table Name:" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" />
+                                                <TextBox Text="{Binding LookupTableName}" Width="140" FontSize="12" />
+                                            </StackPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                                <Button Classes="subtle" Content="Import CSV..." Command="{Binding ImportLookupCsvCommand}" />
+                                                <Button Classes="accent" Content="Apply &amp; Solve" Command="{Binding ApplyLookupTableCommand}" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <TextBlock DockPanel.Dock="Bottom"
+                                                   Text="{Binding LookupTableStatus}"
+                                                   FontSize="11.5"
+                                                   Foreground="{DynamicResource TextMuted}"
+                                                   Margin="2,6,2,0"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBox Text="{Binding LookupTableCsvText}"
+                                                 AcceptsReturn="True"
+                                                 AcceptsTab="True"
+                                                 TextWrapping="NoWrap"
+                                                 Background="{DynamicResource CardAltBg}"
+                                                 BorderBrush="{DynamicResource BorderHairline}"
+                                                 FontFamily="Cascadia Code,Consolas,Monospace"
+                                                 FontSize="12.5"
+                                                 Padding="10"
+                                                 CornerRadius="8"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto" />
+                                    </DockPanel>
                                 </Grid>
                             </DockPanel>
                         </TabItem>

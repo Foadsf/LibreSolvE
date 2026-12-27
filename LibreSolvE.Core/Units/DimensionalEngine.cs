@@ -20,6 +20,7 @@ public sealed class UnitSystemConfig
     public string EnergyUnit { get; set; } = "kJ";       // J, kJ, MJ, Btu
     public string MassBasis { get; set; } = "mass";      // mass, molar
     public bool TrigInDegrees { get; set; } = false;     // Rad default for corpus compat; $UnitSystem Deg switches to Deg
+    public bool NasaMode { get; set; } = false;          // Enabled by $Load NASA (JANAF absolute formation enthalpy/Gibbs)
 
     public void ApplyDirective(string directiveLine)
     {

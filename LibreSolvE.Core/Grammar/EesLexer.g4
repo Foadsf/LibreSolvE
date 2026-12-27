@@ -94,9 +94,9 @@ DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 
 // --- Identifiers ---
 // Standard EES variable names: start with letter, followed by letters, digits,
-// underscores, backslash (Area\Vol), internal ampersand (h&g), @, %, ?, !,
-// optional trailing '$' (string variable) or '#' (built-in physical constant).
-ID : [a-zA-Z] ( [a-zA-Z0-9_\\@%?!] | '&' [a-zA-Z0-9_] )* ('$' | '#')? ;
+// underscores, backslash (Area\Vol), internal ampersand (h&g), superscript bar
+// (g|o_CO2, DELTAG|o_1), @, %, ?, !, optional trailing '$' or '#'.
+ID : [a-zA-Z] ( [a-zA-Z0-9_\\@%?!] | '&' [a-zA-Z0-9_] | '|' [a-zA-Z0-9_] )* ('$' | '#')? ;
 
 // --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
 // Brace comments support arbitrary nesting: { outer { inner } }.

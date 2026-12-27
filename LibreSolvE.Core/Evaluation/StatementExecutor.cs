@@ -280,6 +280,12 @@ public class StatementExecutor
 
     private void SeedConstantScalars(List<StatementNode> statements)
     {
+        // Only seed scalar variables that appear on the LHS of a single equation (never over-constrain e.g. `HR = ...; HR = HP`)
+        var lhsCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stmt in statements)
+            if (stmt is EquationNode eq && eq.LeftHandSide is VariableNode lv)
+                lhsCount[lv.Name] = lhsCount.GetValueOrDefault(lv.Name) + 1;
+
         // Multi-pass seeding of simple scalar definitions (e.g., `M = 21`, `n = 5`, `L = 1.0`) so DUPLICATE bounds work
         for (int pass = 0; pass < 4; pass++)
         {
@@ -288,6 +294,7 @@ public class StatementExecutor
             {
                 if (stmt is not EquationNode eq) continue;
                 if (eq.LeftHandSide is not VariableNode lv || lv.Name.EndsWith('$')) continue;
+                if (lhsCount.GetValueOrDefault(lv.Name) > 1) continue;
                 if (_variableStore.IsUserExplicitlySet(lv.Name)) continue;
                 if (ContainsIntegral(eq.RightHandSide)) continue;
 
@@ -446,21 +453,62 @@ public class StatementExecutor
             }
             else if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
             {
-                // Turn each output k of `CALL Proc(in1, in2 : out1, out2)` into an equation:
-                //   out_k = __proc_k(in1, in2)
-                // This supports BOTH forward evaluation AND implicit solving (like EES-manual.pdf p. 145:
-                //   `CALL Solve(X, Y : 0, 0)`!).
+                // Separate string parameters (e.g. `S$` in `CALL h&g('CO2', T : h_CO2, g|o_CO2)`) from numeric inputs
+                var boundStrings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var numericInputExprs = new List<ExpressionNode>();
+                for (int i = 0; i < Math.Min(proc.Inputs.Count, call.Inputs.Count); i++)
+                {
+                    if (proc.Inputs[i].EndsWith('$'))
+                        boundStrings[proc.Inputs[i]] = _evaluator.EvaluateString(call.Inputs[i]);
+                    else
+                        numericInputExprs.Add(call.Inputs[i]);
+                }
+
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
                     int outputIndex = k;
                     string synthFn = $"__proc_{proc.Name}_{callSeq}_{k}";
-                    _functionRegistry.RegisterFunction(synthFn, proc.Inputs.Count, proc.Inputs.Count, args =>
+                    _functionRegistry.RegisterFunction(synthFn, numericInputExprs.Count, numericInputExprs.Count, args =>
                     {
-                        var outs = _evaluator.ExecuteUserProcedure(proc, args);
+                        var outs = _evaluator.ExecuteUserProcedure(proc, args, boundStrings);
                         return outs[outputIndex];
                     });
-                    var rhsCall = new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line };
+                    var rhsCall = new FunctionCallNode(synthFn, numericInputExprs) { Line = call.Line };
                     var eq = new EquationNode(call.Outputs[k], rhsCall) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
+            {
+                string species = _evaluator.EvaluateString(call.Inputs[0]);
+                var numInputs = new List<ExpressionNode> { call.Inputs[1] };
+                for (int k = 0; k < Math.Min(3, call.Outputs.Count); k++)
+                {
+                    int outIdx = k;
+                    string synthFn = $"__nasa_{callSeq}_{k}";
+                    _functionRegistry.RegisterFunction(synthFn, 1, 1, args =>
+                    {
+                        var (cp, h, s) = ThermophysicalProperties.EvaluateNasaTuple(species, args[0], _functionRegistry.UnitSystem);
+                        return outIdx == 0 ? cp : (outIdx == 1 ? h : s);
+                    });
+                    var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, numInputs) { Line = call.Line }) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "NH3H2O", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 4)
+            {
+                for (int k = 0; k < Math.Min(8, call.Outputs.Count); k++)
+                {
+                    int outIdx = k;
+                    string synthFn = $"__nh3h2o_{callSeq}_{k}";
+                    _functionRegistry.RegisterFunction(synthFn, 4, 4, args =>
+                    {
+                        var outs = BinaryMixtures.CallNh3H2OProcedure((int)Math.Round(args[0]), args[1], args[2], args[3], _functionRegistry.UnitSystem);
+                        return outs[outIdx];
+                    });
+                    var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs.Take(4).ToList()) { Line = call.Line }) { Line = call.Line };
                     _algebraicEquations.Add(eq);
                     _allExpandedEquations.Add(eq);
                 }
@@ -781,6 +829,11 @@ public class StatementExecutor
             else if (text.StartsWith("$Constant", StringComparison.OrdinalIgnoreCase))
             {
                 ParseConstantDirective(text);
+            }
+            else if (text.StartsWith("$Load", StringComparison.OrdinalIgnoreCase))
+            {
+                if (text.Contains("NASA", StringComparison.OrdinalIgnoreCase))
+                    _functionRegistry.UnitSystem.NasaMode = true;
             }
         }
     }

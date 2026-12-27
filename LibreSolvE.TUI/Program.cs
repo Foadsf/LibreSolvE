@@ -17,7 +17,7 @@ namespace LibreSolvE.TUI;
 
 internal static class Program
 {
-    private const string AppVersion = "2.2.0";
+    private const string AppVersion = "2.3.0";
 
     public static int Main(string[] args)
     {
@@ -115,7 +115,7 @@ internal sealed class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v2.2.0 - Engineering Equation Solver Workbench ")
+    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v2.3.0 - Engineering Equation Solver Workbench ")
     {
         X = 0; Y = 0;
         Width = Dim.Fill();
@@ -369,6 +369,7 @@ internal sealed class WorkbenchWindow : Window
             SolverSettings = new SolverSettings { SolverType = _solverType },
             BaseDirectory = _currentFile != null ? Path.GetDirectoryName(_currentFile) : _currentDir
         };
+        _currentEnvelope?.ApplyToRunOptions(opts);
 
         var res = LseEngine.Run(source, opts);
         _lastResult = res;

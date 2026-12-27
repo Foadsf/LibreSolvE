@@ -514,15 +514,21 @@ public class ExpressionEvaluatorVisitor
         return localStore.GetVariable(fn.Name);
     }
 
-    public double[] ExecuteUserProcedure(ProcedureDefNode proc, double[] inputVals)
+    public double[] ExecuteUserProcedure(ProcedureDefNode proc, double[] inputVals, IReadOnlyDictionary<string, string>? stringInputs = null)
     {
-        if (inputVals.Length != proc.Inputs.Count)
-            throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
-
         var localStore = new VariableStore();
         CopyCommonAndConstantsToLocal(proc.Body, localStore);
+        int numIdx = 0;
         for (int i = 0; i < proc.Inputs.Count; i++)
-            localStore.SetVariable(proc.Inputs[i], inputVals[i]);
+        {
+            string pName = proc.Inputs[i];
+            if (pName.EndsWith('$') && stringInputs != null && stringInputs.TryGetValue(pName, out string? sVal))
+                localStore.SetStringVariable(pName, sVal);
+            else if (numIdx < inputVals.Length)
+                localStore.SetVariable(pName, inputVals[numIdx++]);
+            else
+                throw new ArgumentException($"Procedure '{proc.Name}' missing input '{pName}'.");
+        }
 
         var localEval = CreateChildEvaluator(localStore);
         localEval.ExecuteProceduralBlock(proc.Body);
@@ -679,10 +685,49 @@ public class ExpressionEvaluatorVisitor
             throw new EesUserAbortException(msg);
         }
 
+        if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase))
+        {
+            if (call.Inputs.Count < 2)
+                throw new ArgumentException("CALL NASA(S$, T : cp, h, s) requires species and temperature inputs.");
+            string species = EvaluateString(call.Inputs[0]);
+            double tVal = Evaluate(call.Inputs[1]);
+            var (cp, h, s) = ThermophysicalProperties.EvaluateNasaTuple(species, tVal, _functionRegistry.UnitSystem);
+            double[] nasaOuts = { cp, h, s };
+            for (int i = 0; i < Math.Min(nasaOuts.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, nasaOuts[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), nasaOuts[i]);
+            }
+            return;
+        }
+
+        if (string.Equals(call.TargetName, "NH3H2O", StringComparison.OrdinalIgnoreCase))
+        {
+            if (call.Inputs.Count < 4)
+                throw new ArgumentException("CALL NH3H2O(Code, In1, In2, In3 : T, P, x, h, s, u, v, qu) requires 4 inputs.");
+            int code = (int)Math.Round(Evaluate(call.Inputs[0]));
+            double[] nhOuts = BinaryMixtures.CallNh3H2OProcedure(
+                code, Evaluate(call.Inputs[1]), Evaluate(call.Inputs[2]), Evaluate(call.Inputs[3]), _functionRegistry.UnitSystem);
+            for (int i = 0; i < Math.Min(nhOuts.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, nhOuts[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), nhOuts[i]);
+            }
+            return;
+        }
+
         if (UserProcedures.TryGetValue(call.TargetName, out var proc))
         {
-            double[] inVals = call.Inputs.Select(Evaluate).ToArray();
-            double[] outVals = ExecuteUserProcedure(proc, inVals);
+            var numVals = new List<double>();
+            var strVals = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Math.Min(proc.Inputs.Count, call.Inputs.Count); i++)
+            {
+                if (proc.Inputs[i].EndsWith('$'))
+                    strVals[proc.Inputs[i]] = EvaluateString(call.Inputs[i]);
+                else
+                    numVals.Add(Evaluate(call.Inputs[i]));
+            }
+            double[] outVals = ExecuteUserProcedure(proc, numVals.ToArray(), strVals);
             for (int i = 0; i < Math.Min(outVals.Length, call.Outputs.Count); i++)
             {
                 if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outVals[i]);

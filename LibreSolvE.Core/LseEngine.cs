@@ -27,6 +27,7 @@ public sealed class LseRunOptions
     public bool FailOnUnitMismatch { get; set; }
     public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
+    public Dictionary<string, string>? VariableUnitDefaults { get; set; }
     public EesPreprocessContext? PreprocessContext { get; set; }
 }
 
@@ -70,6 +71,7 @@ public static class LseEngine
         var env = EesFileCodec.Load(path);
         options ??= new LseRunOptions();
         options.BaseDirectory ??= Path.GetDirectoryName(Path.GetFullPath(path));
+        env.ApplyToRunOptions(options);
         return Run(env.GetEffectiveSource(), options);
     }
 
@@ -165,7 +167,11 @@ public static class LseEngine
             var store = new VariableStore();
             var registry = new FunctionRegistry();
             if (!autoUnits)
+            {
+                if (options.VariableUnitDefaults != null)
+                    UnitParser.ApplyUnitsToVariableStore(store, options.VariableUnitDefaults);
                 UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
+            }
 
             if (options.Overrides != null)
                 foreach (var kvp in options.Overrides)

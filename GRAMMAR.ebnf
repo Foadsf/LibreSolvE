@@ -127,7 +127,7 @@ call_arg         = identifier , "=" , expression , "," , expression   (* series:
 
 (* --- Lexical Tokens (case-insensitive keywords & identifiers) --- *)
 
-identifier       = letter , { letter | digit | "_" | "\\" | "&" | "@" | "%" | "?" | "!" } , [ "$" | "#" ] ;
+identifier       = letter , { letter | digit | "_" | "\\" | "&" | "|" | "@" | "%" | "?" | "!" } , [ "$" | "#" ] ;
 number           = digits , [ "." , [ digits ] ] , [ exponent ]
                  | "." , digits , [ exponent ] ;
 exponent         = ( "e" | "E" ) , [ "+" | "-" ] , digits ;
