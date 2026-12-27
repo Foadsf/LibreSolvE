@@ -40,6 +40,8 @@ public sealed class EesVariableInfo
     public double? SolvedValue { get; set; }
     public double GuessValue { get; set; } = 1.0;
     public bool HasNonDefaultGuess { get; set; }
+    /// <summary>Sets a guess the user or a solution supplied, so the solver uses it.</summary>
+    public void SetGuess(double value) => (GuessValue, HasNonDefaultGuess) = (value, true);
     public double? LowerBound { get; set; }
     public double? UpperBound { get; set; }
     public string Units { get; set; } = string.Empty;
@@ -119,13 +121,20 @@ public sealed class EesDocument
     public byte[]? RawPreVarTrailer { get; set; }
     public byte[]? RawPostVarTrailer { get; set; }
 
-    /// <summary>An independent copy to edit and save; the copy still saves by patching the original file.</summary>
+    /// <summary>An independent copy to edit and save, with the changes made to the Variable Info; it still saves by patching the original file.</summary>
     public EesDocument CloneForEditing()
     {
         if (OriginalBytes == null) throw new InvalidOperationException("Only documents read from a binary .EES file can be cloned.");
         var copy = EesBinaryCodec.ReadBinary(OriginalBytes);
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
+        copy.EquationsText = EquationsText;
+        for (int i = 0; i < Variables.Count; i++)
+        {
+            if (i == copy.Variables.Count) copy.Variables.Add(new EesVariableInfo { Name = Variables[i].Name });
+            var (from, to) = (Variables[i], copy.Variables[i]);
+            (to.GuessValue, to.HasNonDefaultGuess, to.LowerBound, to.UpperBound, to.Units) = (from.GuessValue, from.HasNonDefaultGuess, from.LowerBound, from.UpperBound, from.Units);
+        }
         return copy;
     }
 

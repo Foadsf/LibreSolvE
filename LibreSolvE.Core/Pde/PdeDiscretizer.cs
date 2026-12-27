@@ -61,7 +61,7 @@ public sealed class PdeDiscretizationInfo
 /// Supports 100% EES-compatible comment-channel directives:
 ///   {$PDE domain x=[0, 1] N=41}
 ///   {$PDE domain x=[0, 1] Nx=15, y=[0, 1] Ny=15}
-///   {$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+///   {$PDE time t=[0, 0.5] dt=0.05 method=stiff}
 ///   {$PDE fields u, v}
 ///   {$BC x=0: u = 1, v = 0}
 ///   {$BC x=1: PD(u, x) = 0}
@@ -74,14 +74,14 @@ public sealed class PdeDiscretizationInfo
 ///   - PD(expr, x)                : 1st partial derivative (2nd-order central interior, 2nd-order one-sided boundary)
 ///   - PD(expr, x, 2)             : 2nd partial derivative (2nd-order central)
 ///   - PD(expr, x, y)             : mixed 2nd partial derivative d^2(expr)/(dx dy)
-///   - PD(u, t)                   : time derivative (lowers to Method-of-Lines INTEGRAL + BDF2/RK45)
+///   - PD(u, t)                   : time derivative (lowers to Method-of-Lines INTEGRAL + SDIRK4/RK45)
 ///   - PD_UPWIND(expr, vel, x)    : upwind advection derivative vel * d(expr)/dx (flux-split smooth)
 ///   - DIV(diffusivity, u, x)     : conservative finite-volume d/dx(D * du/dx) with face midpoint averaging
 ///   - DIV_GRAD(diffusivity, u)   : conservative div(D * grad(u)) across all spatial axes
 ///   - LAP(expr)                  : canonical Laplacian sum_k d^2(expr)/dx_k^2 across all spatial axes
 ///
 /// Lowers directly into pure EES AST equations (indexed arrays + Integral()) so the exact same
-/// TarjanBlockSolver (SparseNewton-RCM), CoupledOdeSolver (BDF2-Sparse), UnitChecker, CLI, TUI, and GUI execute it.
+/// TarjanBlockSolver (SparseNewton-RCM), CoupledOdeSolver (sparse SDIRK4), UnitChecker, CLI, TUI, and GUI execute it.
 /// </summary>
 public static class PdeDiscretizer
 {
@@ -706,7 +706,7 @@ public static class PdeDiscretizer
                         var dtM = Regex.Match(body, @"\bdt\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
                         if (dtM.Success) double.TryParse(dtM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out dtOut);
 
-                        var method = OdeIntegrationMethod.Bdf2; // L-stable implicit BDF2 is canonical default for PDEs
+                        var method = OdeIntegrationMethod.Stiff; // L-stable implicit SDIRK4 is the default for PDEs
                         var methM = Regex.Match(body, @"\bmethod\s*=\s*([A-Za-z0-9_]+)", RegexOptions.IgnoreCase);
                         if (methM.Success)
                         {
@@ -715,7 +715,7 @@ public static class PdeDiscretizer
                                 "RK45" or "EXPLICIT" => OdeIntegrationMethod.Rk45,
                                 "RK4" => OdeIntegrationMethod.Rk4,
                                 "AUTO" => OdeIntegrationMethod.Auto,
-                                _ => OdeIntegrationMethod.Bdf2
+                                _ => OdeIntegrationMethod.Stiff
                             };
                         }
                         spec.Time = new TimeAxisSpec(tName, t0, t1, dtOut, method);

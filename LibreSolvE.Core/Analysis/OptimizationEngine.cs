@@ -46,38 +46,18 @@ public static class OptimizationEngine
         if (spec.Bounds.Count == 0)
             throw new ArgumentException("At least one decision variable bound is required.");
 
-        string template = sourceText;
-        foreach (var b in spec.Bounds)
-        {
-            var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(b.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
-            template = stripRegex.Replace(template, $"{{ Optimizer controls {b.Variable} }}");
-        }
-
         int d = spec.Bounds.Count;
         int evals = 0;
         double bestRawObj = double.PositiveInfinity;
         double[] bestPoint = spec.Bounds.Select(b => 0.5 * (b.Lower + b.Upper)).ToArray();
 
-        // Pre-parse the stripped model ONCE so all 50..400 optimizer evaluations skip ANTLR4 lexing/parsing!
-        var prepared = LseEngine.Prepare(template, new LseRunOptions
-        {
-            BaseDirectory = baseOptions?.BaseDirectory,
-            LookupTables = baseOptions?.LookupTables,
-            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-            AutoUnits = baseOptions?.AutoUnits ?? false,
-            InitialUnitSystem = baseOptions?.InitialUnitSystem,
-            PreprocessContext = new IO.EesPreprocessContext
-            {
-                InMinMax = true,
-                BaseDirectory = baseOptions?.BaseDirectory,
-                InitialUnitSystem = baseOptions?.InitialUnitSystem
-            }
-        });
+        var prepared = LseEngine.PrepareFreeing(sourceText, spec.Bounds.Select(b => b.Variable).ToList(), baseOptions, c => c.InMinMax = true);
+        string? lastFailure = null;
 
         double EvalNormalizedOrReal(double[] point, bool trackBest = true)
         {
             evals++;
-            var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var ov = new Dictionary<string, double>(baseOptions?.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
             double penalty = 0.0;
             double[] clamped = new double[d];
             for (int i = 0; i < d; i++)
@@ -91,7 +71,8 @@ public static class OptimizationEngine
 
             var r = LseEngine.RunPrepared(prepared, ov);
 
-            if (!r.Succeeded || r.Store == null) return 1e30 + penalty;
+            if (!r.Succeeded || r.Store == null) { lastFailure = r.FailureMessage; return 1e30 + penalty; }
+            if (!r.Store.HasVariable(spec.ObjectiveVariable)) throw new InvalidOperationException($"The equations have no variable {spec.ObjectiveVariable}.");
             double raw = r.Store.GetVariable(spec.ObjectiveVariable);
             if (!double.IsFinite(raw)) return 1e30 + penalty;
             double minVal = (spec.Maximize ? -raw : raw) + penalty;
@@ -148,6 +129,7 @@ public static class OptimizationEngine
             Evaluations = evals,
             AlgorithmUsed = algo.ToString()
         };
+        if (!res.Converged) res.FailureMessage = $"The model solves nowhere in the range. {lastFailure}";
         for (int i = 0; i < d; i++)
             res.OptimalDecisionVariables[spec.Bounds[i].Variable] = bestPoint[i];
         return res;

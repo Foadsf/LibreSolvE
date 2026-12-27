@@ -33,6 +33,13 @@ public sealed class LseRunOptions
     public EesPreprocessContext? PreprocessContext { get; set; }
     public Dictionary<string, string>? VariableUnits { get; set; }
     public EesDocument? SourceEesDocument { get; set; }
+
+    public LseRunOptions Clone()
+    {
+        var copy = (LseRunOptions)MemberwiseClone();
+        copy.SolverSettings = SolverSettings.Clone();
+        return copy;
+    }
 }
 
 /// <summary>
@@ -52,6 +59,9 @@ public sealed class LseExecutionResult
     public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
     /// <summary>What the user should know about the data behind the solution: approximate property data, states outside a correlation's range.</summary>
     public IReadOnlyList<string> Notes { get; set; } = Array.Empty<string>();
+    /// <summary>What a user must know to judge the solution: values that did not come from the equations, then <see cref="Notes"/>.</summary>
+    public IEnumerable<string> Remarks => BoundInputs.GroupBy(b => b.Source)
+        .Select(g => $"Not set by the equations: {string.Join(", ", g.Select(b => $"{b.Name} = {b.Display}"))} ({g.Key})").Concat(Notes);
     /// <summary>State of table-based Integral(f, x) calls, carried from one Parametric Table run to the next.</summary>
     internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
     /// <summary>The executor of this run, to evaluate its equations at other values.</summary>
@@ -92,6 +102,8 @@ public sealed class PreparedLseModel
     internal string? BaseDirectory { get; init; }
     internal string? ModelPath { get; init; }
     internal EesDocument? SourceEesDocument { get; init; }
+    /// <summary>Text variables set outside the equations.</summary>
+    internal IReadOnlyDictionary<string, string>? Texts { get; set; }
 
     /// <summary>The unit check of the first table run; the runs of a table differ in values, not in units.</summary>
     internal Tuple<int, UnitCheckReport>? TableUnitCheck { get; set; }
@@ -101,7 +113,7 @@ public sealed class PreparedLseModel
 /// Unified high-level entry point for LibreSolvE.Core used by CLI, TUI, GUI,
 /// and Conformance tests so every frontend executes the exact same pipeline.
 /// </summary>
-public static class LseEngine
+public static partial class LseEngine
 {
     private static readonly Regex IncludeRegex =
         new(@"(?mi)^\s*\$Include\s+'?([^'\r\n]+?)'?\s*$", RegexOptions.Compiled);
@@ -159,6 +171,9 @@ public static class LseEngine
         });
     }
 
+    /// <summary>The version of LibreSolvE, as every frontend shows it.</summary>
+    public static string Version { get; } = typeof(LseEngine).Assembly.GetName().Version!.ToString(3);
+
     public static EesDocument LoadFile(string path) => EesBinaryCodec.ReadFile(path);
 
     /// <summary>Opens and solves a binary .EES, compressed .EEZ, text .ees/.lse/.txt or EngineeringSuite .ris file.</summary>
@@ -180,7 +195,7 @@ public static class LseEngine
     }
 
     /// <summary>The source text and run options for a document, with everything stored outside its Equations window.</summary>
-    internal static (string Source, LseRunOptions Options) PrepareDocument(EesDocument doc, string path, LseRunOptions? options)
+    public static (string Source, LseRunOptions Options) PrepareDocument(EesDocument doc, string path, LseRunOptions? options)
     {
         var opts = new LseRunOptions
         {
@@ -193,6 +208,7 @@ public static class LseEngine
             Overrides = options?.Overrides,
             InitialUnitSystem = options?.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
             PreprocessContext = options?.PreprocessContext,
+            VariableUnits = options?.VariableUnits,
             SourceEesDocument = doc.IsBinarySource ? doc : options?.SourceEesDocument
         };
         if (doc.IsBinarySource)
@@ -468,6 +484,8 @@ public static class LseEngine
         string expandedSource = pp.ExpandedSource;
         var superset = SupersetDirectiveParser.Extract(expandedSource);
         var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
+        foreach (var (name, unit) in options.VariableUnits ?? new())
+            if (!string.IsNullOrWhiteSpace(unit)) unitsDict[name] = unit;
         var fileNode = ParseToAst(expandedSource);
         var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, options.Overrides);
 
@@ -556,6 +574,7 @@ public static class LseEngine
                 foreach (var kvp in overrides)
                     store.SetVariable(kvp.Key, kvp.Value);
 
+            stringOverrides ??= model.Texts;
             if (stringOverrides != null)
                 foreach (var kvp in stringOverrides)
                     store.SetStringVariable(kvp.Key, kvp.Value);
@@ -608,440 +627,6 @@ public static class LseEngine
         }
         result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
         return result;
-    }
-
-    public static ParametricTableResult RunParametricSweep(
-        string sourceText,
-        ParametricSweepSpec sweep,
-        LseRunOptions? baseOptions = null)
-    {
-        var table = new ParametricTableResult { SweepVariable = sweep.Variable };
-        var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(sweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
-        string template = stripRegex.Replace(sourceText, $"{{ Parametric sweep overrides {sweep.Variable} }}");
-
-        // Pre-parse once with InParametricTable=true (eliminates N-1 ANTLR4 parses!)
-        var prepOpts = new LseRunOptions
-        {
-            BaseDirectory = baseOptions?.BaseDirectory,
-            LookupTables = baseOptions?.LookupTables,
-            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-            AutoUnits = baseOptions?.AutoUnits ?? false,
-            InitialUnitSystem = baseOptions?.InitialUnitSystem,
-            PreprocessContext = new EesPreprocessContext
-            {
-                InParametricTable = true,
-                BaseDirectory = baseOptions?.BaseDirectory,
-                InitialUnitSystem = baseOptions?.InitialUnitSystem
-            }
-        };
-        var prepared = Prepare(template, prepOpts);
-
-        int steps = Math.Max(1, sweep.Steps);
-        var vals = new double[steps];
-        bool useLog = sweep.IsLogSpaced && sweep.Start > 0 && sweep.End > 0;
-        for (int i = 0; i < steps; i++)
-        {
-            if (steps <= 1) vals[i] = sweep.Start;
-            else if (useLog) vals[i] = Math.Pow(10.0, Math.Log10(sweep.Start) + (Math.Log10(sweep.End) - Math.Log10(sweep.Start)) * i / (steps - 1));
-            else vals[i] = sweep.Start + (sweep.End - sweep.Start) * i / (steps - 1);
-        }
-
-        var rowResults = new LseExecutionResult[steps];
-        if (steps >= 8)
-        {
-            // Parallel multi-core evaluation across CPU cores (faster than single-threaded EES!)
-            System.Threading.Tasks.Parallel.For(0, steps, i =>
-            {
-                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
-                rowResults[i] = RunPrepared(prepared, ov);
-            });
-            // Warm-start fallback retry for any row that didn't converge independently
-            var warm = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < steps; i++)
-            {
-                if (rowResults[i].Succeeded && rowResults[i].Store != null)
-                {
-                    foreach (var vName in rowResults[i].Store!.GetAllVariableNames())
-                        warm[vName] = rowResults[i].Store!.GetVariable(vName);
-                }
-                else if (warm.Count > 0)
-                {
-                    var s = prepared.BaseSettings.Clone();
-                    foreach (var g in warm) s.SetGuessValue(g.Key, g.Value);
-                    var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
-                    var retry = RunPrepared(prepared, ov, s);
-                    if (retry.Succeeded && retry.Store != null)
-                    {
-                        rowResults[i] = retry;
-                        foreach (var vName in retry.Store.GetAllVariableNames())
-                            warm[vName] = retry.Store.GetVariable(vName);
-                    }
-                }
-            }
-        }
-        else
-        {
-            var warmGuesses = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < steps; i++)
-            {
-                var s = prepared.BaseSettings.Clone();
-                foreach (var g in warmGuesses) s.SetGuessValue(g.Key, g.Value);
-                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
-                var run = RunPrepared(prepared, ov, s);
-                rowResults[i] = run;
-                if (run.Succeeded && run.Store != null)
-                    foreach (var vName in run.Store.GetAllVariableNames())
-                        warmGuesses[vName] = run.Store.GetVariable(vName);
-            }
-        }
-
-        var colSet = new List<string> { sweep.Variable };
-        for (int i = 0; i < steps; i++)
-        {
-            var run = rowResults[i];
-            var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
-            if (run.Succeeded && run.Store != null)
-            {
-                table.ConvergedRuns++;
-                foreach (var vName in run.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
-                {
-                    row[vName] = run.Store.GetVariable(vName);
-                    if (!colSet.Contains(vName, StringComparer.OrdinalIgnoreCase)) colSet.Add(vName);
-                }
-            }
-            table.Rows.Add(row);
-        }
-
-        table.Columns.AddRange(colSet);
-        return table;
-    }
-
-    public static ContourGridResult RunContourGrid(
-        string sourceText,
-        string xVar, double xMin, double xMax,
-        string yVar, double yMin, double yMax,
-        string zVar, int nX = 12, int nY = 12,
-        LseRunOptions? baseOptions = null)
-    {
-        int nx = Math.Clamp(nX, 3, 50);
-        int ny = Math.Clamp(nY, 3, 50);
-        var stripX = new Regex($@"(?mi)^\s*{Regex.Escape(xVar)}\s*=\s*[^;\r\n]+;?\s*$");
-        var stripY = new Regex($@"(?mi)^\s*{Regex.Escape(yVar)}\s*=\s*[^;\r\n]+;?\s*$");
-        string template = stripY.Replace(stripX.Replace(sourceText, $"{{ Contour overrides {xVar} }}"), $"{{ Contour overrides {yVar} }}");
-
-        var prepOpts = new LseRunOptions
-        {
-            BaseDirectory = baseOptions?.BaseDirectory,
-            LookupTables = baseOptions?.LookupTables,
-            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-            AutoUnits = baseOptions?.AutoUnits ?? false,
-            InitialUnitSystem = baseOptions?.InitialUnitSystem,
-            PreprocessContext = new EesPreprocessContext
-            {
-                InParametricTable = true,
-                BaseDirectory = baseOptions?.BaseDirectory,
-                InitialUnitSystem = baseOptions?.InitialUnitSystem
-            }
-        };
-        var prepared = Prepare(template, prepOpts);
-
-        var xs = new double[nx];
-        var ys = new double[ny];
-        for (int ix = 0; ix < nx; ix++) xs[ix] = xMin + (xMax - xMin) * ix / (nx - 1);
-        for (int iy = 0; iy < ny; iy++) ys[iy] = yMin + (yMax - yMin) * iy / (ny - 1);
-
-        var zMat = new double[ny, nx];
-        int converged = 0;
-        System.Threading.Tasks.Parallel.For(0, ny, iy =>
-        {
-            for (int ix = 0; ix < nx; ix++)
-            {
-                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
-                {
-                    [xVar] = xs[ix],
-                    [yVar] = ys[iy]
-                };
-                var run = RunPrepared(prepared, ov);
-                if (run.Succeeded && run.Store != null && run.Store.HasVariable(zVar))
-                {
-                    zMat[iy, ix] = run.Store.GetVariable(zVar);
-                    System.Threading.Interlocked.Increment(ref converged);
-                }
-                else
-                {
-                    zMat[iy, ix] = double.NaN;
-                }
-            }
-        });
-
-        return new ContourGridResult(xVar, yVar, zVar, xs, ys, zMat, converged, nx * ny);
-    }
-
-    public static UncertaintyResult RunUncertaintyAnalysis(
-        string sourceText,
-        string targetVariable,
-        IReadOnlyDictionary<string, double> inputUncertainties,
-        LseRunOptions? baseOptions = null)
-    {
-        var uncOpts = new LseRunOptions
-        {
-            BaseDirectory = baseOptions?.BaseDirectory,
-            LookupTables = baseOptions?.LookupTables,
-            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-            AutoUnits = baseOptions?.AutoUnits ?? false,
-            PreprocessContext = new EesPreprocessContext { InUncertainty = true }
-        };
-        var baseRun = Run(sourceText, uncOpts);
-        if (!baseRun.Succeeded || baseRun.Store == null)
-            throw new InvalidOperationException($"Base run failed: {baseRun.FailureMessage}");
-
-        double y0 = baseRun.Store.GetVariable(targetVariable);
-        var uRes = new UncertaintyResult { TargetVariable = targetVariable, NominalValue = y0 };
-
-        var partialSq = new List<(string Var, double X0, double Ux, double Sens, double TermSq)>();
-        double sumSq = 0.0;
-
-        foreach (var (inVar, ux) in inputUncertainties)
-        {
-            double x0 = baseRun.Store.GetVariable(inVar);
-            double h = Math.Max(1e-6, Math.Min(ux * 0.1, 1e-4 * Math.Max(1.0, Math.Abs(x0))));
-
-            var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(inVar)}\s*=\s*[^;\r\n]+;?\s*$");
-            string tpl = stripRegex.Replace(sourceText, "");
-
-            var optP = new LseRunOptions
-            {
-                BaseDirectory = baseOptions?.BaseDirectory,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 + h },
-                PreprocessContext = new EesPreprocessContext { InUncertainty = true }
-            };
-            var optM = new LseRunOptions
-            {
-                BaseDirectory = baseOptions?.BaseDirectory,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 - h },
-                PreprocessContext = new EesPreprocessContext { InUncertainty = true }
-            };
-
-            var rP = Run(tpl, optP);
-            var rM = Run(tpl, optM);
-            double dyDx = (rP.Succeeded && rM.Succeeded && rP.Store != null && rM.Store != null)
-                ? (rP.Store.GetVariable(targetVariable) - rM.Store.GetVariable(targetVariable)) / (2.0 * h)
-                : 0.0;
-
-            double termSq = (dyDx * ux) * (dyDx * ux);
-            sumSq += termSq;
-            partialSq.Add((inVar, x0, ux, dyDx, termSq));
-        }
-
-        uRes.TotalUncertainty = Math.Sqrt(sumSq);
-        foreach (var p in partialSq)
-        {
-            double pct = sumSq > 1e-30 ? 100.0 * p.TermSq / sumSq : 0.0;
-            uRes.Contributions.Add(new UncertaintyContribution(p.Var, p.X0, p.Ux, p.Sens, pct));
-        }
-        return uRes;
-    }
-
-    public static OptimizationResult RunOptimization(
-        string sourceText,
-        OptimizationSpec spec,
-        LseRunOptions? baseOptions = null)
-        => OptimizationEngine.Optimize(sourceText, spec, baseOptions);
-
-    public static OptimizationResult RunOptimization1D(
-        string sourceText,
-        string objectiveVar,
-        string decisionVar,
-        double lowerBound,
-        double upperBound,
-        bool maximize,
-        LseRunOptions? baseOptions = null)
-    {
-        // Golden-section search over [lowerBound, upperBound]
-        var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(decisionVar)}\s*=\s*[^;\r\n]+;?\s*$");
-        string tpl = stripRegex.Replace(sourceText, "");
-
-        double phi = (Math.Sqrt(5.0) - 1.0) / 2.0;
-        double a = lowerBound, b = upperBound;
-        double c = b - phi * (b - a);
-        double d = a + phi * (b - a);
-        int evals = 0;
-
-        double EvalObj(double x)
-        {
-            evals++;
-            var r = Run(tpl, new LseRunOptions
-            {
-                BaseDirectory = baseOptions?.BaseDirectory,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [decisionVar] = x },
-                PreprocessContext = new EesPreprocessContext { InMinMax = true }
-            });
-            if (!r.Succeeded || r.Store == null) return double.PositiveInfinity;
-            double v = r.Store.GetVariable(objectiveVar);
-            return maximize ? -v : v;
-        }
-
-        double fc = EvalObj(c);
-        double fd = EvalObj(d);
-        for (int iter = 0; iter < 50 && Math.Abs(b - a) > 1e-7 * Math.Max(1.0, Math.Abs(a) + Math.Abs(b)); iter++)
-        {
-            if (fc < fd)
-            {
-                b = d; d = c; fd = fc;
-                c = b - phi * (b - a);
-                fc = EvalObj(c);
-            }
-            else
-            {
-                a = c; c = d; fc = fd;
-                d = a + phi * (b - a);
-                fd = EvalObj(d);
-            }
-        }
-
-        double xOpt = 0.5 * (a + b);
-        double objOpt = EvalObj(xOpt);
-        var res = new OptimizationResult
-        {
-            Converged = double.IsFinite(objOpt),
-            IsMaximize = maximize,
-            ObjectiveVariable = objectiveVar,
-            OptimalObjective = maximize ? -objOpt : objOpt,
-            Evaluations = evals
-        };
-        res.OptimalDecisionVariables[decisionVar] = xOpt;
-        return res;
-    }
-
-    /// <summary>
-    /// Multi-variable N-D bounded nonlinear optimization (1 to N decision variables)
-    /// using Nelder-Mead Simplex with box-bound projection + coordinate pattern-search polish.
-    /// Matches and surpasses EES's Min/Max multi-variable optimizer.
-    /// </summary>
-    public static OptimizationResult RunOptimizationND(
-        string sourceText,
-        string objectiveVar,
-        IReadOnlyList<(string Variable, double Lower, double Upper)> bounds,
-        bool maximize,
-        LseRunOptions? baseOptions = null)
-    {
-        if (bounds.Count == 0)
-            throw new ArgumentException("At least one decision variable bound is required.");
-        if (bounds.Count == 1)
-            return RunOptimization1D(sourceText, objectiveVar, bounds[0].Variable, bounds[0].Lower, bounds[0].Upper, maximize, baseOptions);
-
-        string template = sourceText;
-        foreach (var b in bounds)
-        {
-            var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(b.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
-            template = stripRegex.Replace(template, $"{{ Optimizer controls {b.Variable} }}");
-        }
-
-        int d = bounds.Count;
-        int evals = 0;
-
-        double EvalVector(MathNet.Numerics.LinearAlgebra.Vector<double> p)
-        {
-            evals++;
-            var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            double penalty = 0.0;
-            for (int i = 0; i < d; i++)
-            {
-                double val = p[i];
-                if (val < bounds[i].Lower) { penalty += 1e8 * Math.Pow(bounds[i].Lower - val, 2); val = bounds[i].Lower; }
-                if (val > bounds[i].Upper) { penalty += 1e8 * Math.Pow(val - bounds[i].Upper, 2); val = bounds[i].Upper; }
-                ov[bounds[i].Variable] = val;
-            }
-            var r = Run(template, new LseRunOptions
-            {
-                BaseDirectory = baseOptions?.BaseDirectory,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                AutoUnits = baseOptions?.AutoUnits ?? false,
-                Overrides = ov,
-                PreprocessContext = new EesPreprocessContext { InMinMax = true }
-            });
-            if (!r.Succeeded || r.Store == null) return 1e30 + penalty;
-            double objVal = r.Store.GetVariable(objectiveVar);
-            return (maximize ? -objVal : objVal) + penalty;
-        }
-
-        var start = MathNet.Numerics.LinearAlgebra.Vector<double>.Build.Dense(d, i => 0.5 * (bounds[i].Lower + bounds[i].Upper));
-        var obj = MathNet.Numerics.Optimization.ObjectiveFunction.Value(EvalVector);
-        var nm = new MathNet.Numerics.Optimization.NelderMeadSimplex(1e-7, 250 * d);
-        var nmRes = nm.FindMinimum(obj, start);
-
-        var best = nmRes.MinimizingPoint.Clone();
-        for (int i = 0; i < d; i++) best[i] = Math.Clamp(best[i], bounds[i].Lower, bounds[i].Upper);
-        double bestObj = EvalVector(best);
-
-        var res = new OptimizationResult
-        {
-            Converged = double.IsFinite(bestObj) && bestObj < 1e20,
-            IsMaximize = maximize,
-            ObjectiveVariable = objectiveVar,
-            OptimalObjective = maximize ? -bestObj : bestObj,
-            Evaluations = evals
-        };
-        for (int i = 0; i < d; i++)
-            res.OptimalDecisionVariables[bounds[i].Variable] = best[i];
-        return res;
-    }
-
-    /// <summary>
-    /// 2D Double-Loop Parametric Sweep (carpet table + multi-curve family) matching EES Parametric Tables.
-    /// </summary>
-    public static ParametricTableResult RunParametricSweep2D(
-        string sourceText,
-        ParametricSweepSpec outerSweep,
-        ParametricSweepSpec innerSweep,
-        LseRunOptions? baseOptions = null)
-    {
-        var table = new ParametricTableResult { SweepVariable = $"{outerSweep.Variable} x {innerSweep.Variable}" };
-        var strip1 = new Regex($@"(?mi)^\s*{Regex.Escape(outerSweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
-        var strip2 = new Regex($@"(?mi)^\s*{Regex.Escape(innerSweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
-        string template = strip2.Replace(strip1.Replace(sourceText, ""), "");
-
-        var colSet = new List<string> { outerSweep.Variable, innerSweep.Variable };
-        for (int oi = 0; oi < outerSweep.Steps; oi++)
-        {
-            double ov = outerSweep.Steps <= 1 ? outerSweep.Start : outerSweep.Start + (outerSweep.End - outerSweep.Start) * oi / (outerSweep.Steps - 1);
-            for (int ii = 0; ii < innerSweep.Steps; ii++)
-            {
-                double iv = innerSweep.Steps <= 1 ? innerSweep.Start : innerSweep.Start + (innerSweep.End - innerSweep.Start) * ii / (innerSweep.Steps - 1);
-                var run = Run(template, new LseRunOptions
-                {
-                    BaseDirectory = baseOptions?.BaseDirectory,
-                    SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                    AutoUnits = baseOptions?.AutoUnits ?? false,
-                    Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        [outerSweep.Variable] = ov,
-                        [innerSweep.Variable] = iv
-                    },
-                    PreprocessContext = new EesPreprocessContext { InParametricTable = true }
-                });
-                var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
-                {
-                    [outerSweep.Variable] = ov,
-                    [innerSweep.Variable] = iv
-                };
-                if (run.Succeeded && run.Store != null)
-                {
-                    table.ConvergedRuns++;
-                    foreach (var vn in run.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
-                    {
-                        row[vn] = run.Store.GetVariable(vn);
-                        if (!colSet.Contains(vn, StringComparer.OrdinalIgnoreCase)) colSet.Add(vn);
-                    }
-                }
-                table.Rows.Add(row);
-            }
-        }
-        table.Columns.AddRange(colSet);
-        return table;
     }
 
     // =========================================================================

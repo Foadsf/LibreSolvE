@@ -163,6 +163,9 @@ public static class EngineeringReportGenerator
             sb.AppendLine("</div>");
         }
 
+        if (result.Remarks.Any())
+            sb.AppendLine("<h2>Remarks</h2><ul>" + string.Concat(result.Remarks.Select(m => $"<li>{E(m)}</li>")) + "</ul>");
+
         if (result.Store != null)
         {
             sb.AppendLine("<h2>Solution Table</h2><table><thead><tr><th>Variable</th><th style='text-align:right'>Value</th><th>Units</th><th>Source</th></tr></thead><tbody>");
@@ -207,6 +210,7 @@ public static class EngineeringReportGenerator
     {
         var sb = new StringBuilder();
         sb.AppendLine($"% LibreSolvE LaTeX Engineering Summary: {title}");
+        foreach (string remark in result.Remarks) sb.AppendLine("% " + remark.ReplaceLineEndings(" "));
         sb.AppendLine("\\begin{align*}");
         foreach (var eq in result.FormattedEquations)
             sb.AppendLine("  " + eq.Replace(" = ", " &= ").Replace("·", " \\cdot ") + " \\\\");

@@ -171,7 +171,7 @@ public sealed class CoupledOdeSolver
             ActiveMethod = "Trap-Richardson";
             y = IntegrateAdaptiveTrapezoidalRichardson(indVar, t0, t1, y, fixedDt, allTracked);
         }
-        else if (mode == OdeIntegrationMethod.Bdf2 ||
+        else if (mode == OdeIntegrationMethod.Stiff ||
             (mode == OdeIntegrationMethod.Auto && n >= 8 && fixedDt <= 0))
         {
             ActiveMethod = "SDIRK4-Sparse";

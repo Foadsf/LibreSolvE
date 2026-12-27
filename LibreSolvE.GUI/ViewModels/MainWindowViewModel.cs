@@ -314,7 +314,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _selectedSolver = "Hybrid Newton";
     public string SelectedSolver { get => _selectedSolver; set => SetProperty(ref _selectedSolver, value); }
 
-    public ObservableCollection<string> AvailableOdeMethods { get; } = new() { "Auto", "RK45", "RK4", "BDF2", "Trap-Richardson" };
+    public ObservableCollection<string> AvailableOdeMethods { get; } = new() { "Auto", "RK45", "RK4", "Stiff", "Trap-Richardson" };
     private string _selectedOdeMethod = "Auto";
     public string SelectedOdeMethod { get => _selectedOdeMethod; set => SetProperty(ref _selectedOdeMethod, value); }
 
@@ -753,7 +753,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         "RK45" => OdeIntegrationMethod.Rk45,
         "RK4" => OdeIntegrationMethod.Rk4,
-        "BDF2" => OdeIntegrationMethod.Bdf2,
+        "Stiff" => OdeIntegrationMethod.Stiff,
         "Trap-Richardson" => OdeIntegrationMethod.TrapezoidalRichardson,
         _ => OdeIntegrationMethod.Auto
     };
@@ -2358,9 +2358,9 @@ Q = UA * LMTD
 ";
 
     private const string BurgersPdeCode = @"
-{ 1D Viscous Burgers Nonlinear PDE (Cole-Hopf Travelling Shock, MOL + BDF2) }
+{ 1D Viscous Burgers Nonlinear PDE (Cole-Hopf Travelling Shock, method of lines) }
 {$PDE domain x=[0, 1] N=41}
-{$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+{$PDE time t=[0, 0.5] dt=0.05 method=stiff}
 
 nu = 0.05; x0 = 0.25
 PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)

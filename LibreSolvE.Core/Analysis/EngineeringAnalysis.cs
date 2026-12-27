@@ -524,7 +524,7 @@ public static class SupersetDirectiveParser
                     {
                         result.RequestedOdeMethod = odeM.Groups[1].Value.ToUpperInvariant() switch
                         {
-                            "BDF" or "BDF2" or "STIFF" or "IMPLICIT" => OdeIntegrationMethod.Bdf2,
+                            "BDF" or "BDF2" or "STIFF" or "IMPLICIT" => OdeIntegrationMethod.Stiff,
                             "RK45" or "DOPRI" or "EXPLICIT" => OdeIntegrationMethod.Rk45,
                             "RK4" => OdeIntegrationMethod.Rk4,
                             _ => OdeIntegrationMethod.Auto
@@ -897,6 +897,21 @@ public sealed class ParametricTableResult
 
 public sealed record UncertaintyContribution(string InputVariable, double NominalValue, double Uncertainty, double Sensitivity, double PercentContribution);
 
+/// <summary>The uncertainty of an input, absolute or as a fraction of its value.</summary>
+public sealed record InputUncertainty(string Variable, double Value, bool IsRelative = false)
+{
+    /// <summary>Reads "T=0.5, P=2%".</summary>
+    public static IReadOnlyList<InputUncertainty> ParseList(string text) => text.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(part =>
+    {
+        var sides = part.Split('=', 2);
+        string value = sides.Length == 2 ? sides[1].Trim() : "";
+        bool percent = value.EndsWith('%');
+        if (sides[0].Trim().Length == 0 || !double.TryParse(value.TrimEnd('%'), System.Globalization.CultureInfo.InvariantCulture, out double size) || !(size >= 0))
+            throw new FormatException($"'{part.Trim()}' is not an uncertainty; write for example T=0.5, P=2%.");
+        return new InputUncertainty(sides[0].Trim(), percent ? size / 100 : size, percent);
+    }).ToList();
+}
+
 public sealed class UncertaintyResult
 {
     public string TargetVariable { get; set; } = "";
@@ -907,6 +922,8 @@ public sealed class UncertaintyResult
 
 public sealed class OptimizationResult
 {
+    /// <summary>Why no optimum was found.</summary>
+    public string? FailureMessage { get; set; }
     public bool Converged { get; set; }
     public bool IsMaximize { get; set; }
     public string ObjectiveVariable { get; set; } = "";

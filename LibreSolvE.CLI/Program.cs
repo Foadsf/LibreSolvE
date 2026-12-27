@@ -21,7 +21,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "2.1.1";
+    private static readonly string AppVersion = LseEngine.Version;
 
     public static int Main(string[] args)
     {
@@ -168,7 +168,7 @@ internal static class Program
                     {
                         "rk45" => OdeIntegrationMethod.Rk45,
                         "rk4" => OdeIntegrationMethod.Rk4,
-                        "bdf2" => OdeIntegrationMethod.Bdf2,
+                        "stiff" or "sdirk4" or "bdf2" => OdeIntegrationMethod.Stiff,
                         "trap" or "trapezoidal" or "richardson" => OdeIntegrationMethod.TrapezoidalRichardson,
                         _ => OdeIntegrationMethod.Auto
                     };
@@ -200,23 +200,21 @@ internal static class Program
         if (solveTable)
         {
             if (overrides.Count > 0) loadedDoc.EquationsText = ApplyVariableOverrides(loadedDoc.EquationsText, overrides);
-            return RunSolveTable(loadedDoc, inputFile, tableName, new LseRunOptions { SolverSettings = solverSettings }, csvOut, jsonOut, quiet);
+            try
+            {
+                return RunSolveTable(loadedDoc, inputFile, tableName, new LseRunOptions { SolverSettings = solverSettings },
+                    optSpec == null ? null : ParseOptimization(optSpec, optMaximize, optAlgo), uncSpec, csvOut, jsonOut, quiet);
+            }
+            catch (Exception failure) when (failure is InvalidOperationException or FormatException)
+            {
+                Console.Error.WriteLine($"Error: {failure.Message}");
+                return 1;
+            }
         }
-        if (overrides.Count > 0)
-            source = ApplyVariableOverrides(source, overrides);
 
-        var options = new LseRunOptions
-        {
-            SolverSettings = solverSettings,
-            BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)),
-            LookupTables = loadedDoc.EmbeddedLookupTables.HasTables ? loadedDoc.EmbeddedLookupTables : null,
-            FailOnUnitMismatch = strictUnits,
-            AutoUnits = autoUnits,
-            InitialUnitSystem = loadedDoc.IsBinarySource ? loadedDoc.UnitSystem : null,
-            SourceEesDocument = loadedDoc.IsBinarySource ? loadedDoc : null
-        };
-        if (loadedDoc.IsBinarySource)
-            loadedDoc.ApplyToOptions(options);
+        LseRunOptions options;
+        if (overrides.Count > 0) loadedDoc.EquationsText = ApplyVariableOverrides(loadedDoc.EquationsText, overrides);
+        (source, options) = LseEngine.PrepareDocument(loadedDoc, inputFile, new LseRunOptions { SolverSettings = solverSettings, FailOnUnitMismatch = strictUnits, AutoUnits = autoUnits });
 
         var result = LseEngine.Run(source, options);
 
@@ -233,43 +231,25 @@ internal static class Program
             }
         }
 
-        // Optional CLI Uncertainty Propagation
-        UncertaintyResult? cliUnc = null;
-        if (!string.IsNullOrEmpty(uncSpec) && result.Succeeded)
+        IReadOnlyList<UncertaintyResult>? cliUnc = null;
+        OptimizationResult? cliOpt = null;
+        try
         {
-            var colon = uncSpec.Split(':', 2);
-            if (colon.Length == 2)
+            if (uncSpec != null && result.Succeeded)
             {
-                var uncs = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-                foreach (var kv in colon[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var p = kv.Split('=', 2);
-                    if (p.Length == 2 && double.TryParse(p[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double uv))
-                        uncs[p[0].Trim()] = uv;
-                }
-                cliUnc = LseEngine.RunUncertaintyAnalysis(source, colon[0].Trim(), uncs, options);
+                var (targets, inputs) = ParseUncertainty(uncSpec);
+                cliUnc = LseEngine.RunUncertaintyAnalysis(source, targets, inputs, options);
+            }
+            if (optSpec != null && result.ParseSucceeded)
+            {
+                cliOpt = LseEngine.RunOptimization(source, ParseOptimization(optSpec, optMaximize, optAlgo), options);
+                if (!cliOpt.Converged) throw new InvalidOperationException(cliOpt.FailureMessage);
             }
         }
-
-        // Optional CLI 1D or Multi-Variable N-D Optimization (`Obj:x=0..10` or `Obj:x=0..10,y=0..5`)
-        OptimizationResult? cliOpt = null;
-        if (!string.IsNullOrEmpty(optSpec) && result.ParseSucceeded)
+        catch (Exception failure) when (failure is InvalidOperationException or FormatException)
         {
-            var colon = optSpec.Split(':', 2);
-            if (colon.Length == 2)
-            {
-                var bounds = new List<(string Variable, double Lower, double Upper)>();
-                foreach (var part in colon[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (TryParseParamSpec(part.Trim(), out var os))
-                        bounds.Add((os.Variable, os.Start, os.End));
-                }
-                if (bounds.Count >= 1)
-                {
-                    var spec = new OptimizationSpec(colon[0].Trim(), bounds, optMaximize, optAlgo);
-                    cliOpt = LseEngine.RunOptimization(source, spec, options);
-                }
-            }
+            Console.Error.WriteLine($"Error: {failure.Message}");
+            return 1;
         }
 
         // Export standalone HTML Engineering Report if requested
@@ -369,8 +349,28 @@ internal static class Program
         return result.Succeeded ? 0 : 1;
     }
 
-    /// <summary>EES's Solve Table command (F3): one run per row of a Parametric Table stored in the file.</summary>
-    private static int RunSolveTable(EesDocument doc, string path, string? name, LseRunOptions options, string? csvOut, bool json, bool quiet)
+    /// <summary>Reads "Y1,Y2:x1=0.5,x2=2%".</summary>
+    private static (IReadOnlyList<string> Targets, IReadOnlyList<InputUncertainty> Inputs) ParseUncertainty(string text)
+    {
+        var sides = text.Split(':', 2);
+        if (sides.Length != 2) throw new FormatException($"--uncertainty expects \"Y:x1=u1,x2=2%\", not \"{text}\".");
+        return (sides[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), InputUncertainty.ParseList(sides[1]));
+    }
+
+    /// <summary>Reads "Y:x=0..10,z=1..5".</summary>
+    private static OptimizationSpec ParseOptimization(string text, bool maximize, OptimizationAlgorithm algorithm)
+    {
+        var sides = text.Split(':', 2);
+        var bounds = new List<(string, double, double)>();
+        if (sides.Length == 2)
+            foreach (string part in sides[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                if (TryParseParamSpec(part.Trim(), out var range)) bounds.Add((range.Variable, range.Start, range.End));
+        if (bounds.Count == 0) throw new FormatException($"--{(maximize ? "maximize" : "minimize")} expects \"Y:x=low..high\", not \"{text}\".");
+        return new OptimizationSpec(sides[0].Trim(), bounds, maximize, algorithm);
+    }
+
+    /// <summary>EES's Solve Table command (F3), or with an optimization or uncertainties its Min/Max Table (F5) or Uncertainty Table (F7).</summary>
+    private static int RunSolveTable(EesDocument doc, string path, string? name, LseRunOptions options, OptimizationSpec? optimize, string? uncertainty, string? csvOut, bool json, bool quiet)
     {
         var table = name == null ? doc.ParametricTables.FirstOrDefault() : doc.ParametricTables.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (table == null)
@@ -380,7 +380,14 @@ internal static class Program
             return 2;
         }
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var result = ParametricTableSolver.Solve(doc, path, table, options);
+        ParametricTableResult result;
+        if (optimize != null) result = LseEngine.RunMinMaxTable(doc, path, table, optimize, options);
+        else if (uncertainty != null)
+        {
+            var (targets, inputs) = ParseUncertainty(uncertainty);
+            result = LseEngine.RunUncertaintyTable(doc, path, table, targets, inputs, options);
+        }
+        else result = ParametricTableSolver.Solve(doc, path, table, options);
         double ms = clock.Elapsed.TotalMilliseconds;
         bool ok = result.ConvergedRuns == result.TotalRuns;
         if (csvOut != null) File.WriteAllText(csvOut, result.ToCsv());
@@ -419,7 +426,7 @@ internal static class Program
         bool showBlocks,
         bool showFormatted,
         ParametricTableResult? sweep,
-        UncertaintyResult? unc,
+        IReadOnlyList<UncertaintyResult>? uncertainties,
         OptimizationResult? opt,
         string? plotDir)
     {
@@ -556,7 +563,7 @@ internal static class Program
         }
 
         // Uncertainty output
-        if (unc != null)
+        foreach (var unc in uncertainties ?? Array.Empty<UncertaintyResult>())
         {
             AnsiConsole.MarkupLine($"[bold cyan]Uncertainty Propagation:[/] {Markup.Escape(unc.TargetVariable)} = [white]{unc.NominalValue:G8}[/] ± [yellow]{unc.TotalUncertainty:G6}[/]");
             var uTbl = new Table().Border(TableBorder.Rounded);
@@ -1243,7 +1250,7 @@ internal static class Program
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
         Console.WriteLine("\nOptions:");
         Console.WriteLine("  --solver HybridNewton|LevenbergMarquardt|NelderMead");
-        Console.WriteLine("  --ode-method auto|rk45|rk4|bdf2|trap          Select ODE integrator (trap = EES Richardson)");
+        Console.WriteLine("  --ode-method auto|rk45|rk4|stiff|trap         ODE integrator (stiff = implicit SDIRK4, trap = EES Richardson)");
         Console.WriteLine("  --opt-algo auto|golden|quadratic|direct|neldermead|bfgs|genetic");
         Console.WriteLine("  --guess \"x=1.5,y=2.0\"          Provide initial guesses");
         Console.WriteLine("  --blocks                       Show Tarjan SCC block decomposition & residuals");
@@ -1251,7 +1258,8 @@ internal static class Program
         Console.WriteLine("  --strict-units                 Fail with non-zero exit if dimensional check finds mismatches");
         Console.WriteLine("  --parametric \"Var=a..b:N\"      Run N-point parametric sweep");
         Console.WriteLine("  --solve-table [\"name\"]        Solve a Parametric Table stored in an .EES file (F3 in EES)");
-        Console.WriteLine("  --uncertainty \"Y:x1=u1,x2=u2\"  Run RSS uncertainty propagation");
+        Console.WriteLine("                                 With --maximize/--minimize: Min/Max Table (F5); with --uncertainty: Uncertainty Table (F7)");
+        Console.WriteLine("  --uncertainty \"Y:x1=u1,x2=2%\"  Propagate input uncertainties, absolute or in per cent");
         Console.WriteLine("  --maximize \"Y:x=lo..hi\"        Find maximum of Y over x in [lo, hi]");
         Console.WriteLine("  --minimize \"Y:x=lo..hi\"        Find minimum of Y over x in [lo, hi]");
         Console.WriteLine("  --plot-dir <dir>               Export {$PLOT ...} figures as SVG");
