@@ -601,6 +601,7 @@ public sealed class OptimizationResult
     public bool IsMaximize { get; set; }
     public string ObjectiveVariable { get; set; } = "";
     public double OptimalObjective { get; set; }
+    public string AlgorithmUsed { get; set; } = "";
     public Dictionary<string, double> OptimalDecisionVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int Evaluations { get; set; }
 }

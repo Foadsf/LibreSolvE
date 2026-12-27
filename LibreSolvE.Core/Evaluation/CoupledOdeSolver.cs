@@ -143,7 +143,12 @@ public sealed class CoupledOdeSolver
         double dir = Math.Sign(span);
         var mode = _solverSettings.OdeMethod;
 
-        if (mode == OdeIntegrationMethod.Bdf2 ||
+        if (mode == OdeIntegrationMethod.TrapezoidalRichardson)
+        {
+            ActiveMethod = "Trap-Richardson";
+            y = IntegrateAdaptiveTrapezoidalRichardson(indVar, t0, t1, y, fixedDt, allTracked);
+        }
+        else if (mode == OdeIntegrationMethod.Bdf2 ||
             (mode == OdeIntegrationMethod.Auto && n >= 8 && fixedDt <= 0))
         {
             ActiveMethod = "BDF2-Sparse";
@@ -266,6 +271,98 @@ public sealed class CoupledOdeSolver
             _stateToAffectedHelpers[j] = stateHelpers[j].ToArray();
             _stateToAffectedDerivs[j] = stateDerivs[j].OrderBy(x => x).ToArray();
         }
+    }
+
+    /// <summary>
+    /// EES-faithful adaptive trapezoidal rule with step-doubling error control (5x / 2x / 0.5x)
+    /// and 4th-order Richardson extrapolation (I_base + 4/3*I_half - 1/3*I_full), recovered from fn_c06370.
+    /// </summary>
+    private double[] IntegrateAdaptiveTrapezoidalRichardson(
+        string indVar, double t0, double t1, double[] y0, double initialDt, HashSet<string> tracked)
+    {
+        int n = y0.Length;
+        double span = t1 - t0;
+        double dir = Math.Sign(span);
+        double absSpan = Math.Abs(span);
+        double minStep = absSpan / Math.Max(10, MaxSteps);
+        double maxStep = absSpan / Math.Max(2, MinSteps);
+        double h = initialDt > 0 ? Math.Clamp(Math.Abs(initialDt), minStep, maxStep) : Math.Clamp(absSpan / 100.0, minStep, maxStep);
+
+        double[] y = (double[])y0.Clone();
+        double t = t0;
+        int steps = 0;
+
+        while (steps < MaxSteps * 4 && Math.Abs(t1 - t) > 1e-12 * Math.Max(1.0, absSpan))
+        {
+            steps++;
+            double rem = Math.Abs(t1 - t);
+            double dt = dir * Math.Min(h, rem);
+
+            // Predictor-corrector trapezoidal step (full step dt)
+            double[] f0 = EvaluateDerivatives(indVar, t, y);
+            double[] yFull = TrapStep(indVar, t, y, f0, dt);
+
+            // Two half-steps (dt/2 + dt/2)
+            double halfDt = 0.5 * dt;
+            double[] yMid = TrapStep(indVar, t, y, f0, halfDt);
+            double[] fMid = EvaluateDerivatives(indVar, t + halfDt, yMid);
+            double[] yHalf = TrapStep(indVar, t + halfDt, yMid, fMid, halfDt);
+
+            // Relative local error estimate guarded by 1e-12 (EES data_c068fc = 1e-12)
+            double maxRelErr = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double deltaHalf = yHalf[i] - y[i];
+                double deltaFull = yFull[i] - y[i];
+                double denom = Math.Abs(deltaHalf);
+                if (denom > 1e-12)
+                {
+                    double err = Math.Abs(deltaHalf - deltaFull) / denom;
+                    if (err > maxRelErr) maxRelErr = err;
+                }
+            }
+
+            if (maxRelErr > ReduceThreshold && h > minStep * 1.001)
+            {
+                h = Math.Max(minStep, h * 0.5);
+                continue; // reject & retry with halved step
+            }
+
+            // 4th-order Richardson extrapolation: y_next = y + (4/3)*delta_half - (1/3)*delta_full
+            for (int i = 0; i < n; i++)
+            {
+                double dHalf = yHalf[i] - y[i];
+                double dFull = yFull[i] - y[i];
+                y[i] = y[i] + (4.0 / 3.0) * dHalf - (1.0 / 3.0) * dFull;
+            }
+            t += dt;
+            EvaluateDerivatives(indVar, t, y);
+            RecordPoint(indVar, t, y, tracked);
+
+            if (maxRelErr < IncreaseThreshold)
+                h = Math.Min(maxStep, h * 5.0);
+            else if (maxRelErr <= ReduceThreshold)
+                h = Math.Min(maxStep, h * 2.0);
+        }
+
+        return y;
+    }
+
+    private double[] TrapStep(string indVar, double t, double[] y, double[] f0, double dt)
+    {
+        int n = y.Length;
+        double[] yPred = new double[n];
+        for (int i = 0; i < n; i++) yPred[i] = y[i] + dt * f0[i];
+        // 2-iteration Heun/trapezoidal corrector for implicit stability
+        double[] yCorr = yPred;
+        for (int c = 0; c < 2; c++)
+        {
+            double[] f1 = EvaluateDerivatives(indVar, t + dt, yCorr);
+            var next = new double[n];
+            for (int i = 0; i < n; i++) next[i] = y[i] + 0.5 * dt * (f0[i] + f1[i]);
+            yCorr = next;
+        }
+        return yCorr;
     }
 
     private double[] IntegrateFixedRk4(string indVar, double t0, double t1, double[] y, double dt, HashSet<string> allTracked)

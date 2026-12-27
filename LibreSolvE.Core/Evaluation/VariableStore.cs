@@ -22,7 +22,10 @@ public class VariableStore
             ["k#"] = (1.380649e-23, "J/K"),
             ["N_A#"] = (6.02214076e23, "1/mol"),
             ["Po#"] = (101.325, "kPa"),
-            ["To#"] = (298.15, "K")
+            ["To#"] = (298.15, "K"),
+            ["C1#"] = (3.74177185e8, "W-um^4/m^2"),
+            ["C2#"] = (14387.76877, "um-K"),
+            ["g_c#"] = (32.17404856, "lbm-ft/lbf-s^2")
         };
 
     private readonly Dictionary<string, double> _variables = new(StringComparer.OrdinalIgnoreCase);

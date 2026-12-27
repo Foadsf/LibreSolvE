@@ -10,6 +10,7 @@ using System.Text.Json;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using Spectre.Console;
@@ -39,6 +40,8 @@ internal static class Program
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
+        if (cmd == "convert-ees" || cmd == "import-ees") return RunConvertEes(args.Skip(1).ToArray());
+        if (cmd == "export-ees") return RunExportEes(args.Skip(1).ToArray());
         if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
@@ -59,6 +62,7 @@ internal static class Program
         string? uncSpec = null;
         string? optSpec = null;
         bool optMaximize = false;
+        var optAlgo = OptimizationAlgorithm.Auto;
         bool quiet = false;
         bool jsonOut = false;
         bool showBlocks = false;
@@ -135,6 +139,28 @@ internal static class Program
                     optSpec = args[++i]; optMaximize = true; break;
                 case "--minimize" when i + 1 < args.Length:
                     optSpec = args[++i]; optMaximize = false; break;
+                case "--opt-algo" when i + 1 < args.Length:
+                    optAlgo = args[++i].ToLowerInvariant() switch
+                    {
+                        "golden" or "goldensection" => OptimizationAlgorithm.GoldenSection,
+                        "quadratic" or "brent" => OptimizationAlgorithm.Quadratic,
+                        "direct" => OptimizationAlgorithm.Direct,
+                        "neldermead" or "nm" or "simplex" => OptimizationAlgorithm.NelderMead,
+                        "bfgs" or "variablemetric" or "vm" => OptimizationAlgorithm.VariableMetricBfgs,
+                        "genetic" or "ga" => OptimizationAlgorithm.Genetic,
+                        _ => OptimizationAlgorithm.Auto
+                    };
+                    break;
+                case "--ode-method" when i + 1 < args.Length:
+                    solverSettings.OdeMethod = args[++i].ToLowerInvariant() switch
+                    {
+                        "rk45" => OdeIntegrationMethod.Rk45,
+                        "rk4" => OdeIntegrationMethod.Rk4,
+                        "bdf2" => OdeIntegrationMethod.Bdf2,
+                        "trap" or "trapezoidal" or "richardson" => OdeIntegrationMethod.TrapezoidalRichardson,
+                        _ => OdeIntegrationMethod.Auto
+                    };
+                    break;
                 default:
                     if (!a.StartsWith('-') && inputFile == null)
                         inputFile = a;
@@ -153,13 +179,12 @@ internal static class Program
             return 1;
         }
 
-        string source = File.ReadAllText(inputFile);
-        if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-        {
-            source = RisConverter.ConvertToEes(source);
-            if (!quiet && !jsonOut)
-                AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
-        }
+        var loadedDoc = EesBinaryCodec.ReadFile(inputFile);
+        string source = loadedDoc.IsBinarySource ? loadedDoc.ToLseSource(includeMetadataDirectives: true) : loadedDoc.EquationsText;
+        if (loadedDoc.IsBinarySource && !quiet && !jsonOut)
+            AnsiConsole.MarkupLine($"[cyan]Note:[/] Loaded native binary EES file (`{loadedDoc.VersionTag}`, {loadedDoc.Variables.Count} variable info record(s){(loadedDoc.WasRtfEncoded ? ", RTF decoded" : "")}).");
+        else if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) && !quiet && !jsonOut)
+            AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
         if (overrides.Count > 0)
             source = ApplyVariableOverrides(source, overrides);
 
@@ -168,8 +193,11 @@ internal static class Program
             SolverSettings = solverSettings,
             BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)),
             FailOnUnitMismatch = strictUnits,
-            AutoUnits = autoUnits
+            AutoUnits = autoUnits,
+            InitialUnitSystem = loadedDoc.IsBinarySource ? loadedDoc.UnitSystem : null
         };
+        if (loadedDoc.IsBinarySource)
+            loadedDoc.ApplyToOptions(options);
 
         var result = LseEngine.Run(source, options);
 
@@ -217,10 +245,11 @@ internal static class Program
                     if (TryParseParamSpec(part.Trim(), out var os))
                         bounds.Add((os.Variable, os.Start, os.End));
                 }
-                if (bounds.Count == 1)
-                    cliOpt = LseEngine.RunOptimization1D(source, colon[0].Trim(), bounds[0].Variable, bounds[0].Lower, bounds[0].Upper, optMaximize, options);
-                else if (bounds.Count > 1)
-                    cliOpt = LseEngine.RunOptimizationND(source, colon[0].Trim(), bounds, optMaximize, options);
+                if (bounds.Count >= 1)
+                {
+                    var spec = new OptimizationSpec(colon[0].Trim(), bounds, optMaximize, optAlgo);
+                    cliOpt = LseEngine.RunOptimization(source, spec, options);
+                }
             }
         }
 
@@ -549,6 +578,63 @@ internal static class Program
                 g.IsVerifiedDimensionless ? "[green]dim=1[/]" : "[red]FAIL[/]");
         }
         AnsiConsole.Write(pTbl);
+    }
+
+    private static int RunConvertEes(string[] args)
+    {
+        if (args.Length == 0 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse convert-ees <input.ees> [-o <output.lse>]");
+            return 1;
+        }
+        var doc = EesBinaryCodec.ReadFile(args[0]);
+        string lse = doc.ToLseSource(includeMetadataDirectives: true);
+        int outIdx = Array.IndexOf(args, "-o");
+        if (outIdx >= 0 && outIdx + 1 < args.Length)
+        {
+            File.WriteAllText(args[outIdx + 1], lse);
+            Console.WriteLine($"Converted '{args[0]}' ({doc.VersionTag}, {doc.Variables.Count} vars) -> '{args[outIdx + 1]}'");
+        }
+        else
+        {
+            Console.Write(lse);
+        }
+        return 0;
+    }
+
+    private static int RunExportEes(string[] args)
+    {
+        if (args.Length == 0 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse export-ees <input.lse> -o <output.ees>");
+            return 1;
+        }
+        int outIdx = Array.IndexOf(args, "-o");
+        string outPath = (outIdx >= 0 && outIdx + 1 < args.Length)
+            ? args[outIdx + 1]
+            : Path.ChangeExtension(args[0], ".ees");
+
+        var doc = EesBinaryCodec.ReadFile(args[0]);
+        var res = LseEngine.Run(doc.EquationsText, new LseRunOptions { BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(args[0])) });
+        doc.UnitSystem = res.UnitSystem;
+        if (res.Store != null)
+        {
+            doc.Variables.Clear();
+            foreach (var vn in res.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            {
+                doc.Variables.Add(new EesVariableInfo
+                {
+                    Name = vn,
+                    SolvedValue = res.Store.GetVariable(vn),
+                    GuessValue = res.Store.GetGuessValue(vn, 1.0),
+                    Units = res.Store.GetUnit(vn)
+                });
+            }
+        }
+        byte[] bin = EesBinaryCodec.WriteBinary(doc);
+        File.WriteAllBytes(outPath, bin);
+        Console.WriteLine($"Exported native EES binary '{outPath}' ({bin.Length} bytes, {doc.Variables.Count} variables).");
+        return 0;
     }
 
     private static int RunImportRis(string[] args)
@@ -1023,10 +1109,14 @@ internal static class Program
         Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]");
         Console.WriteLine("  lse -i <file> [options]");
         Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
+        Console.WriteLine("  lse convert-ees <file.ees> [-o <output.lse>]  Decode native binary .EES to canonical .lse");
+        Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES");
         Console.WriteLine("  lse info [fluids|functions]                   List built-in thermophysical fluids & functions");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
         Console.WriteLine("\nOptions:");
         Console.WriteLine("  --solver HybridNewton|LevenbergMarquardt|NelderMead");
+        Console.WriteLine("  --ode-method auto|rk45|rk4|bdf2|trap          Select ODE integrator (trap = EES Richardson)");
+        Console.WriteLine("  --opt-algo auto|golden|quadratic|direct|neldermead|bfgs|genetic");
         Console.WriteLine("  --guess \"x=1.5,y=2.0\"          Provide initial guesses");
         Console.WriteLine("  --blocks                       Show Tarjan SCC block decomposition & residuals");
         Console.WriteLine("  --formatted                    Show Unicode mathematical formatted equations");

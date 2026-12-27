@@ -19,6 +19,8 @@ public static class EngineeringLibraries
         // --- Fluid Mechanics ---
         reg.RegisterFunction("Moody_f", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
             "Fluid Mechanics", "Moody_f(Re, eps_D)", "Darcy friction factor (laminar 64/Re + exact Colebrook-White)");
+        reg.RegisterFunction("MoodyChart", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
+            "Fluid Mechanics", "MoodyChart(Re, eps_D)", "EES alias for Moody_f Darcy friction factor");
 
         // --- Convection Heat Transfer ---
         reg.RegisterFunction("Nu_Pipe_DittusBoelter", 2, 3, args =>

@@ -1,0 +1,706 @@
+// LibreSolvE.Core/IO/EesBinaryCodec.cs
+// Native binary F-Chart EES (.EES / .ees) file reader & writer.
+// Binary layout verified against EES v10.561 via binspec 0.5.0 and all 152 official .EES examples:
+//   [0..7]     ShortString[7] version tag (e.g., "X10.506" real mode, "C10.485" complex mode)
+//   [8..15]    8-byte header metadata / flags
+//   [16..19]   uint32 equations byte length (eqLen)
+//   [20..20+eqLen-1] Equations text (Windows-1252 plaintext or RTF {\rtf1...})
+//   Trailer (starts at 20 + eqLen):
+//     +0x00..0x05  6-byte UnitSystem (SI/Eng, Mass/Molar, C-F/K-R, kPa-psia/bar/Pa/MPa, Deg/Rad, J/kJ-Btu)
+//     +0x24..0x2D  float80 StopCriteria.ResidTol
+//     +0x2E..0x37  float80 StopCriteria.ChangeTol
+//     +0x38..0x39  uint16  StopCriteria.MaxIterations
+//     +0x6C4..0x6C5 uint16 VariableCount
+//     +0x6C6..0x6C9 uint32 VariableRecordSize (338 bytes in EES v9..v10.561)
+//     +0x6CA..      VariableCount * 338-byte Delphi VarRec structs:
+//                     +0   ShortString[30] DisplayName
+//                     +31  float80         SolvedValue (-9999.0 sentinel when unset)
+//                     +41  float80         GuessValue
+//                     +51  float80         LowerBound (-1e4000 sentinel 0xF3E3... when unbounded)
+//                     +61  float80         UpperBound (+1e4000 sentinel 0x73E3... when unbounded)
+//                     +77  ShortString[44] Units
+//                     +122 ShortString[30] UpperName
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.Units;
+
+namespace LibreSolvE.Core.IO;
+
+public sealed class EesVariableInfo
+{
+    public string Name { get; set; } = string.Empty;
+    public double? SolvedValue { get; set; }
+    public double GuessValue { get; set; } = 1.0;
+    public bool HasNonDefaultGuess { get; set; }
+    public double? LowerBound { get; set; }
+    public double? UpperBound { get; set; }
+    public string Units { get; set; } = string.Empty;
+}
+
+public sealed class EesDocument
+{
+    public string VersionTag { get; set; } = "X10.561";
+    public bool IsBinarySource { get; set; }
+    public bool WasRtfEncoded { get; set; }
+    public bool ComplexMode { get; set; }
+    public string EquationsText { get; set; } = string.Empty;
+    public UnitSystemConfig UnitSystem { get; set; } = new();
+    public double ResidualTolerance { get; set; } = 1e-6;
+    public double ChangeTolerance { get; set; } = 1e-9;
+    public int MaxIterations { get; set; } = 100;
+    public List<EesVariableInfo> Variables { get; } = new();
+
+    /// <summary>
+    /// Converts this document into canonical LibreSolvE (.lse) source text,
+    /// preserving EES binary metadata (unit system, guesses, bounds, solver tolerances, variable units)
+    /// inside standard EES directives / comment-channel superset directives.
+    /// </summary>
+    public string ToLseSource(bool includeMetadataDirectives = true)
+    {
+        var sb = new StringBuilder();
+        string eq = EquationsText ?? string.Empty;
+
+        if (includeMetadataDirectives)
+        {
+            if (ComplexMode && !Regex.IsMatch(eq, @"(?mi)^\s*\$Complex\b"))
+                sb.AppendLine("$Complex On");
+
+            if (IsBinarySource && !Regex.IsMatch(eq, @"(?mi)^\s*\$UnitSystem\b"))
+                sb.AppendLine($"$UnitSystem {UnitSystem}");
+
+            // Emit non-default guesses and finite bounds inside EES comment-channel directives
+            var guesses = Variables
+                .Where(v => !string.IsNullOrWhiteSpace(v.Name) && v.HasNonDefaultGuess && double.IsFinite(v.GuessValue))
+                .Select(v => $"{v.Name} = {v.GuessValue.ToString("G12", CultureInfo.InvariantCulture)}")
+                .ToList();
+            if (guesses.Count > 0)
+                sb.AppendLine($"{{$GUESS {string.Join(", ", guesses)}}}");
+
+            var bounds = Variables
+                .Where(v => !string.IsNullOrWhiteSpace(v.Name) && (v.LowerBound.HasValue || v.UpperBound.HasValue))
+                .Select(v =>
+                {
+                    string lo = v.LowerBound.HasValue ? v.LowerBound.Value.ToString("G12", CultureInfo.InvariantCulture) : "-1e300";
+                    string hi = v.UpperBound.HasValue ? v.UpperBound.Value.ToString("G12", CultureInfo.InvariantCulture) : "1e300";
+                    return $"{v.Name} = [{lo}, {hi}]";
+                })
+                .ToList();
+            if (bounds.Count > 0)
+                sb.AppendLine($"{{$BOUNDS {string.Join(", ", bounds)}}}");
+
+            // Emit variable units from Variable Info table if not already declared via $VarInfo
+            foreach (var v in Variables)
+            {
+                if (!string.IsNullOrWhiteSpace(v.Name) && !string.IsNullOrWhiteSpace(v.Units) && v.Units != "-")
+                {
+                    string safeUnit = NormalizeEesUnitText(v.Units);
+                    if (!string.IsNullOrWhiteSpace(safeUnit) &&
+                        !Regex.IsMatch(eq, $@"(?mi)^\s*\$VarInfo\s+{Regex.Escape(v.Name)}\b"))
+                    {
+                        sb.AppendLine($"$VarInfo {v.Name} units='{safeUnit}'");
+                    }
+                }
+            }
+        }
+
+        sb.Append(eq);
+        return sb.ToString();
+    }
+
+    public void ApplyToOptions(LseRunOptions options)
+    {
+        if (ResidualTolerance > 0 && ResidualTolerance < 1.0)
+            options.SolverSettings.Tolerance = Math.Min(options.SolverSettings.Tolerance, ResidualTolerance);
+        if (ChangeTolerance > 0 && ChangeTolerance < 1.0)
+            options.SolverSettings.ChangeTolerance = ChangeTolerance;
+        if (MaxIterations >= 10)
+            options.SolverSettings.MaxIterations = Math.Max(options.SolverSettings.MaxIterations, MaxIterations);
+
+        foreach (var v in Variables)
+        {
+            if (string.IsNullOrWhiteSpace(v.Name)) continue;
+            if (v.HasNonDefaultGuess && double.IsFinite(v.GuessValue))
+                options.SolverSettings.SetGuessValue(v.Name, v.GuessValue);
+            if (v.LowerBound.HasValue || v.UpperBound.HasValue)
+                options.SolverSettings.SetBounds(v.Name, v.LowerBound, v.UpperBound);
+        }
+    }
+
+    internal static string NormalizeEesUnitText(string raw)
+    {
+        // EES sometimes stores CP1252 middle-dot (0xB7) or minus/exponent glyphs in unit strings
+        return raw.Trim()
+            .Replace("\u00B7", "-")
+            .Replace("\u00C0", "-") // CP1252 superscript minus in legacy EES fonts
+            .Replace("_m", "m")
+            .Replace("'", "");
+    }
+}
+
+public static class EesBinaryCodec
+{
+    private const int HeaderSize = 20;
+    private const int TrailerVarCountOffset = 0x6C4;
+    private const int TrailerRecSizeOffset = 0x6C6;
+    private const int TrailerVarRecordsOffset = 0x6CA;
+    private const int EesVarRecordSize = 338;
+
+    // Exact Windows-1252 bytes 0x80..0x9F mapping (zero external encoding package required)
+    private static readonly char[] Cp1252High =
+    {
+        '\u20AC', '\u0081', '\u201A', '\u0192', '\u201E', '\u2026', '\u2020', '\u2021',
+        '\u02C6', '\u2030', '\u0160', '\u2039', '\u0152', '\u008D', '\u017D', '\u008F',
+        '\u0090', '\u2018', '\u2019', '\u201C', '\u201D', '\u2022', '\u2013', '\u2014',
+        '\u02DC', '\u2122', '\u0161', '\u203A', '\u0153', '\u009D', '\u017E', '\u0178'
+    };
+
+    /// <summary>
+    /// Fast, deterministic detection of binary F-Chart .EES files vs plaintext .lse/.ees/.txt files.
+    /// </summary>
+    public static bool IsBinaryEes(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < HeaderSize) return false;
+        byte vlen = data[0];
+        if (vlen < 4 || vlen > 7) return false;
+
+        byte prefix = data[1];
+        bool validPrefix = prefix == (byte)'X' || prefix == (byte)'C' || (prefix >= (byte)'0' && prefix <= (byte)'9');
+        if (!validPrefix) return false;
+
+        bool sawDot = false;
+        for (int i = 2; i <= vlen; i++)
+        {
+            byte c = data[i];
+            if (c == (byte)'.') sawDot = true;
+            else if (c < (byte)'0' || c > (byte)'9') return false;
+        }
+        if (!sawDot) return false;
+
+        uint eqLen = BitConverter.ToUInt32(data.Slice(16, 4));
+        return eqLen <= (uint)(data.Length - HeaderSize);
+    }
+
+    public static bool IsBinaryEesFile(string path)
+    {
+        if (!File.Exists(path)) return false;
+        var fi = new FileInfo(path);
+        if (fi.Length < HeaderSize) return false;
+        byte[] head = new byte[HeaderSize];
+        using (var fs = File.OpenRead(path))
+        {
+            if (fs.Read(head, 0, HeaderSize) < HeaderSize) return false;
+        }
+        if (head[0] < 4 || head[0] > 7) return false;
+        uint eqLen = BitConverter.ToUInt32(head, 16);
+        if (HeaderSize + (long)eqLen > fi.Length) return false;
+        // Validate version string characters
+        byte prefix = head[1];
+        if (prefix != (byte)'X' && prefix != (byte)'C' && (prefix < (byte)'0' || prefix > (byte)'9')) return false;
+        bool sawDot = false;
+        for (int i = 2; i <= head[0]; i++)
+        {
+            if (head[i] == (byte)'.') sawDot = true;
+            else if (head[i] < (byte)'0' || head[i] > (byte)'9') return false;
+        }
+        return sawDot;
+    }
+
+    /// <summary>
+    /// Loads either a binary .EES file, a plaintext .lse/.ees/.txt file, or a .ris file.
+    /// </summary>
+    public static EesDocument ReadFile(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        if (IsBinaryEes(bytes))
+            return ReadBinary(bytes);
+
+        string text = Encoding.UTF8.GetString(bytes);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+        if (path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+            text = Analysis.RisConverter.ConvertToEes(text);
+
+        return new EesDocument
+        {
+            IsBinarySource = false,
+            EquationsText = text
+        };
+    }
+
+    /// <summary>
+    /// Parses a binary F-Chart .EES file (v8..v10.561+) into an EesDocument.
+    /// </summary>
+    public static EesDocument ReadBinary(byte[] data)
+    {
+        if (!IsBinaryEes(data))
+            throw new InvalidDataException("Data does not start with a valid F-Chart EES binary header.");
+
+        var doc = new EesDocument { IsBinarySource = true };
+        int vlen = data[0];
+        doc.VersionTag = Encoding.ASCII.GetString(data, 1, vlen);
+        doc.ComplexMode = doc.VersionTag.StartsWith("C", StringComparison.OrdinalIgnoreCase);
+
+        int eqLen = (int)BitConverter.ToUInt32(data, 16);
+        string rawEq = DecodeCp1252(data, HeaderSize, eqLen);
+
+        if (rawEq.TrimStart().StartsWith(@"{\rtf", StringComparison.OrdinalIgnoreCase))
+        {
+            doc.WasRtfEncoded = true;
+            doc.EquationsText = StripRtfToEesText(rawEq);
+        }
+        else
+        {
+            doc.EquationsText = NormalizeLineEndings(rawEq);
+        }
+
+        int trOff = HeaderSize + eqLen;
+        int trLen = data.Length - trOff;
+
+        // 1. Unit System (6 bytes at trailer +0x00..+0x05)
+        if (trLen >= 6)
+        {
+            doc.UnitSystem = DecodeUnitSystem(data, trOff);
+        }
+
+        // 2. Stop Criteria (x87 float80 at +0x24 and +0x2E, uint16 MaxIter at +0x38)
+        if (trLen >= 0x3A)
+        {
+            double rtol = ReadFloat80(data, trOff + 0x24);
+            double ctol = ReadFloat80(data, trOff + 0x2E);
+            ushort maxIt = BitConverter.ToUInt16(data, trOff + 0x38);
+            if (double.IsFinite(rtol) && rtol > 1e-16 && rtol < 1.0) doc.ResidualTolerance = rtol;
+            if (double.IsFinite(ctol) && ctol > 1e-16 && ctol < 1.0) doc.ChangeTolerance = ctol;
+            if (maxIt >= 10) doc.MaxIterations = maxIt;
+        }
+
+        // 3. Variable Info Table (v9..v10.561: count @ +0x6C4, recSize == 338 @ +0x6C6, records @ +0x6CA)
+        if (trLen >= TrailerVarRecordsOffset)
+        {
+            ushort varCount = BitConverter.ToUInt16(data, trOff + TrailerVarCountOffset);
+            uint recSize = BitConverter.ToUInt32(data, trOff + TrailerRecSizeOffset);
+
+            if (recSize == EesVarRecordSize && varCount > 0 &&
+                (long)TrailerVarRecordsOffset + (long)varCount * recSize <= trLen)
+            {
+                for (int i = 0; i < varCount; i++)
+                {
+                    int rBase = trOff + TrailerVarRecordsOffset + i * EesVarRecordSize;
+                    string name = ReadShortString(data, rBase, 30);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+
+                    double solved = ReadFloat80(data, rBase + 31);
+                    double guess = ReadFloat80(data, rBase + 41);
+                    double lower = ReadFloat80(data, rBase + 51);
+                    double upper = ReadFloat80(data, rBase + 61);
+                    string units = ReadShortString(data, rBase + 77, 44);
+
+                    double? parsedLo = (double.IsFinite(lower) && Math.Abs(lower) < 1e200 && Math.Abs(lower - (-9999.0)) > 1e-9) ? lower : null;
+                    double? parsedHi = (double.IsFinite(upper) && Math.Abs(upper) < 1e200 && Math.Abs(upper - (-9999.0)) > 1e-9) ? upper : null;
+                    if (parsedLo.HasValue && parsedHi.HasValue && parsedHi.Value < parsedLo.Value)
+                        parsedHi = null;
+
+                    var vInfo = new EesVariableInfo
+                    {
+                        Name = name,
+                        SolvedValue = (double.IsFinite(solved) && Math.Abs(solved - (-9999.0)) > 1e-9) ? solved : null,
+                        GuessValue = (double.IsFinite(guess) && Math.Abs(guess - (-9999.0)) > 1e-9) ? guess : 1.0,
+                        HasNonDefaultGuess = double.IsFinite(guess) && Math.Abs(guess - 1.0) > 1e-12 && Math.Abs(guess - (-9999.0)) > 1e-9,
+                        LowerBound = parsedLo,
+                        UpperBound = parsedHi,
+                        Units = units
+                    };
+                    doc.Variables.Add(vInfo);
+                }
+            }
+        }
+
+        return doc;
+    }
+
+    /// <summary>
+    /// Writes a standards-compatible F-Chart EES v10.561 binary .EES file containing
+    /// header, CP1252 equations, unit system, stop criteria, and 338-byte variable info records.
+    /// </summary>
+    public static byte[] WriteBinary(EesDocument doc)
+    {
+        string ver = string.IsNullOrWhiteSpace(doc.VersionTag)
+            ? (doc.ComplexMode ? "C10.561" : "X10.561")
+            : doc.VersionTag;
+        if (ver.Length > 7) ver = ver[..7];
+
+        string eqNorm = (doc.EquationsText ?? string.Empty).Replace("\r\n", "\n").Replace("\n", "\r\n");
+        byte[] eqBytes = EncodeCp1252(eqNorm);
+
+        int trailerLen = TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize + 16;
+        byte[] buf = new byte[HeaderSize + eqBytes.Length + trailerLen];
+
+        // 16-byte header + eqLen
+        buf[0] = (byte)ver.Length;
+        Encoding.ASCII.GetBytes(ver, 0, ver.Length, buf, 1);
+        // Bytes 8..11 magic tag (observed in BasicEqn.EES / psych.EES)
+        buf[8] = 0xCD; buf[9] = 0xAB; buf[10] = 0xBA; buf[11] = 0xDC;
+        BitConverter.GetBytes((uint)eqBytes.Length).CopyTo(buf, 16);
+        Buffer.BlockCopy(eqBytes, 0, buf, HeaderSize, eqBytes.Length);
+
+        int tr = HeaderSize + eqBytes.Length;
+
+        // 6-byte UnitSystem
+        EncodeUnitSystem(doc.UnitSystem, buf, tr);
+
+        // Stop Criteria
+        WriteFloat80(doc.ResidualTolerance > 0 ? doc.ResidualTolerance : 1e-6, buf, tr + 0x24);
+        WriteFloat80(doc.ChangeTolerance > 0 ? doc.ChangeTolerance : 1e-9, buf, tr + 0x2E);
+        BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(buf, tr + 0x38);
+
+        // Variable Info header & 338-byte records
+        BitConverter.GetBytes((ushort)doc.Variables.Count).CopyTo(buf, tr + TrailerVarCountOffset);
+        BitConverter.GetBytes((uint)EesVarRecordSize).CopyTo(buf, tr + TrailerRecSizeOffset);
+
+        for (int i = 0; i < doc.Variables.Count; i++)
+        {
+            var v = doc.Variables[i];
+            int rBase = tr + TrailerVarRecordsOffset + i * EesVarRecordSize;
+            WriteShortString(v.Name, buf, rBase, 30);
+            WriteFloat80(v.SolvedValue ?? -9999.0, buf, rBase + 31);
+            WriteFloat80(v.GuessValue, buf, rBase + 41);
+            if (v.LowerBound.HasValue)
+                WriteFloat80(v.LowerBound.Value, buf, rBase + 51);
+            else
+                WriteEesNegInfSentinel(buf, rBase + 51);
+            if (v.UpperBound.HasValue)
+                WriteFloat80(v.UpperBound.Value, buf, rBase + 61);
+            else
+                WriteEesPosInfSentinel(buf, rBase + 61);
+            WriteShortString(v.Units ?? string.Empty, buf, rBase + 77, 44);
+            WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, rBase + 122, 30);
+        }
+
+        return buf;
+    }
+
+    /// <summary>
+    /// Converts an RTF-encoded EES Equations Window string ({\rtf1...}) to clean EES source text,
+    /// properly skipping font/color tables while preserving escaped EES braces \{ and \}.
+    /// </summary>
+    public static string StripRtfToEesText(string rtf)
+    {
+        var sb = new StringBuilder(rtf.Length);
+        int n = rtf.Length;
+        int i = 0;
+        var skipStack = new Stack<bool>();
+        bool skipping = false;
+
+        static bool IsSkipDestination(string word) =>
+            word is "fonttbl" or "colortbl" or "stylesheet" or "info" or "pict"
+                or "header" or "footer" or "headerl" or "headerr" or "footerl" or "footerr"
+                or "listtable" or "listoverridetable" or "revtbl" or "rsidtbl" or "generator" or "xmlnstbl";
+
+        while (i < n)
+        {
+            char c = rtf[i];
+            if (c == '{')
+            {
+                skipStack.Push(skipping);
+                i++;
+                // Check for ignorable destination `\*` or known non-text group right after `{`
+                if (i + 1 < n && rtf[i] == '\\' && rtf[i + 1] == '*')
+                {
+                    skipping = true;
+                    i += 2;
+                }
+                else if (i < n && rtf[i] == '\\')
+                {
+                    int j = i + 1;
+                    while (j < n && char.IsLetter(rtf[j])) j++;
+                    string dest = rtf[(i + 1)..j];
+                    if (IsSkipDestination(dest))
+                    {
+                        skipping = true;
+                        i = j;
+                    }
+                }
+            }
+            else if (c == '}')
+            {
+                skipping = skipStack.Count > 0 && skipStack.Pop();
+                i++;
+            }
+            else if (c == '\\')
+            {
+                i++;
+                if (i >= n) break;
+                char next = rtf[i];
+
+                if (next is '{' or '}' or '\\')
+                {
+                    if (!skipping) sb.Append(next);
+                    i++;
+                }
+                else if (next == '\'')
+                {
+                    // Hex CP1252 byte: \'hh
+                    if (i + 2 < n && byte.TryParse(rtf.AsSpan(i + 1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte bVal))
+                    {
+                        if (!skipping) sb.Append(DecodeCp1252Byte(bVal));
+                        i += 3;
+                    }
+                    else i++;
+                }
+                else if (next == '~')
+                {
+                    if (!skipping) sb.Append(' ');
+                    i++;
+                }
+                else if (next is '-' or '_')
+                {
+                    if (!skipping && next == '_') sb.Append('-');
+                    i++;
+                }
+                else if (next is '\r' or '\n')
+                {
+                    if (!skipping) sb.Append('\n');
+                    i++;
+                }
+                else if (char.IsLetter(next))
+                {
+                    int wStart = i;
+                    while (i < n && char.IsLetter(rtf[i])) i++;
+                    string word = rtf[wStart..i];
+
+                    // Optional signed integer parameter
+                    int pStart = i;
+                    if (i < n && (rtf[i] == '-' || char.IsDigit(rtf[i])))
+                    {
+                        if (rtf[i] == '-') i++;
+                        while (i < n && char.IsDigit(rtf[i])) i++;
+                    }
+                    string param = rtf[pStart..i];
+                    if (i < n && rtf[i] == ' ') i++; // single delimiter space consumed by control word
+
+                    if (IsSkipDestination(word))
+                    {
+                        skipping = true;
+                        continue;
+                    }
+
+                    if (!skipping)
+                    {
+                        switch (word)
+                        {
+                            case "par":
+                            case "line":
+                                sb.Append('\n');
+                                break;
+                            case "tab":
+                                sb.Append('\t');
+                                break;
+                            case "u":
+                                if (int.TryParse(param, out int codePt))
+                                {
+                                    if (codePt < 0) codePt += 65536;
+                                    sb.Append((char)codePt);
+                                    if (i < n && rtf[i] == '?') i++; // skip fallback char
+                                }
+                                break;
+                            case "endash":
+                            case "emdash":
+                                sb.Append('-');
+                                break;
+                            case "lquote":
+                            case "rquote":
+                                sb.Append('\'');
+                                break;
+                            case "ldblquote":
+                            case "rdblquote":
+                                sb.Append('"');
+                                break;
+                        }
+                    }
+                }
+                else
+                {
+                    i++;
+                }
+            }
+            else if (c is '\r' or '\n')
+            {
+                // Raw newlines inside RTF source are formatting whitespace, not paragraph breaks
+                i++;
+            }
+            else
+            {
+                if (!skipping) sb.Append(c);
+                i++;
+            }
+        }
+
+        return NormalizeLineEndings(sb.ToString()).TrimEnd() + "\n";
+    }
+
+    /// <summary>
+    /// Decodes a little-endian 80-bit x87 Extended floating-point number (Delphi Extended).
+    /// Values with |exponent| > 1020 (such as EES's +/-1e4000 bound sentinels) return +/-Infinity or 0.
+    /// </summary>
+    public static double ReadFloat80(byte[] buf, int offset)
+    {
+        if (offset < 0 || offset + 10 > buf.Length) return double.NaN;
+        ulong mantissa = BitConverter.ToUInt64(buf, offset);
+        ushort signExp = BitConverter.ToUInt16(buf, offset + 8);
+        if (signExp == 0 && mantissa == 0) return 0.0;
+
+        bool negative = (signExp & 0x8000) != 0;
+        int exp = (signExp & 0x7FFF) - 16383;
+        if ((signExp & 0x7FFF) == 0x7FFF)
+            return mantissa == 0x8000000000000000UL ? (negative ? double.NegativeInfinity : double.PositiveInfinity) : double.NaN;
+        if (exp > 1020) return negative ? double.NegativeInfinity : double.PositiveInfinity;
+        if (exp < -1020) return 0.0;
+
+        double val = (mantissa / (double)(1UL << 63)) * Math.Pow(2.0, exp);
+        return negative ? -val : val;
+    }
+
+    /// <summary>
+    /// Encodes an IEEE-754 double into little-endian 80-bit x87 Extended format.
+    /// </summary>
+    public static void WriteFloat80(double value, byte[] buf, int offset)
+    {
+        if (value == 0.0)
+        {
+            Array.Clear(buf, offset, 10);
+            return;
+        }
+        if (double.IsNaN(value))
+        {
+            BitConverter.GetBytes(0xC000000000000000UL).CopyTo(buf, offset);
+            BitConverter.GetBytes((ushort)0x7FFF).CopyTo(buf, offset + 8);
+            return;
+        }
+        bool neg = value < 0;
+        if (double.IsInfinity(value))
+        {
+            BitConverter.GetBytes(0x8000000000000000UL).CopyTo(buf, offset);
+            BitConverter.GetBytes((ushort)(neg ? 0xFFFF : 0x7FFF)).CopyTo(buf, offset + 8);
+            return;
+        }
+
+        ulong bits = (ulong)BitConverter.DoubleToInt64Bits(Math.Abs(value));
+        int exp52 = (int)((bits >> 52) & 0x7FF) - 1023;
+        ulong frac52 = bits & 0x000FFFFFFFFFFFFFUL;
+        ulong mant64 = (1UL << 63) | (frac52 << 11);
+        ushort signExp = (ushort)((exp52 + 16383) | (neg ? 0x8000 : 0));
+
+        BitConverter.GetBytes(mant64).CopyTo(buf, offset);
+        BitConverter.GetBytes(signExp).CopyTo(buf, offset + 8);
+    }
+
+    private static void WriteEesNegInfSentinel(byte[] buf, int offset)
+    {
+        // Exact EES -1e4000 lower-bound sentinel recovered from fn_8875fc & guesses.EES
+        byte[] s = { 0x4F, 0x70, 0x44, 0x98, 0xE9, 0x68, 0xC8, 0xA7, 0xE3, 0xF3 };
+        Buffer.BlockCopy(s, 0, buf, offset, 10);
+    }
+
+    private static void WriteEesPosInfSentinel(byte[] buf, int offset)
+    {
+        // Exact EES +1e4000 upper-bound sentinel recovered from fn_8875fc & guesses.EES
+        byte[] s = { 0x4F, 0x70, 0x44, 0x98, 0xE9, 0x68, 0xC8, 0xA7, 0xE3, 0x73 };
+        Buffer.BlockCopy(s, 0, buf, offset, 10);
+    }
+
+    private static UnitSystemConfig DecodeUnitSystem(byte[] data, int trOff)
+    {
+        bool isSI = data[trOff + 0] == 0;
+        bool isMolar = data[trOff + 1] != 0;
+        bool isAbsTemp = data[trOff + 2] != 0;
+        byte pCode = data[trOff + 3];
+        bool isRad = data[trOff + 4] != 0;
+        bool isBigEnergy = data[trOff + 5] != 0;
+
+        string temp = isSI ? (isAbsTemp ? "K" : "C") : (isAbsTemp ? "R" : "F");
+        string press = isSI
+            ? pCode switch { 1 => "bar", 2 => "Pa", 3 => "MPa", _ => "kPa" }
+            : pCode switch { 1 => "atm", _ => "psia" };
+        string energy = isSI ? (isBigEnergy ? "kJ" : "J") : (isBigEnergy ? "Btu" : "Btu");
+
+        return new UnitSystemConfig
+        {
+            IsSI = isSI,
+            MassBasis = isMolar ? "molar" : "mass",
+            TemperatureUnit = temp,
+            PressureUnit = press,
+            EnergyUnit = energy,
+            TrigInDegrees = !isRad
+        };
+    }
+
+    private static void EncodeUnitSystem(UnitSystemConfig u, byte[] buf, int trOff)
+    {
+        buf[trOff + 0] = (byte)(u.IsSI ? 0 : 1);
+        buf[trOff + 1] = (byte)(string.Equals(u.MassBasis, "molar", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        buf[trOff + 2] = (byte)(u.TemperatureUnit is "K" or "k" or "R" or "r" ? 1 : 0);
+        buf[trOff + 3] = u.IsSI
+            ? (byte)(u.PressureUnit.ToUpperInvariant() switch { "BAR" => 1, "PA" => 2, "MPA" => 3, _ => 0 })
+            : (byte)(u.PressureUnit.Equals("atm", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+        buf[trOff + 4] = (byte)(u.TrigInDegrees ? 0 : 1);
+        buf[trOff + 5] = (byte)(u.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+    }
+
+    private static string ReadShortString(byte[] data, int offset, int maxLen)
+    {
+        if (offset < 0 || offset >= data.Length) return string.Empty;
+        int len = Math.Min(data[offset], Math.Min(maxLen, data.Length - offset - 1));
+        if (len <= 0) return string.Empty;
+        return DecodeCp1252(data, offset + 1, len).TrimEnd('\0');
+    }
+
+    private static void WriteShortString(string? s, byte[] buf, int offset, int maxLen)
+    {
+        if (string.IsNullOrEmpty(s)) { buf[offset] = 0; return; }
+        byte[] bytes = EncodeCp1252(s);
+        int len = Math.Min(bytes.Length, maxLen);
+        buf[offset] = (byte)len;
+        Buffer.BlockCopy(bytes, 0, buf, offset + 1, len);
+    }
+
+    private static char DecodeCp1252Byte(byte b)
+        => b >= 0x80 && b <= 0x9F ? Cp1252High[b - 0x80] : (char)b;
+
+    private static string DecodeCp1252(byte[] data, int offset, int length)
+    {
+        var sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++)
+        {
+            byte b = data[offset + i];
+            if (b == 0x00) continue; // Skip stray Delphi NUL padding before {$ID$} tags
+            char c = DecodeCp1252Byte(b);
+            sb.Append(c == '\u00A0' ? ' ' : c);
+        }
+        return sb.ToString();
+    }
+
+    private static byte[] EncodeCp1252(string text)
+    {
+        var bytes = new byte[text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (c < 0x80 || (c >= 0xA0 && c <= 0xFF))
+                bytes[i] = (byte)c;
+            else
+            {
+                int idx = Array.IndexOf(Cp1252High, c);
+                bytes[i] = idx >= 0 ? (byte)(0x80 + idx) : (byte)'?';
+            }
+        }
+        return bytes;
+    }
+
+    private static string NormalizeLineEndings(string s)
+        => s.Replace("\r\n", "\n").Replace("\r", "\n");
+}

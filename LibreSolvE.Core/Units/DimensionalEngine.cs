@@ -254,10 +254,17 @@ public static class DimensionalUnits
             ["acre"] = new(2, 0, 0, 0, 0, 0, 0, 4046.8564224),
             ["L"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
             ["l"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["liter"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["liters"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["litre"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["litres"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
             ["mL"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
             ["ml"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
             ["cc"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
             ["gal"] = new(3, 0, 0, 0, 0, 0, 0, 0.003785411784),
+            ["cfm"] = new(3, 0, -1, 0, 0, 0, 0, 0.028316846592 / 60.0),
+            ["gpm"] = new(3, 0, -1, 0, 0, 0, 0, 0.003785411784 / 60.0),
+            ["lpm"] = new(3, 0, -1, 0, 0, 0, 0, 1e-3 / 60.0),
 
             // Mass
             ["kg"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
@@ -326,6 +333,9 @@ public static class DimensionalUnits
             ["psia"] = new(-1, 1, -2, 0, 0, 0, 0, 6894.757293168),
             ["psig"] = new(-1, 1, -2, 0, 0, 0, 0, 6894.757293168),
             ["mmHg"] = new(-1, 1, -2, 0, 0, 0, 0, 133.322387415),
+            ["inHg"] = new(-1, 1, -2, 0, 0, 0, 0, 3386.3886666667),
+            ["inH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 249.08891),
+            ["ftH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 2989.06692),
             ["torr"] = new(-1, 1, -2, 0, 0, 0, 0, 133.322368421),
 
             // Energy
@@ -351,6 +361,7 @@ public static class DimensionalUnits
             ["GW"] = new(2, 1, -3, 0, 0, 0, 0, 1e9),
             ["hp"] = new(2, 1, -3, 0, 0, 0, 0, 745.69987158227),
             ["ton_ref"] = new(2, 1, -3, 0, 0, 0, 0, 3516.852842),
+            ["tons"] = new(2, 1, -3, 0, 0, 0, 0, 3516.852842),
 
             // Velocity & Viscosity
             ["mph"] = new(1, 0, -1, 0, 0, 0, 0, 0.44704),
@@ -503,15 +514,16 @@ public static class DimensionalUnits
             return true;
         }
 
-        // Split on top-level '/' - EES convention: num / denom1 / denom2 ...
-        var slashParts = SplitTopLevel(s, '/');
-        if (slashParts.Count == 0) return false;
+        // Split on top-level '*' and '/' left-to-right; hyphen '-' binds tighter than '/'
+        // so `W/m^2-K` = W/(m^2*K) while `ft^3/lb_m*psia` = (ft^3/lb_m)*psia (canonical EES precedence).
+        var terms = SplitTopLevelMulDiv(s);
+        if (terms.Count == 0) return false;
 
-        if (!TryParseProduct(slashParts[0], out var acc)) return false;
-        for (int i = 1; i < slashParts.Count; i++)
+        if (!TryParseProduct(terms[0].Term, out var acc)) return false;
+        for (int i = 1; i < terms.Count; i++)
         {
-            if (!TryParseProduct(slashParts[i], out var denom)) return false;
-            acc = acc.Divide(denom);
+            if (!TryParseProduct(terms[i].Term, out var rhs)) return false;
+            acc = terms[i].Op == '/' ? acc.Divide(rhs) : acc.Multiply(rhs);
         }
 
         // Compound units are never affine temperatures
@@ -650,6 +662,27 @@ public static class DimensionalUnits
         if (BaseUnits.TryGetValue(name, out vec)) return true;
         if (CaseInsensitiveUnits.TryGetValue(name, out vec)) return true;
         return false;
+    }
+
+    private static List<(char Op, string Term)> SplitTopLevelMulDiv(string s)
+    {
+        var list = new List<(char Op, string Term)>();
+        int depth = 0, start = 0;
+        char currentOp = '*';
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (depth == 0 && (c == '/' || c == '*'))
+            {
+                list.Add((currentOp, s[start..i]));
+                currentOp = c;
+                start = i + 1;
+            }
+        }
+        list.Add((currentOp, s[start..]));
+        return list;
     }
 
     private static List<string> SplitTopLevel(string s, char sep)
@@ -1115,8 +1148,30 @@ public static class UnitChecker
             StringLiteralNode sl => sl.Value,
             VariableNode v => v.Name,
             NumberNode n => n.Value.ToString(CultureInfo.InvariantCulture),
-            BinaryOperationNode b => $"{ExtractUnitArgText(b.Left)}{(b.Operator switch { BinaryOperator.Divide => "/", BinaryOperator.Multiply => "*", BinaryOperator.Power => "^", BinaryOperator.Subtract => "-", BinaryOperator.Add => "+", _ => "" })}{ExtractUnitArgText(b.Right)}",
+            BinaryOperationNode b => FormatBinaryUnitArg(b),
             _ => null
         };
+    }
+
+    private static string? FormatBinaryUnitArg(BinaryOperationNode b)
+    {
+        string? left = ExtractUnitArgText(b.Left);
+        string? right = ExtractUnitArgText(b.Right);
+        if (left == null || right == null) return null;
+        string op = b.Operator switch
+        {
+            BinaryOperator.Divide => "/",
+            BinaryOperator.Multiply => "*",
+            BinaryOperator.Power => "^",
+            BinaryOperator.Subtract => "-",
+            BinaryOperator.Add => "+",
+            _ => ""
+        };
+        if (b.Operator == BinaryOperator.Power && b.Left is BinaryOperationNode)
+            left = $"({left})";
+        if (b.Operator == BinaryOperator.Divide && b.Right is BinaryOperationNode rb &&
+            rb.Operator is BinaryOperator.Multiply or BinaryOperator.Divide or BinaryOperator.Subtract)
+            right = $"({right})";
+        return $"{left}{op}{right}";
     }
 }

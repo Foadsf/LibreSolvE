@@ -10,6 +10,7 @@ using Antlr4.Runtime;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Parsing;
 using LibreSolvE.Core.Pde;
 using LibreSolvE.Core.Plotting;
@@ -26,6 +27,8 @@ public sealed class LseRunOptions
     public bool FailOnUnitMismatch { get; set; }
     public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
+    public UnitSystemConfig? InitialUnitSystem { get; set; }
+    public EesPreprocessContext? PreprocessContext { get; set; }
 }
 
 public sealed class LseExecutionResult
@@ -96,6 +99,34 @@ public static class LseEngine
         });
     }
 
+    public static EesDocument LoadFile(string path) => EesBinaryCodec.ReadFile(path);
+
+    public static LseExecutionResult RunFile(string path, LseRunOptions? options = null)
+    {
+        var doc = EesBinaryCodec.ReadFile(path);
+        var opts = options != null
+            ? new LseRunOptions
+            {
+                SolverSettings = options.SolverSettings.Clone(),
+                BaseDirectory = options.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
+                LookupTables = options.LookupTables,
+                FailOnUnitMismatch = options.FailOnUnitMismatch,
+                AutoUnits = options.AutoUnits,
+                Overrides = options.Overrides,
+                InitialUnitSystem = options.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
+                PreprocessContext = options.PreprocessContext
+            }
+            : new LseRunOptions
+            {
+                BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)),
+                InitialUnitSystem = doc.IsBinarySource ? doc.UnitSystem : null
+            };
+        if (doc.IsBinarySource)
+            doc.ApplyToOptions(opts);
+        string source = doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText;
+        return Run(source, opts);
+    }
+
     public static LseExecutionResult Run(string sourceText, LseRunOptions? options = null)
     {
         var sw = Stopwatch.StartNew();
@@ -104,7 +135,16 @@ public static class LseEngine
 
         try
         {
-            string expandedSource = PreprocessIncludes(sourceText, options.BaseDirectory);
+            var ppCtx = options.PreprocessContext ?? new EesPreprocessContext
+            {
+                BaseDirectory = options.BaseDirectory,
+                InitialUnitSystem = options.InitialUnitSystem
+            };
+            if (string.IsNullOrEmpty(ppCtx.BaseDirectory)) ppCtx.BaseDirectory = options.BaseDirectory;
+            if (ppCtx.InitialUnitSystem == null) ppCtx.InitialUnitSystem = options.InitialUnitSystem;
+
+            var pp = EesPreprocessor.Process(sourceText, ppCtx);
+            string expandedSource = pp.ExpandedSource;
             var superset = SupersetDirectiveParser.Extract(expandedSource);
             var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
 
@@ -148,6 +188,15 @@ public static class LseEngine
 
             var store = new VariableStore();
             var registry = new FunctionRegistry();
+            if (options.InitialUnitSystem != null)
+            {
+                registry.UnitSystem.IsSI = options.InitialUnitSystem.IsSI;
+                registry.UnitSystem.TemperatureUnit = options.InitialUnitSystem.TemperatureUnit;
+                registry.UnitSystem.PressureUnit = options.InitialUnitSystem.PressureUnit;
+                registry.UnitSystem.EnergyUnit = options.InitialUnitSystem.EnergyUnit;
+                registry.UnitSystem.MassBasis = options.InitialUnitSystem.MassBasis;
+                registry.UnitSystem.TrigInDegrees = options.InitialUnitSystem.TrigInDegrees;
+            }
             if (!autoUnits)
                 UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
 
@@ -161,6 +210,16 @@ public static class LseEngine
             executor.Execute(execAst, superset.PlotCommands);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
+
+            // Execute post-solve $DoLast ... $EndDoLast block if present and primary solve converged
+            if (ok && !string.IsNullOrWhiteSpace(pp.DoLastSource))
+            {
+                var doLastAst = ParseToAst(pp.DoLastSource);
+                var doLastExec = new StatementExecutor(store, registry, settings);
+                if (options.LookupTables != null) doLastExec.LookupTables = options.LookupTables;
+                doLastExec.Execute(doLastAst, null);
+                doLastExec.SolveRemainingAlgebraicEquations();
+            }
 
             // In AutoUnits mode, convert solved SI values back to each variable's requested display unit
             if (autoUnits && ok && autoDisplayUnits != null)
@@ -342,6 +401,12 @@ public static class LseEngine
         }
         return uRes;
     }
+
+    public static OptimizationResult RunOptimization(
+        string sourceText,
+        OptimizationSpec spec,
+        LseRunOptions? baseOptions = null)
+        => OptimizationEngine.Optimize(sourceText, spec, baseOptions);
 
     public static OptimizationResult RunOptimization1D(
         string sourceText,

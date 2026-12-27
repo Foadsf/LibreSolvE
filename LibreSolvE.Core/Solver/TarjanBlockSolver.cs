@@ -19,7 +19,12 @@ public sealed record BlockDiagnostic(
     int Iterations,
     double MaxResidual,
     double ElapsedMs,
-    bool Converged);
+    bool Converged,
+    double ConditionLog10 = 0.0,
+    bool IsIllConditioned = false,
+    bool RetriedWithFallback = false,
+    string? Warning = null,
+    IReadOnlyList<int>? DependsOnBlocks = null);
 
 public sealed record EquationResidual(int Line, string Equation, double Residual);
 
@@ -158,12 +163,24 @@ public sealed class TarjanBlockSolver
         // Since u -> w means "u depends on w", w's SCC is emitted BEFORE u's SCC!
         // That means `sccs` is ALREADY in exact bottom-up solve order!
 
+        // Build inter-block dependency DAG for Computational Flow Tree (EES TCompFlowForm parity)
+        int[] varToBlock = new int[n];
+        for (int bIdx = 0; bIdx < sccs.Count; bIdx++)
+            foreach (int vi in sccs[bIdx]) varToBlock[vi] = bIdx;
+
         bool allOk = true;
         for (int bIdx = 0; bIdx < sccs.Count; bIdx++)
         {
             var varIndices = sccs[bIdx];
             var blockVars = varIndices.Select(vi => unknowns[vi]).ToList();
             var blockEqs = varIndices.Select(vi => equations[matchVarToEq[vi]]).ToList();
+            var depBlocks = varIndices
+                .SelectMany(vi => adj[vi])
+                .Select(wi => varToBlock[wi])
+                .Where(dep => dep != bIdx)
+                .Distinct()
+                .OrderBy(dep => dep)
+                .ToList();
 
             BlockDiagnostic diag;
             if (blockEqs.Count == 1)
@@ -173,8 +190,16 @@ public sealed class TarjanBlockSolver
             else
             {
                 diag = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars);
+                // EES fn_a81cc0 fallback retry: if block fails convergence, retry once with central-diff full Jacobian & stronger damping
+                if (!diag.Converged && _settings.EnableFallbackRetry)
+                {
+                    var retry = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars, forceFallbackMode: true);
+                    if (retry.Converged || retry.MaxResidual < diag.MaxResidual)
+                        diag = retry with { RetriedWithFallback = true };
+                }
             }
 
+            diag = diag with { DependsOnBlocks = depBlocks };
             report.Blocks.Add(diag);
             if (!diag.Converged) allOk = false;
         }
@@ -356,13 +381,16 @@ public sealed class TarjanBlockSolver
         int blockIdx,
         IReadOnlyList<EquationNode> blockEqs,
         IReadOnlyList<string> blockVars,
-        Func<ExpressionNode, HashSet<string>> collectVars)
+        Func<ExpressionNode, HashSet<string>> collectVars,
+        bool forceFallbackMode = false)
     {
         var sw = Stopwatch.StartNew();
         int m = blockEqs.Count;
         int n = blockVars.Count;
         double tol = Math.Min(_settings.Tolerance, 1e-10);
+        double changeTol = Math.Min(_settings.ChangeTolerance, 1e-9);
         int maxIter = Math.Max(120, _settings.MaxIterations);
+        double maxMs = Math.Max(5.0, _settings.MaxTimeSeconds) * 1000.0;
 
         // Precompute exact structural sparsity map: varToEqs[j] = equation indices touching blockVars[j]
         var varIndex = new Dictionary<string, int>(n, StringComparer.OrdinalIgnoreCase);
@@ -389,8 +417,17 @@ public sealed class TarjanBlockSolver
         double density = m > 0 && n > 0 ? (double)nnz / ((double)m * n) : 1.0;
         bool useSparse = (m == n && n > 40 && density < 0.35);
 
+        // Graph-coloring column partition (Curtis-Powell-Reid) for sparse Jacobian compression
+        int[][]? colorGroups = useSparse ? BuildColumnColorGroups(m, n, varToEqs) : null;
+
         var x = Vector<double>.Build.Dense(n);
-        for (int j = 0; j < n; j++) x[j] = ClampToBounds(blockVars[j], GetInitialGuess(blockVars[j]));
+        for (int j = 0; j < n; j++)
+        {
+            double g = GetInitialGuess(blockVars[j]);
+            if (forceFallbackMode)
+                g = g == 0.0 ? 0.5 : g * 1.15;
+            x[j] = ClampToBounds(blockVars[j], g);
+        }
 
         // If user explicitly requested Nelder-Mead, honor it (for small blocks)
         if (_settings.SolverType == SolverType.NelderMead && n <= 30)
@@ -398,15 +435,21 @@ public sealed class TarjanBlockSolver
             return SolveBlockNelderMead(blockIdx, blockEqs, blockVars, x, sw);
         }
 
-        // Hybrid Sparse/Dense Damped Newton-Raphson + Levenberg-Marquardt regularization
-        double lambdaLM = 1e-6;
+        // Hybrid Sparse/Dense Damped Newton-Raphson + Broyden Rank-1 + Levenberg-Marquardt regularization
+        double lambdaLM = forceFallbackMode ? 1e-3 : 1e-6;
         Vector<double> bestX = x.Clone();
         double bestInfNorm = double.PositiveInfinity;
         int iterUsed = 0;
-        string methodLabel = useSparse ? "SparseNewton-RCM" : "Newton-LM";
+        string methodLabel = useSparse ? "SparseNewton-RCM" : (forceFallbackMode ? "Newton-LM-Retry" : "Newton-LM");
+
+        Matrix<double>? broydenJ = null;
+        int broydenSteps = 0;
+        double condLog10 = 0.0;
+        int singularRetries = 0;
 
         for (int iter = 0; iter < maxIter; iter++)
         {
+            if (sw.Elapsed.TotalMilliseconds > maxMs) break;
             iterUsed = iter + 1;
             var f = EvalResidualVector(blockEqs, blockVars, x);
             double infNorm = MaxAbs(f);
@@ -421,14 +464,21 @@ public sealed class TarjanBlockSolver
             if (infNorm <= tol)
             {
                 CommitVariables(blockVars, x);
+                bool illCond = condLog10 > 12.0;
                 return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
-                    methodLabel, iterUsed, infNorm, sw.Elapsed.TotalMilliseconds, true);
+                    methodLabel, iterUsed, infNorm, sw.Elapsed.TotalMilliseconds, true,
+                    condLog10, illCond, forceFallbackMode,
+                    illCond ? $"Block #{blockIdx} appears ill-conditioned (log10 cond ~ {condLog10:F1} > 12)." : null);
             }
 
             Vector<double>? dx = null;
+            Matrix<double>? currentJ = null;
+
             if (useSparse)
             {
-                var entries = ComputeSparseJacobian(blockEqs, blockVars, x, f, varToEqs);
+                var entries = colorGroups != null && colorGroups.Length < n && !forceFallbackMode
+                    ? ComputeColoredSparseJacobian(blockEqs, blockVars, x, f, varToEqs, colorGroups)
+                    : ComputeSparseJacobian(blockEqs, blockVars, x, f, varToEqs, forceCentral: forceFallbackMode);
                 var negF = new double[n];
                 for (int i = 0; i < n; i++) negF[i] = -f[i];
 
@@ -441,26 +491,54 @@ public sealed class TarjanBlockSolver
             }
             else
             {
-                // Sparsity-accelerated dense Jacobian J (m x n): only evaluates varToEqs[j] per column!
-                var J = ComputeDenseJacobianSparseEval(blockEqs, blockVars, x, f, varToEqs);
+                bool useBroydenThisStep = _settings.EnableBroydenUpdates && !forceFallbackMode &&
+                                          m == n && n <= 40 && broydenJ != null && broydenSteps < 3 && lambdaLM <= 1e-5;
+                currentJ = useBroydenThisStep
+                    ? broydenJ!
+                    : ComputeDenseJacobianSparseEval(blockEqs, blockVars, x, f, varToEqs, forceCentral: forceFallbackMode);
 
                 // Try pure Newton if square and well-conditioned (lambda small)
                 if (m == n && lambdaLM <= 1e-5)
                 {
                     try
                     {
-                        var lu = J.LU();
-                        if (Math.Abs(lu.Determinant) > 1e-24)
+                        var lu = currentJ.LU();
+                        // Estimate condition number from U diagonal pivot ratio (EES fn_a813f0 > 12 decades warning)
+                        double maxDiag = 0.0, minDiag = double.PositiveInfinity;
+                        var uMat = lu.U;
+                        for (int k = 0; k < n; k++)
+                        {
+                            double d = Math.Abs(uMat[k, k]);
+                            if (d > maxDiag) maxDiag = d;
+                            if (d < minDiag) minDiag = d;
+                        }
+                        if (maxDiag > 0 && minDiag > 0)
+                            condLog10 = Math.Log10(maxDiag / minDiag);
+
+                        double pivotFloor = singularRetries == 0 ? 1e-24 : 1e-35;
+                        if (Math.Abs(lu.Determinant) > pivotFloor)
                             dx = lu.Solve(-f);
+                        else if (singularRetries < 2)
+                            singularRetries++;
                     }
-                    catch { dx = null; }
+                    catch
+                    {
+                        dx = null;
+                        broydenJ = null;
+                    }
                 }
 
                 // Levenberg-Marquardt damped normal equations: (J^T J + lambda * diag) dx = -J^T f
                 if (dx == null || dx.Any(v => !double.IsFinite(v)))
                 {
-                    var jt = J.Transpose();
-                    var jtj = jt * J;
+                    if (useBroydenThisStep)
+                    {
+                        // Recompute exact Jacobian before falling back to LM
+                        broydenJ = null;
+                        currentJ = ComputeDenseJacobianSparseEval(blockEqs, blockVars, x, f, varToEqs, forceCentral: true);
+                    }
+                    var jt = currentJ.Transpose();
+                    var jtj = jt * currentJ;
                     var rhs = -(jt * f);
                     for (int j = 0; j < n; j++)
                     {
@@ -474,6 +552,7 @@ public sealed class TarjanBlockSolver
 
             if (dx == null || dx.Any(v => !double.IsFinite(v)))
             {
+                broydenJ = null;
                 lambdaLM = Math.Min(1e8, lambdaLM * 10.0);
                 continue;
             }
@@ -484,9 +563,12 @@ public sealed class TarjanBlockSolver
             double maxStep = 10.0 * xNorm;
             if (dxNorm > maxStep) dx *= maxStep / dxNorm;
 
-            // Armijo backtracking line search
+            // Backtracking line search (EES fn_a80f48 0.5x halving)
             bool accepted = false;
             double alpha = 1.0;
+            Vector<double>? acceptedCand = null;
+            Vector<double>? acceptedF = null;
+
             for (int ls = 0; ls < 12; ls++)
             {
                 var cand = x + alpha * dx;
@@ -495,16 +577,56 @@ public sealed class TarjanBlockSolver
                 double candL2Sq = fCand.DotProduct(fCand);
                 if (double.IsFinite(candL2Sq) && candL2Sq < l2Sq)
                 {
-                    x = cand;
-                    lambdaLM = Math.Max(1e-9, lambdaLM * 0.3);
+                    acceptedCand = cand;
+                    acceptedF = fCand;
                     accepted = true;
                     break;
                 }
                 alpha *= 0.5;
             }
 
-            if (!accepted)
+            if (accepted && acceptedCand != null && acceptedF != null)
             {
+                var stepVec = acceptedCand - x;
+                double maxDelta = MaxAbs(stepVec);
+                double candInf = MaxAbs(acceptedF);
+
+                // Broyden rank-1 update when step made strong progress on square dense block
+                if (!useSparse && _settings.EnableBroydenUpdates && !forceFallbackMode && m == n && n <= 40 && currentJ != null)
+                {
+                    double sDotS = stepVec.DotProduct(stepVec);
+                    if (sDotS > 1e-28 && candInf < infNorm * 0.65)
+                    {
+                        var df = acceptedF - f;
+                        var residDiff = df - (currentJ * stepVec);
+                        broydenJ = currentJ + residDiff.OuterProduct(stepVec) / sDotS;
+                        broydenSteps++;
+                    }
+                    else
+                    {
+                        broydenJ = null;
+                        broydenSteps = 0;
+                    }
+                }
+
+                x = acceptedCand;
+                lambdaLM = Math.Max(1e-9, lambdaLM * 0.3);
+
+                // EES fn_a813f0 dual stopping criterion: allow step-change convergence ONLY after > 8 iterations
+                if (iterUsed > 8 && maxDelta <= changeTol * Math.Max(1.0, MaxAbs(x)) && candInf <= Math.Max(tol * 1e3, 1e-6))
+                {
+                    CommitVariables(blockVars, x);
+                    bool illCond = condLog10 > 12.0;
+                    return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
+                        methodLabel, iterUsed, candInf, sw.Elapsed.TotalMilliseconds, true,
+                        condLog10, illCond, forceFallbackMode,
+                        illCond ? $"Block #{blockIdx} converged via change tolerance with elevated condition estimate (log10 ~ {condLog10:F1})." : null);
+                }
+            }
+            else
+            {
+                broydenJ = null;
+                broydenSteps = 0;
                 lambdaLM = Math.Min(1e8, lambdaLM * 10.0);
                 if (lambdaLM >= 1e8) break;
             }
@@ -513,14 +635,15 @@ public sealed class TarjanBlockSolver
         CommitVariables(blockVars, bestX);
         if (bestInfNorm <= Math.Max(_settings.Tolerance * 10, 1e-5))
         {
+            bool illCond = condLog10 > 12.0;
             return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
-                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, true);
+                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, true, condLog10, illCond, forceFallbackMode);
         }
 
         if (n > 30)
         {
             return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
-                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, false);
+                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, false, condLog10, condLog10 > 12.0, forceFallbackMode);
         }
 
         // Last-resort Nelder-Mead polish from bestX (small blocks only)
@@ -564,15 +687,105 @@ public sealed class TarjanBlockSolver
         }
     }
 
+    /// <summary>
+    /// Greedy distance-2 column graph coloring (Curtis-Powell-Reid): columns sharing no equation row
+    /// receive the same color and can be perturbed simultaneously in a single residual sweep.
+    /// </summary>
+    private static int[][] BuildColumnColorGroups(int m, int n, int[][] varToEqs)
+    {
+        var eqToVars = new List<int>[m];
+        for (int i = 0; i < m; i++) eqToVars[i] = new List<int>();
+        for (int j = 0; j < n; j++)
+            foreach (int row in varToEqs[j]) eqToVars[row].Add(j);
+
+        var colors = new int[n];
+        Array.Fill(colors, -1);
+        var used = new int[n];
+        Array.Fill(used, -1);
+        int maxColor = 0;
+
+        for (int j = 0; j < n; j++)
+        {
+            foreach (int row in varToEqs[j])
+            {
+                foreach (int nb in eqToVars[row])
+                {
+                    if (nb != j && colors[nb] >= 0)
+                        used[colors[nb]] = j;
+                }
+            }
+            int c = 0;
+            while (c < n && used[c] == j) c++;
+            colors[j] = c;
+            if (c + 1 > maxColor) maxColor = c + 1;
+        }
+
+        var groups = new List<int>[maxColor];
+        for (int c = 0; c < maxColor; c++) groups[c] = new List<int>();
+        for (int j = 0; j < n; j++) groups[colors[j]].Add(j);
+        return groups.Select(g => g.ToArray()).ToArray();
+    }
+
+    private List<SparseLinearSolver.SparseEntry> ComputeColoredSparseJacobian(
+        IReadOnlyList<EquationNode> eqs,
+        IReadOnlyList<string> vars,
+        Vector<double> x,
+        Vector<double> f0,
+        int[][] varToEqs,
+        int[][] colorGroups)
+    {
+        int n = vars.Count;
+        for (int j = 0; j < n; j++) _store.SetSolvedVariable(vars[j], x[j]);
+
+        var entries = new List<SparseLinearSolver.SparseEntry>(n * 6);
+        var deltas = new double[n];
+
+        foreach (var group in colorGroups)
+        {
+            // Perturb all structurally orthogonal columns in this color simultaneously
+            foreach (int j in group)
+            {
+                double xj = x[j];
+                double h = Math.Abs(xj) <= 1e-12 ? 1e-5 : 1e-5 * Math.Abs(xj);
+                double xp = ClampToBounds(vars[j], xj + h);
+                if (xp == xj) xp = ClampToBounds(vars[j], xj - h);
+                deltas[j] = xp - xj;
+                _store.SetSolvedVariable(vars[j], xp);
+            }
+
+            foreach (int j in group)
+            {
+                double dj = deltas[j];
+                if (dj == 0.0) continue;
+                foreach (int row in varToEqs[j])
+                {
+                    double fp;
+                    try { fp = EvalResidual(eqs[row]); }
+                    catch { fp = double.NaN; }
+                    double val = double.IsFinite(fp) ? (fp - f0[row]) / dj : 0.0;
+                    if (val != 0.0 && double.IsFinite(val))
+                        entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
+                }
+            }
+
+            // Restore perturbed columns
+            foreach (int j in group)
+                _store.SetSolvedVariable(vars[j], x[j]);
+        }
+
+        return entries;
+    }
+
     private List<SparseLinearSolver.SparseEntry> ComputeSparseJacobian(
         IReadOnlyList<EquationNode> eqs,
         IReadOnlyList<string> vars,
         Vector<double> x,
         Vector<double> f0,
-        int[][] varToEqs)
+        int[][] varToEqs,
+        bool forceCentral = false)
     {
         int n = vars.Count;
-        bool useForwardOnly = n > 20;
+        bool useForwardOnly = !forceCentral && n > 20;
         // Ensure store holds base vector x
         for (int j = 0; j < n; j++) _store.SetSolvedVariable(vars[j], x[j]);
 
@@ -584,9 +797,19 @@ public sealed class TarjanBlockSolver
             if (touched.Length == 0) continue;
 
             double xj = x[j];
-            double h = Math.Max(1e-7, 1e-6 * Math.Abs(xj));
+            // EES fn_a7dc50 perturbation: 1.00001 * x (relative 1e-5) or x + 1e-5 near zero, bounds-aware
+            double h = Math.Abs(xj) <= 1e-12 ? 1e-5 : 1e-5 * Math.Abs(xj);
+            double xp = ClampToBounds(vars[j], xj + h);
+            double dp = xp - xj;
+            if (dp == 0.0)
+            {
+                // Variable sitting on upper bound -> automatic backward difference (fn_a7dc50)
+                xp = ClampToBounds(vars[j], xj - h);
+                dp = xp - xj;
+            }
+            if (dp == 0.0) continue; // lower == upper (fixed variable)
 
-            _store.SetSolvedVariable(vars[j], xj + h);
+            _store.SetSolvedVariable(vars[j], xp);
             var fp = new double[touched.Length];
             bool allFpFinite = true;
             for (int k = 0; k < touched.Length; k++)
@@ -605,19 +828,31 @@ public sealed class TarjanBlockSolver
                 for (int k = 0; k < touched.Length; k++)
                 {
                     int row = touched[k];
-                    double val = (fp[k] - f0[row]) / h;
+                    double val = (fp[k] - f0[row]) / dp;
+                    // EES fn_a7dc50 adaptive step widening (up to 8x 10-fold retries) on zero derivative with nonzero residual
+                    if (val == 0.0 && Math.Abs(f0[row]) > 1e-12)
+                        val = WidenZeroDerivative(eqs[row], vars[j], xj, f0[row], dp);
                     if (val != 0.0 && double.IsFinite(val))
                         entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
                 }
                 continue;
             }
 
-            _store.SetSolvedVariable(vars[j], xj - h);
+            double xm = ClampToBounds(vars[j], xj - Math.Abs(dp));
+            double dm = xj - xm;
             var fm = new double[touched.Length];
-            for (int k = 0; k < touched.Length; k++)
+            if (dm > 0.0)
             {
-                try { fm[k] = EvalResidual(eqs[touched[k]]); }
-                catch { fm[k] = double.NaN; }
+                _store.SetSolvedVariable(vars[j], xm);
+                for (int k = 0; k < touched.Length; k++)
+                {
+                    try { fm[k] = EvalResidual(eqs[touched[k]]); }
+                    catch { fm[k] = double.NaN; }
+                }
+            }
+            else
+            {
+                Array.Fill(fm, double.NaN);
             }
 
             // Restore x[j] before moving to next column
@@ -627,14 +862,17 @@ public sealed class TarjanBlockSolver
             {
                 int row = touched[k];
                 double val;
-                if (double.IsFinite(fp[k]) && double.IsFinite(fm[k]))
-                    val = (fp[k] - fm[k]) / (2.0 * h);
+                if (double.IsFinite(fp[k]) && double.IsFinite(fm[k]) && dp > 0.0 && dm > 0.0)
+                    val = (fp[k] - fm[k]) / (dp + dm);
                 else if (double.IsFinite(fp[k]))
-                    val = (fp[k] - f0[row]) / h;
-                else if (double.IsFinite(fm[k]))
-                    val = (f0[row] - fm[k]) / h;
+                    val = (fp[k] - f0[row]) / dp;
+                else if (double.IsFinite(fm[k]) && dm > 0.0)
+                    val = (f0[row] - fm[k]) / dm;
                 else
                     val = 0.0;
+
+                if (val == 0.0 && Math.Abs(f0[row]) > 1e-12)
+                    val = WidenZeroDerivative(eqs[row], vars[j], xj, f0[row], dp);
 
                 if (val != 0.0 && double.IsFinite(val))
                     entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
@@ -643,16 +881,51 @@ public sealed class TarjanBlockSolver
         return entries;
     }
 
+    /// <summary>
+    /// EES fn_a7dc50 zero-derivative recovery: widens perturbation by 10x up to 8 times
+    /// when a finite difference evaluates to 0 on a non-zero residual (piecewise/table plateaus).
+    /// </summary>
+    private double WidenZeroDerivative(EquationNode eq, string varName, double xj, double f0Row, double initialStep)
+    {
+        double step = initialStep;
+        double result = 0.0;
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            step *= 10.0;
+            double cand = ClampToBounds(varName, xj + step);
+            double actual = cand - xj;
+            if (actual == 0.0) break;
+            _store.SetSolvedVariable(varName, cand);
+            try
+            {
+                double fNew = EvalResidual(eq);
+                if (double.IsFinite(fNew))
+                {
+                    double df = (fNew - f0Row) / actual;
+                    if (df != 0.0 && double.IsFinite(df))
+                    {
+                        result = df;
+                        break;
+                    }
+                }
+            }
+            catch { break; }
+        }
+        _store.SetSolvedVariable(varName, xj);
+        return result;
+    }
+
     private Matrix<double> ComputeDenseJacobianSparseEval(
         IReadOnlyList<EquationNode> eqs,
         IReadOnlyList<string> vars,
         Vector<double> x,
         Vector<double> f0,
-        int[][] varToEqs)
+        int[][] varToEqs,
+        bool forceCentral = false)
     {
         int m = eqs.Count, n = vars.Count;
         var J = Matrix<double>.Build.Dense(m, n);
-        var entries = ComputeSparseJacobian(eqs, vars, x, f0, varToEqs);
+        var entries = ComputeSparseJacobian(eqs, vars, x, f0, varToEqs, forceCentral);
         foreach (var e in entries) J[e.Row, e.Col] = e.Value;
         return J;
     }

@@ -7,34 +7,37 @@
 
 ## Key Capabilities (EES Parity & Beyond)
 
-- **Canonical EES Grammar (`GRAMMAR.ebnf` + ANTLR4)**:
+- **Native F-Chart `.EES` Binary Support (Read & Write)**:
+  - Open, solve, convert, and save native F-Chart `.EES` v8..v10.561+ binary files directly in `lse`, `lse-tui`, and `lse-gui` (`EesBinaryCodec`: CP1252/RTF equations, 6-byte UnitSystem, x87 80-bit `float80` Stop Criteria and 338-byte Variable Info records)
+  - `lse convert-ees model.ees -o model.lse` and `lse export-ees model.lse -o model.ees`
+- **Canonical EES Grammar (`GRAMMAR.ebnf` + ANTLR4) & Preprocessor**:
   - Nested `{ ... }` and `" ... "` comments (`//` and `/* */` strictly rejected per EES Manual Ch. 1 Rule 3)
   - Scope-dependent `=` (simultaneous equations at main scope & `SUBPROGRAM`/`MODULE`) vs `:=` (sequential inside `FUNCTION`/`PROCEDURE`)
-  - Context-disambiguated inline `[unit]` annotations (`T = 50 [C]`, `U = 60 [W/m^2-K]`) coexisting cleanly with multi-dimensional arrays (`T[i]`, `Y[i,j]`) and ranges (`T[1..N]`)
+  - Context-disambiguated inline `[unit]` annotations (`T = 50 [C]`, `U = 60 [W/m^2-K]`) coexisting cleanly with multi-dimensional arrays (`T[i]`, `Y[i,j]`) and ranges (`T[1..N]`), plus native EES identifier notation (`dy\dx`, `w`` `, `g|o`, `Flywheel.angle`)
   - Newline statement termination (`NL_SEMI`) plus `&` line continuation
-  - Full control flow: `DUPLICATE i=1,N ... END`, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `CALL`, `IF-THEN-ELSE-ENDIF`, `REPEAT-UNTIL`, `GOTO`, `CALL ERROR`, `SUM`, `PRODUCT`
+  - Full control flow & compile-time directives: `DUPLICATE i=1,N ... END`, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `CALL`, `IF-THEN-ELSE-ENDIF`, `REPEAT-UNTIL`, `GOTO`, `CALL ERROR`, `SUM`, `PRODUCT`, `$IF`/`$IFNOT`/`$ELSEIF`/`$ELSE`/`$ENDIF`, `$DoLast`/`$EndDoLast`, `$RunMacroAfter`/`$EndMacro`, `$Reference`, and recursive `$Include` (text or binary `.EES`)
   - Bidirectional superset extensions strictly inside EES comments: `{$PLOT}`, `{$PROPPLOT}`, `{$PDE}`, `{$BC}`, `{$IC}`, `{$BUCKINGHAM}`/`{$PI}`, `{$UNITS auto}`, `{$GUESS}`, `{$BOUNDS}`, `{$PARAMETRIC}`, `{$SOLVER}`
 - **High-Performance Sparse & Nonlinear PDE Engine**:
-  - Maximum cardinality bipartite matching + **Tarjan's Strongly Connected Components (SCC)** block-triangular decomposition
-  - Structural-sparsity Jacobian + **Reverse Cuthill-McKee (RCM) Banded LU** + BiCGSTAB/MILU0 for large sparse blocks (450+ coupled nonlinear unknowns solved in milliseconds)
+  - Maximum cardinality bipartite matching + **Tarjan's Strongly Connected Components (SCC)** block-triangular decomposition with block dependency DAG (`DependsOnBlocks`), condition-number monitoring (`ConditionLog10 > 12` warning), and automatic fallback retry
+  - **Curtis-Powell-Reid graph-colored sparse Jacobian**, **Broyden rank-1 updates**, bounds-aware finite differences with zero-derivative step widening, dual residual/change stopping criterion, **Reverse Cuthill-McKee (RCM) Banded LU**, and BiCGSTAB/MILU0 (450+ coupled nonlinear unknowns solved in milliseconds)
   - Canonical 1D & 2D Nonlinear PDE systems via Method of Lines (`{$PDE}`, `{$BC}`, `{$IC}`, `PD`, `LAP`, `DIV`, `DIV_GRAD`, `PD_UPWIND`) with **L-stable variable-step Implicit BDF1/BDF2** and automatic RK45-to-BDF2 stiffness handoff
-  - Coupled Multi-Variable ODE / DAE Integrator (`Integral`, `$IntegralAutoStep`, `$IntegralTable`, `IntegralValue`)
+  - Coupled Multi-Variable ODE / DAE Integrator (`Integral`, `$IntegralAutoStep`, `$IntegralTable`, `IntegralValue`) supporting RK45, RK4, BDF2, and EES-faithful **Adaptive Trapezoidal + 4th-order Richardson extrapolation** (`--ode-method trap`)
 - **Exact Rational Dimensions, Auto-Units & Buckingham Pi Theorem**:
   - Exact rational exponents (`ExactRational`) over the 7 SI base dimensions, bidirectional forward/backward unit inference, fractional powers, transcendental argument checking, scale-factor vs dimension diagnostics
   - Automatic coherent-SI conversion mode (`{$UNITS auto}`, `$AutoUnits`, `--auto-units`)
   - Exact **Buckingham Pi Theorem** engine (`{$BUCKINGHAM}`/`{$PI}` and `lse pi`) using Gauss-Jordan RREF over Q with automatic recognition of 18+ canonical dimensionless groups (Re, Pr, Nu, Fr, We, Ma, St, Bi, Fo, Gr, Ra, Eu, Pe, etc.)
 - **Complete Pure-Managed Thermophysical Properties (Zero Native DLLs)**:
-  - **70+ substances**: IAPWS-IF97 Water/Steam, 28 Real Fluids & Refrigerants (HFC/HFO/HC/ORC/Cryogenic), 19 JANAF Combustion Gases with exact enthalpy of formation / HHV / LHV, ASHRAE `AirH2O` Psychrometrics (with inverse pairs), 12 temperature-dependent Oils/Brines/Molten Salts, and 17 Engineering Solids
-  - **50 EES property functions** across all 18 EES state input pairs, including `Exergy`, `GibbsFreeEnergy`, `HelmholtzFreeEnergy`, `Fugacity`, `JouleThomson`, `VolExpCoef`, `IsothermalCompress`, `SurfaceTension`, `Phase$`, `Specheat`, and `$UnitSystem molar` basis
+  - **80+ substances**: IAPWS-IF97 Water/Steam, 28 Real Fluids & Refrigerants (HFC/HFO/HC/ORC/Cryogenic), 19 JANAF Combustion Gases with exact enthalpy of formation / HHV / LHV, ASHRAE `AirH2O` Psychrometrics (with inverse pairs), 22 temperature-dependent Oils, Aqueous Brines (`EG_30/50`, `PG_30/50`, `NaCl_20`, `LiBr_50`, `LiCl_30`, `CaCl2_20`, `MgCl2_20`, `K2CO3_30`, `EA_30`, `MA_30`, `GLYC_40`, `NH3W_20`) & Molten Salts, and 17 Engineering Solids
+  - **50+ EES property & string functions** across all 18 EES state input pairs, including `Exergy`, `Gibbs`/`GibbsFreeEnergy`, `HelmholtzFreeEnergy`, `Fugacity`, `JouleThomson`, `VolExpCoef`, `IsothermalCompress`, `SurfaceTension`, `NormalBoilingPt`, `FreezingPt`, `Phase$`, `FluidType$`, `Specheat`, `LowerCase$`, `UpperCase$`, `Copy$`, `StringLen`, `StringPos`, `StringVal`, and `$UnitSystem molar` basis
   - Native **Thermodynamic Property Plots** (`{$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric}`) with saturation vapor domes, isobars/isotherms, and numbered cycle state overlays, plus `lse prop` and categorized `lse info fluids`
 - **Built-In Heat Transfer, Fluid Mechanics, Gas Dynamics & Complex Libraries**:
-  - Colebrook-White `Moody_f`, `Nu_Pipe_DittusBoelter`, `Nu_Pipe_Gnielinski`, `Nu_FlatPlate`, `Nu_Cylinder`, `Nu_Sphere`, `LMTD`, `HX_Effectiveness_{CounterFlow,ParallelFlow,ShellTube,CrossFlow}`, `ViewFactor_ParallelPlates`, `Blackbody_Fraction`
+  - Colebrook-White `Moody_f` / `MoodyChart`, `Nu_Pipe_DittusBoelter`, `Nu_Pipe_Gnielinski`, `Nu_FlatPlate`, `Nu_Cylinder`, `Nu_Sphere`, `LMTD`, `HX_Effectiveness_{CounterFlow,ParallelFlow,ShellTube,CrossFlow}`, `ViewFactor_ParallelPlates`, `Blackbody_Fraction`
   - Compressible gas dynamics (`Isentropic_{T,P,Rho,Area}_ratio`, `NormalShock_{M2,P,T,P0}_ratio`, `PrandtlMeyer`) and Complex/Phasor algebra (`Cmplx_{Mag,Angle,Real,Imag,MulRe,MulIm,DivRe,DivIm}`)
 - **Engineering Analysis, Reports & Migration**:
-  - Multi-variable N-D bounded Nelder-Mead Optimization (`--maximize` / `--minimize`), 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, and canonical `lse import-ris` converter for `Foadsf/engineeringsuite` `.ris` files
+  - All 6 EES `Minmaxu` optimization algorithms (`GoldenSection`, `Quadratic`/Brent, `Direct`, `NelderMead`, `VariableMetricBfgs`, `Genetic`) via `--maximize` / `--minimize` / `--opt-algo`, 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, native `.EES` import/export (`lse convert-ees` / `lse export-ees`), and `lse import-ris` for `.ris` files
 - **Studio GUI (`lse-gui`) & Terminal Workbench (`lse-tui`)**:
-  - Desktop Studio GUI with clean Light-default Alabaster theme (optional Dark toggle), collapsible searchable examples sidebar, scroll-synchronized line-numbered editor with `+ Insert` flyout, Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and streamlined 5-tab workbench (`Solution`, `Plots`, `Math`, `Analyze`, `Thermo & Pi`)
-  - Interactive Terminal Workbench (`lse-tui`) with Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
+  - Desktop Studio GUI with clean Light-default Alabaster theme (optional Dark toggle), native `.EES` Open & Save/Save As, editable `Variable Info` (`Update Guesses`, `Reset Guesses`, `Reset Limits`), clickable `Unit System & Stop Criteria` flyout, searchable `fx Reference` browser, `Blocks & Flow` condition/dependency viewer, `Calculator` scratchpad, interactive ScottPlot 5 `Curve Fit` & 1D/2D/vapor-dome plots, and 6-algorithm N-D `Optimize` picker
+  - Interactive Terminal Workbench (`lse-tui`) with native `.EES` loading, Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
 
 ## Portable Monolithic Executables
 
@@ -66,8 +69,16 @@ lse pi "DeltaP[Pa], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], L[m]"
 # Fit an engineering correlation curve with R^2 and RMSE
 lse fit "1,2,3,4,5" "2.1,5.9,11.8,20.2,30.1" --model poly2
 
-# Multi-variable N-D optimization
-lse model.lse --maximize "eta:P_boiler=2000..15000,T_superheat=350..600"
+# Solve a native binary F-Chart .EES file directly, or convert/export round-trip
+lse BasicEqn.EES --blocks
+lse convert-ees BasicEqn.EES -o BasicEqn.lse
+lse export-ees BasicEqn.lse -o BasicEqn_out.ees
+
+# Multi-variable N-D optimization with any of the 6 EES Minmaxu algorithms
+lse model.lse --maximize "eta:P_boiler=2000..15000,T_superheat=350..600" --opt-algo direct
+
+# Solve an ODE using EES-faithful Adaptive Trapezoidal-Richardson extrapolation
+lse ode.lse --ode-method trap
 
 # Solve a 2D coupled nonlinear elliptic PDE (450 unknowns, RCM Banded LU)
 lse examples/033_Coupled2DNonlinearEllipticPDE.lse --blocks

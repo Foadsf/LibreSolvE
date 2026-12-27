@@ -126,14 +126,27 @@ public class ExpressionEvaluatorVisitor
             case FunctionCallNode fn:
             {
                 string n = fn.FunctionName.ToUpperInvariant();
-                if (n == "CONCAT$" && fn.Arguments.Count == 2)
-                    return EvaluateString(fn.Arguments[0]) + EvaluateString(fn.Arguments[1]);
-                if (n == "LOWER$" && fn.Arguments.Count == 1)
+                if (n == "CONCAT$" && fn.Arguments.Count >= 2)
+                    return string.Concat(fn.Arguments.Select(EvaluateString));
+                if (n is "LOWER$" or "LOWERCASE$" && fn.Arguments.Count == 1)
                     return EvaluateString(fn.Arguments[0]).ToLowerInvariant();
-                if (n == "UPPER$" && fn.Arguments.Count == 1)
+                if (n is "UPPER$" or "UPPERCASE$" && fn.Arguments.Count == 1)
                     return EvaluateString(fn.Arguments[0]).ToUpperInvariant();
+                if (n == "COPY$" && fn.Arguments.Count == 3)
+                {
+                    string src = EvaluateString(fn.Arguments[0]);
+                    int start1 = Math.Max(1, (int)Math.Round(Evaluate(fn.Arguments[1])));
+                    int count = Math.Max(0, (int)Math.Round(Evaluate(fn.Arguments[2])));
+                    if (start1 - 1 >= src.Length) return string.Empty;
+                    return src.Substring(start1 - 1, Math.Min(count, src.Length - (start1 - 1)));
+                }
                 if (n == "STRING$" && fn.Arguments.Count >= 1)
                     return Evaluate(fn.Arguments[0]).ToString("G6", CultureInfo.InvariantCulture);
+                if (n == "FLUIDTYPE$" && fn.Arguments.Count >= 1)
+                {
+                    string fluid = ExtractIdentifierOrString(fn.Arguments[0]);
+                    return ThermophysicalProperties.GetFluidTypeString(fluid);
+                }
                 if (n == "PHASE$" && fn.Arguments.Count >= 1)
                 {
                     string fluid = ExtractIdentifierOrString(fn.Arguments[0]);
@@ -246,26 +259,26 @@ public class ExpressionEvaluatorVisitor
             throw new InvalidOperationException("INTEGRALVALUE requires an active $IntegralTable.");
         }
 
-        // 3. CONVERT('from', 'to') OR CONVERT(ft^2/s^2, Btu/lbm)
+        // 3. CONVERT('from', 'to') OR CONVERT(ft^2/s^2, Btu/lbm) OR CONVERT(U1$, U2$)
         if (fnUpper == "CONVERT")
         {
             if (funcCall.Arguments.Count != 2)
                 throw new ArgumentException("CONVERT requires exactly 2 unit arguments.");
-            string fromStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[0])
+            string fromStr = ResolveUnitArg(funcCall.Arguments[0])
                 ?? throw new ArgumentException("Invalid source unit in CONVERT.");
-            string toStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[1])
+            string toStr = ResolveUnitArg(funcCall.Arguments[1])
                 ?? throw new ArgumentException("Invalid target unit in CONVERT.");
             return DimensionalUnits.ConvertFactor(fromStr, toStr);
         }
 
-        // 4. CONVERTTEMP('from', 'to', value) OR CONVERTTEMP(C, F, value)
+        // 4. CONVERTTEMP('from', 'to', value) OR CONVERTTEMP(C, F, value) OR CONVERTTEMP(TU$, TCU$, val)
         if (fnUpper == "CONVERTTEMP")
         {
             if (funcCall.Arguments.Count != 3)
                 throw new ArgumentException("CONVERTTEMP requires 3 arguments: (fromUnit, toUnit, value).");
-            string fromStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[0])
+            string fromStr = ResolveUnitArg(funcCall.Arguments[0])
                 ?? throw new ArgumentException("Invalid source unit in CONVERTTEMP.");
-            string toStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[1])
+            string toStr = ResolveUnitArg(funcCall.Arguments[1])
                 ?? throw new ArgumentException("Invalid target unit in CONVERTTEMP.");
             double val = Evaluate(funcCall.Arguments[2]);
             return DimensionalUnits.ConvertTemperature(fromStr, toStr, val);
@@ -286,9 +299,21 @@ public class ExpressionEvaluatorVisitor
             return EvaluateSeries(fnUpper == "SUM", funcCall.Arguments[0], seriesStart.Name, seriesStart.Value, funcCall.Arguments[2]);
         }
 
-        // 7. String utility returning number
-        if (fnUpper == "STRLEN" && funcCall.Arguments.Count == 1)
+        // 7. String utility functions returning numbers (canonical EES StringLen, StringPos, StringVal)
+        if (fnUpper is "STRLEN" or "STRINGLEN" && funcCall.Arguments.Count == 1)
             return EvaluateString(funcCall.Arguments[0]).Length;
+        if (fnUpper == "STRINGPOS" && funcCall.Arguments.Count == 2)
+        {
+            string sub = EvaluateString(funcCall.Arguments[0]);
+            string main = EvaluateString(funcCall.Arguments[1]);
+            int idx = main.IndexOf(sub, StringComparison.OrdinalIgnoreCase);
+            return idx >= 0 ? idx + 1 : 0; // EES 1-based index (0 if not found)
+        }
+        if (fnUpper is "STRINGVAL" or "STRTONUM" && funcCall.Arguments.Count == 1)
+        {
+            string s = EvaluateString(funcCall.Arguments[0]).Trim();
+            return double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : double.NaN;
+        }
 
         // 8. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
         if (ThermophysicalProperties.IsPropertyFunction(funcCall.FunctionName))
@@ -639,5 +664,12 @@ public class ExpressionEvaluatorVisitor
         }
 
         throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined.");
+    }
+
+    private string? ResolveUnitArg(ExpressionNode arg)
+    {
+        if (arg is VariableNode v && v.Name.EndsWith('$') && _variableStore.HasStringVariable(v.Name))
+            return _variableStore.GetStringVariable(v.Name);
+        return UnitChecker.ExtractUnitArgText(arg);
     }
 }

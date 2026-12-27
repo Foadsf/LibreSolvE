@@ -94,6 +94,11 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
 | `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
+| `$IF` / `$IFNOT` / `$ELSEIF` / `$ELSE` / `$ENDIF` | Confirmed | EES v10.561 (`binspec` + official examples) |
+| `$DoLast` / `$EndDoLast` | Confirmed | EES v10.561 (`DOLAST directive.EES`) |
+| `$RunMacroAfter` / `$EndMacro` | Confirmed | EES v10.561 |
+| `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
+| `$CheckUnits` | Confirmed | EES v10.561 |
 
 ---
 
@@ -186,6 +191,13 @@ L-stable Implicit BDF2 engines:
 
 ---
 
-## 11. License
+## 11. Native Binary `.EES` File Codec & Solver Parity
+
+- **Binary `.EES` Read & Write (`EesBinaryCodec`)**: Reads and writes native F-Chart `.EES` v8..v10.561+ binary files (16-byte header + `uint32 eqLen`, Windows-1252 plaintext or RTF `{\rtf1...}` equations, 6-byte UnitSystem, x87 80-bit `float80` Stop Criteria and 338-byte Variable Info records with guesses, bounds, solved values, and units).
+- **EES v10.561 Numerical & Optimization Parity**: Graph-colored sparse Jacobian, Broyden rank-1 updates, bounds-aware finite differences with 8x 10-fold zero-derivative widening, dual residual/change stopping criterion (`iter > 8`), condition-number monitoring (`> 12.0` decades), automatic block fallback retry, adaptive Trapezoidal-Richardson ODE integration (`--ode-method trap`), and all 6 EES `Minmaxu` optimization algorithms (`GoldenSection`, `Quadratic`, `Direct`, `NelderMead`, `VariableMetricBfgs`, `Genetic`).
+
+---
+
+## 12. License
 
 **LGPL-3.0** (`LICENSE`).

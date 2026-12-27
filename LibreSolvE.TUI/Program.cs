@@ -8,6 +8,7 @@ using System.Text;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using Terminal.Gui;
@@ -328,11 +329,11 @@ internal sealed class WorkbenchWindow : Window
     private void LoadFile(string path)
     {
         _currentFile = path;
-        string text = File.ReadAllText(path);
-        if (path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-            text = RisConverter.ConvertToEes(text);
+        var doc = EesBinaryCodec.ReadFile(path);
+        string text = doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText;
         _editor.Text = text;
-        UpdateBanner($" LOADED {Path.GetFileName(path)}  |  Solver: {_solverType} ");
+        string tag = doc.IsBinarySource ? $" [EES {doc.VersionTag}]" : "";
+        UpdateBanner($" LOADED {Path.GetFileName(path)}{tag}  |  Solver: {_solverType} ");
     }
 
     private void LoadTemplate(string code, string name)

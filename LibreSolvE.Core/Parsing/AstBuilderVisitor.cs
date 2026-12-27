@@ -163,6 +163,9 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitProcDuplicateStmt([NotNull] EesParser.ProcDuplicateStmtContext context)
         => Visit(context.procDuplicate());
 
+    public override AstNode VisitProcDirectiveStmt([NotNull] EesParser.ProcDirectiveStmtContext context)
+        => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
+
     public override AstNode VisitProcSimpleStmt([NotNull] EesParser.ProcSimpleStmtContext context)
         => Visit(context.procSimpleStatement());
 

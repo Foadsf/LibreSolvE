@@ -94,8 +94,9 @@ DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 
 // --- Identifiers ---
 // Standard EES variable names: start with letter, followed by letters, digits,
-// underscores, optional trailing '$' (string variable) or '#' (built-in constant).
-ID : [a-zA-Z] [a-zA-Z0-9_]* ('$' | '#')? ;
+// underscores, backslash (`dy\dx`), prime ticks (`w``), bar-superscript (`g|o`),
+// dot-property (`Flywheel.angle`), and optional trailing '$' (string) or '#' (constant).
+ID : [a-zA-Z] ( [a-zA-Z0-9_\\`] | '|' [a-zA-Z0-9_] | '.' [a-zA-Z_] )* ('$' | '#')? ;
 
 // --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
 // Brace comments support arbitrary nesting: { outer { inner } }.
@@ -110,8 +111,8 @@ COMMENT_QUOTE : '"' ( '""' | ~'"' )* '"' -> channel(HIDDEN) ;
 LINE_CONT : '&' [ \t]* '\r'? '\n' -> channel(HIDDEN) ;
 NL_SEMI   : {ShouldEmitImplicitSemi()}? ('\r'? '\n')+ -> type(SEMI) ;
 
-// --- Whitespace ---
-WS : [ \t\r\n]+ -> channel(HIDDEN) ;
+// --- Whitespace (including CP1252 non-breaking space U+00A0 found in F-Chart .EES files) ---
+WS : [ \t\r\n\u00A0]+ -> channel(HIDDEN) ;
 
 // --- Fragments ---
 fragment BRACE_CONTENT : ~[{}] | '{' BRACE_CONTENT* '}' ;

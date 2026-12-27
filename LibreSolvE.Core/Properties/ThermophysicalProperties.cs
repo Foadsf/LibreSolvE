@@ -43,13 +43,13 @@ public static class ThermophysicalProperties
         // Specific heats & thermodynamic derivatives
         "Cp", "Specheat", "Cv", "SoundSpeed", "CompressibilityFactor", "IsentropicExponent",
         "VolExpCoef", "IsothermalCompress", "JouleThomson",
-        "Fugacity", "GibbsFreeEnergy", "HelmholtzFreeEnergy", "Exergy",
+        "Fugacity", "GibbsFreeEnergy", "Gibbs", "HelmholtzFreeEnergy", "Exergy",
         // Transport & interfacial
         "Viscosity", "KinematicViscosity", "Conductivity", "ThermalDiffusivity", "Prandtl", "SurfaceTension",
         // Saturation & phase change
         "T_sat", "P_sat", "Enthalpy_vaporization", "Enthalpy_fusion",
         // Fluid constants & thermochemistry (JANAF)
-        "MolarMass", "T_crit", "P_crit", "V_crit", "T_triple", "P_triple", "T_nbp", "AcentricFactor",
+        "MolarMass", "T_crit", "P_crit", "V_crit", "T_triple", "P_triple", "T_nbp", "NormalBoilingPt", "FreezingPt", "AcentricFactor",
         "Enthalpy_formation", "Enthalpy_JANAF", "Entropy_JANAF",
         "HigherHeatingValue", "HHV", "LowerHeatingValue", "LHV",
         // Psychrometrics
@@ -81,7 +81,9 @@ public static class ThermophysicalProperties
         ["Incompressible Oils, Brines & Molten Salts"] = new[]
         {
             "Water_liq", "EngineOil", "Glycerin", "Therminol_VP1", "Dowtherm_A",
-            "Syltherm_800", "EG_50", "PG_50", "NaCl_20", "SolarSalt", "LiquidSodium", "Mercury"
+            "Syltherm_800", "EG_50", "EG_30", "PG_50", "PG_30", "NaCl_20",
+            "LiBr_50", "LiCl_30", "CaCl2_20", "MgCl2_20", "K2CO3_30",
+            "EA_30", "MA_30", "GLYC_40", "NH3W_20", "SolarSalt", "LiquidSodium", "Mercury"
         },
         ["Engineering Solids"] = new[]
         {
@@ -96,6 +98,15 @@ public static class ThermophysicalProperties
         .Select(s => s.Split(' ')[0])
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToList();
+
+    public static string GetFluidTypeString(string fluidName)
+    {
+        string fluid = CanonicalFluid(fluidName);
+        if (fluid == "AIRH2O") return "psychrometric";
+        if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "brine/incompressible" : "incompressible";
+        if (IdealGases.ContainsKey(fluid)) return "ideal";
+        return "real";
+    }
 
     public static string EvaluatePhaseString(
         string fluidName,
@@ -201,7 +212,8 @@ public static class ThermophysicalProperties
         if (prop == "V_CRIT") return FromM3PerKg(GetVCrit(fluid), units, mm);
         if (prop == "T_TRIPLE") return FromKelvin(GetTTriple(fluid), units);
         if (prop == "P_TRIPLE") return FromPa(GetPTriple(fluid), units);
-        if (prop == "T_NBP") return FromKelvin(SaturationT(fluid, 101325.0), units);
+        if (prop is "T_NBP" or "NORMALBOILINGPT") return FromKelvin(SaturationT(fluid, 101325.0), units);
+        if (prop == "FREEZINGPT") return FromKelvin(GetTTriple(fluid), units);
         if (prop == "ACENTRICFACTOR") return GetAcentricFactor(fluid);
         if (prop == "ENTHALPY_FUSION") return FromJPerKg(GetEnthalpyFusionSI(fluid), units, mm);
         if (prop == "ENTHALPY_FORMATION") return FromJPerKg(GetEnthalpyFormationSI(fluid), units, mm);
@@ -291,7 +303,7 @@ public static class ThermophysicalProperties
             "VOLEXPCOEF" => ComputeVolExpCoefSI(fluid, state),
             "ISOTHERMALCOMPRESS" => ComputeIsothermalCompressSI(fluid, state),
             "JOULETHOMSON" => (state.T * state.V * ComputeVolExpCoefSI(fluid, state) - state.V) / Math.Max(1e-9, state.Cp),
-            "GIBBSFREEENERGY" => FromJPerKg(state.H - state.T * state.S, units, mm),
+            "GIBBSFREEENERGY" or "GIBBS" => FromJPerKg(state.H - state.T * state.S, units, mm),
             "HELMHOLTZFREEENERGY" => FromJPerKg(state.U - state.T * state.S, units, mm),
             "FUGACITY" => FromPa(ComputeFugacitySI(fluid, state), units),
             _ => throw new ArgumentException($"Unsupported thermophysical property '{propertyName}'.")
@@ -408,7 +420,7 @@ public static class ThermophysicalProperties
             "NACL_20" or "NACL20" or "BRINE" => "NACL_20",
             "SOLARSALT" or "MOLTENSALT" => "SOLARSALT",
             "LIQUIDSODIUM" or "SODIUM" or "NA" => "LIQUIDSODIUM",
-            "MERCURY" or "HG" => "MERCURY",
+            "MERCURY" or "MERCURY_LIQUID" or "HG" => "MERCURY",
             // Solids
             "COPPER" or "CU" => "COPPER",
             "ALUMINUM" or "ALUMINIUM" or "AL" => "ALUMINUM",
@@ -1466,8 +1478,19 @@ public static class ThermophysicalProperties
         ["DOWTHERM_A"]    = new(true,  166.0,  1056.0, -0.80,  1580.0,  2.80,  0.138, -0.0001, 3.70e-3, 1850.0, 8.20e-4),
         ["SYLTHERM_800"]  = new(true,  200.0,  935.0,  -0.88,  1616.0,  1.71,  0.135, -0.0002, 9.50e-3, 1650.0, 1.05e-3),
         ["EG_50"]         = new(true,  30.0,   1070.0, -0.55,  3300.0,  3.50,  0.390,  0.0006, 3.80e-3, 2400.0, 5.50e-4),
+        ["EG_30"]         = new(true,  24.0,   1043.0, -0.46,  3680.0,  2.80,  0.465,  0.0008, 2.20e-3, 2100.0, 4.30e-4),
         ["PG_50"]         = new(true,  32.0,   1040.0, -0.60,  3550.0,  3.80,  0.360,  0.0005, 5.80e-3, 2800.0, 6.20e-4),
+        ["PG_30"]         = new(true,  25.0,   1026.0, -0.48,  3870.0,  3.00,  0.440,  0.0007, 2.90e-3, 2300.0, 4.80e-4),
         ["NACL_20"]       = new(true,  22.0,   1148.0, -0.42,  3430.0,  0.50,  0.575,  0.0010, 1.56e-3, 1850.0, 4.10e-4),
+        ["LIBR_50"]       = new(true,  30.5,   1535.0, -0.52,  2180.0,  1.20,  0.455,  0.0008, 3.90e-3, 2100.0, 3.50e-4),
+        ["LICL_30"]       = new(true,  22.6,   1182.0, -0.40,  2980.0,  0.90,  0.520,  0.0009, 3.10e-3, 2000.0, 3.70e-4),
+        ["CACL2_20"]      = new(true,  22.1,   1178.0, -0.45,  3080.0,  0.85,  0.570,  0.0010, 1.85e-3, 1900.0, 3.90e-4),
+        ["MGCL2_20"]      = new(true,  21.8,   1175.0, -0.44,  3120.0,  0.80,  0.555,  0.0010, 2.40e-3, 1950.0, 3.80e-4),
+        ["K2CO3_30"]      = new(true,  25.1,   1298.0, -0.48,  2960.0,  0.75,  0.545,  0.0009, 2.35e-3, 1950.0, 3.80e-4),
+        ["EA_30"]         = new(true,  22.4,   954.0,  -0.65,  4190.0,  2.10,  0.430,  0.0006, 2.65e-3, 2200.0, 6.90e-4),
+        ["MA_30"]         = new(true,  20.9,   952.0,  -0.62,  3960.0,  2.40,  0.445,  0.0007, 1.72e-3, 2000.0, 6.50e-4),
+        ["GLYC_40"]       = new(true,  27.5,   1100.0, -0.50,  3490.0,  3.20,  0.448,  0.0006, 3.72e-3, 2500.0, 4.70e-4),
+        ["NH3W_20"]       = new(true,  17.8,   923.0,  -0.60,  4380.0,  1.50,  0.515,  0.0007, 1.15e-3, 1800.0, 5.80e-4),
         ["SOLARSALT"]     = new(true,  91.4,   2090.0, -0.636, 1443.0,  0.172, 0.443,  0.0002, 4.50e-3, 1500.0, 3.40e-4),
         ["LIQUIDSODIUM"]  = new(true,  22.99,  927.0,  -0.23,  1384.0, -0.35,  86.0,  -0.0500, 6.80e-4,  750.0, 2.70e-4),
         ["MERCURY"]       = new(true,  200.59, 13529.0,-2.45,  139.3,  -0.01,  8.54,   0.0120, 1.52e-3,  380.0, 1.81e-4),

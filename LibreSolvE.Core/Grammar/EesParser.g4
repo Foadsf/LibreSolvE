@@ -68,6 +68,7 @@ procStmtBody
     : ifStatement           # ProcIfStmt
     | repeatStatement       # ProcRepeatStmt
     | procDuplicate         # ProcDuplicateStmt
+    | DIRECTIVE             # ProcDirectiveStmt
     | procSimpleStatement   # ProcSimpleStmt
     ;
 
