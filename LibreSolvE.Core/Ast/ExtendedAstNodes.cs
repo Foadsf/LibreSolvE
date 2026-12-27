@@ -264,3 +264,54 @@ public class LogicalNotNode : ExpressionNode
 
     public override string ToString() => $"(NOT {Operand})";
 }
+
+public class ArrayLiteralNode : ExpressionNode
+{
+    public List<ExpressionNode> Elements { get; }
+    public ArrayLiteralNode(List<ExpressionNode> elements) { Elements = elements; }
+    public override string ToString() => $"[{string.Join(", ", Elements)}]";
+}
+
+public class EmptyArgNode : ExpressionNode
+{
+    public static readonly EmptyArgNode Instance = new();
+    public override string ToString() => string.Empty;
+}
+
+public sealed record CaseBranchNode(ExpressionNode? MatchValue, List<StatementNode> Body);
+
+public class CaseStatementNode : StatementNode
+{
+    public ExpressionNode Selector { get; }
+    public List<CaseBranchNode> Branches { get; }
+    public CaseStatementNode(ExpressionNode selector, List<CaseBranchNode> branches)
+    {
+        Selector = selector;
+        Branches = branches;
+    }
+    public override string ToString() => $"CASE ({Selector}) ({Branches.Count} branches)";
+}
+
+public class PrintStatementNode : StatementNode
+{
+    public string? TargetFile { get; }
+    public List<ExpressionNode> Expressions { get; }
+    public PrintStatementNode(string? targetFile, List<ExpressionNode> expressions)
+    {
+        TargetFile = targetFile;
+        Expressions = expressions;
+    }
+    public override string ToString() => $"PRINT {TargetFile ?? ""} ({Expressions.Count} exprs)";
+}
+
+public class LookupAssignNode : StatementNode
+{
+    public FunctionCallNode TargetCall { get; }
+    public ExpressionNode Value { get; }
+    public LookupAssignNode(FunctionCallNode targetCall, ExpressionNode value)
+    {
+        TargetCall = targetCall;
+        Value = value;
+    }
+    public override string ToString() => $"{TargetCall} := {Value}";
+}

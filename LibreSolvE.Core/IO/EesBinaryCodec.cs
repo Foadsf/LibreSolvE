@@ -58,6 +58,15 @@ public sealed class EesDocument
     public List<EesVariableInfo> Variables { get; } = new();
 
     /// <summary>
+    /// Lossless preservation of original binary trailer sections (pre-variable metadata,
+    /// Lookup tables, Parametric tables, Diagram Window, Plot windows) so opening, modifying,
+    /// and re-saving a native .EES file never discards embedded EES sections.
+    /// </summary>
+    public byte[]? RawHeaderMeta { get; set; }
+    public byte[]? RawPreVarTrailer { get; set; }
+    public byte[]? RawPostVarTrailer { get; set; }
+
+    /// <summary>
     /// Converts this document into canonical LibreSolvE (.lse) source text,
     /// preserving EES binary metadata (unit system, guesses, bounds, solver tolerances, variable units)
     /// inside standard EES directives / comment-channel superset directives.
@@ -245,6 +254,8 @@ public static class EesBinaryCodec
         int vlen = data[0];
         doc.VersionTag = Encoding.ASCII.GetString(data, 1, vlen);
         doc.ComplexMode = doc.VersionTag.StartsWith("C", StringComparison.OrdinalIgnoreCase);
+        doc.RawHeaderMeta = new byte[8];
+        Buffer.BlockCopy(data, 8, doc.RawHeaderMeta, 0, 8);
 
         int eqLen = (int)BitConverter.ToUInt32(data, 16);
         string rawEq = DecodeCp1252(data, HeaderSize, eqLen);
@@ -288,6 +299,21 @@ public static class EesBinaryCodec
             if (recSize == EesVarRecordSize && varCount > 0 &&
                 (long)TrailerVarRecordsOffset + (long)varCount * recSize <= trLen)
             {
+                // Preserve pre-variable trailer bytes (0x3A..0x6C4) and post-variable trailer bytes (Lookup/Parametric/Diagram/Plots)
+                if (trLen >= TrailerVarCountOffset)
+                {
+                    int preLen = TrailerVarCountOffset - 0x3A;
+                    doc.RawPreVarTrailer = new byte[preLen];
+                    Buffer.BlockCopy(data, trOff + 0x3A, doc.RawPreVarTrailer, 0, preLen);
+                }
+                int postStart = trOff + TrailerVarRecordsOffset + varCount * EesVarRecordSize;
+                if (postStart < data.Length)
+                {
+                    int postLen = data.Length - postStart;
+                    doc.RawPostVarTrailer = new byte[postLen];
+                    Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
+                }
+
                 for (int i = 0; i < varCount; i++)
                 {
                     int rBase = trOff + TrailerVarRecordsOffset + i * EesVarRecordSize;
@@ -337,14 +363,19 @@ public static class EesBinaryCodec
         string eqNorm = (doc.EquationsText ?? string.Empty).Replace("\r\n", "\n").Replace("\n", "\r\n");
         byte[] eqBytes = EncodeCp1252(eqNorm);
 
-        int trailerLen = TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize + 16;
+        int postLen = doc.RawPostVarTrailer?.Length ?? 16;
+        int trailerLen = TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize + postLen;
         byte[] buf = new byte[HeaderSize + eqBytes.Length + trailerLen];
 
         // 16-byte header + eqLen
         buf[0] = (byte)ver.Length;
         Encoding.ASCII.GetBytes(ver, 0, ver.Length, buf, 1);
-        // Bytes 8..11 magic tag (observed in BasicEqn.EES / psych.EES)
-        buf[8] = 0xCD; buf[9] = 0xAB; buf[10] = 0xBA; buf[11] = 0xDC;
+        if (doc.RawHeaderMeta != null && doc.RawHeaderMeta.Length == 8)
+            Buffer.BlockCopy(doc.RawHeaderMeta, 0, buf, 8, 8);
+        else
+        {
+            buf[8] = 0xCD; buf[9] = 0xAB; buf[10] = 0xBA; buf[11] = 0xDC;
+        }
         BitConverter.GetBytes((uint)eqBytes.Length).CopyTo(buf, 16);
         Buffer.BlockCopy(eqBytes, 0, buf, HeaderSize, eqBytes.Length);
 
@@ -357,6 +388,10 @@ public static class EesBinaryCodec
         WriteFloat80(doc.ResidualTolerance > 0 ? doc.ResidualTolerance : 1e-6, buf, tr + 0x24);
         WriteFloat80(doc.ChangeTolerance > 0 ? doc.ChangeTolerance : 1e-9, buf, tr + 0x2E);
         BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(buf, tr + 0x38);
+
+        // Preserve original pre-variable trailer bytes (display/font/window state) if present
+        if (doc.RawPreVarTrailer != null && doc.RawPreVarTrailer.Length == TrailerVarCountOffset - 0x3A)
+            Buffer.BlockCopy(doc.RawPreVarTrailer, 0, buf, tr + 0x3A, doc.RawPreVarTrailer.Length);
 
         // Variable Info header & 338-byte records
         BitConverter.GetBytes((ushort)doc.Variables.Count).CopyTo(buf, tr + TrailerVarCountOffset);
@@ -380,6 +415,10 @@ public static class EesBinaryCodec
             WriteShortString(v.Units ?? string.Empty, buf, rBase + 77, 44);
             WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, rBase + 122, 30);
         }
+
+        // Preserve original post-variable trailer bytes (Lookup/Parametric tables, Diagram & Plots) losslessly
+        if (doc.RawPostVarTrailer != null && doc.RawPostVarTrailer.Length > 0)
+            Buffer.BlockCopy(doc.RawPostVarTrailer, 0, buf, tr + TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize, doc.RawPostVarTrailer.Length);
 
         return buf;
     }

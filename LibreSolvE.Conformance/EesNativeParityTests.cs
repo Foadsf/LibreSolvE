@@ -322,4 +322,94 @@ f = (x - 2.5)^2 + (y + 1.5)^2 + 4
         Assert.True(guessRes.Succeeded, $"guesses.EES failed: {guessRes.FailureMessage}");
         Assert.InRange(Math.Abs(guessRes.Store!.GetVariable("x") - Math.Sqrt(5.0)), 0.0, 1e-6);
     }
+
+    [Fact]
+    public void EesBinaryCodec_ModifyAndResave_PreservesPostVariableTrailerLosslessly()
+    {
+        var doc = new EesDocument
+        {
+            VersionTag = "X10.561",
+            EquationsText = "a = 2\nb = a + 3\n",
+            RawPostVarTrailer = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 0x08, (byte)'L', (byte)'o', (byte)'o', (byte)'k', (byte)'u', (byte)'p', (byte)' ', (byte)'1' }
+        };
+        doc.Variables.Add(new EesVariableInfo { Name = "a", SolvedValue = 2, GuessValue = 1 });
+        doc.Variables.Add(new EesVariableInfo { Name = "b", SolvedValue = 5, GuessValue = 1 });
+
+        byte[] first = EesBinaryCodec.WriteBinary(doc);
+        var loaded = EesBinaryCodec.ReadBinary(first);
+        Assert.NotNull(loaded.RawPostVarTrailer);
+        Assert.Equal(doc.RawPostVarTrailer, loaded.RawPostVarTrailer);
+
+        // Modify equation text & re-save: post-variable trailer must remain byte-for-byte identical
+        loaded.EquationsText = "a = 10\nb = a * 4\n";
+        byte[] modified = EesBinaryCodec.WriteBinary(loaded);
+        var reloaded = EesBinaryCodec.ReadBinary(modified);
+        Assert.Contains("b = a * 4", reloaded.EquationsText);
+        Assert.Equal(doc.RawPostVarTrailer, reloaded.RawPostVarTrailer);
+    }
+
+    [Fact]
+    public void EesSyntaxSuperset_CaseArrayRangeConvertPercentSolidLiquidAndUnitConstants_Work()
+    {
+        string code = @"
+$UnitSystem SI mass C kPa kJ Deg
+Function SumSq(n, A[1..n])
+    S := 0
+    Duplicate i = 1, n
+        S := S + A[i]^2
+    End
+    SumSq := S
+End SumSq
+
+Function SelectCoeff(Type$)
+    Case Type$
+        'A':: C[1..3] := [10, 20, 30]
+        'B':: C[1..3] := [1, 2, 3]
+        Else:: C[1..3] := [0, 0, 0]
+    EndCase
+    SelectCoeff := C[2]
+End
+
+n = 4
+Duplicate i = 1, n
+    X[i] = i
+End
+s2 = SumSq(n, X[1..n])
+sel = SelectCoeff('A')
+pct = 0.42 * Convert( , %)
+rho_fe = rho_('Iron', 25 [C])
+k_elbow = K_45deg_elbow(1e-5)
+g_si = g#
+p_atm = Po#
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.Equal(30.0, res.Store!.GetVariable("s2"), 6); // 1+4+9+16
+        Assert.Equal(20.0, res.Store.GetVariable("sel"), 6);
+        Assert.Equal(42.0, res.Store.GetVariable("pct"), 6);
+        Assert.InRange(res.Store.GetVariable("rho_fe"), 7800.0, 7950.0);
+        Assert.InRange(res.Store.GetVariable("k_elbow"), 0.1, 0.5);
+        Assert.InRange(res.Store.GetVariable("g_si"), 9.80, 9.81);
+        Assert.InRange(res.Store.GetVariable("p_atm"), 101.3, 101.4);
+
+        // Verify Eng unit-system constant adaptation
+        var engRes = LseEngine.Run("$UnitSystem Eng mass F psia Btu Deg\ng_eng = g#\np_eng = Po#\n");
+        Assert.True(engRes.Succeeded, engRes.FailureMessage);
+        Assert.InRange(engRes.Store!.GetVariable("g_eng"), 32.17, 32.18);
+        Assert.InRange(engRes.Store.GetVariable("p_eng"), 14.69, 14.70);
+    }
+
+    [Fact]
+    public void ParallelAstCachedParametricSweep_ProducesExactOrderedResultsFast()
+    {
+        string code = @"
+T = 100
+y = T^2 + 2 * T - 5
+";
+        var tbl = LseEngine.RunParametricSweep(code, new ParametricSweepSpec("T", 1.0, 20.0, 20));
+        Assert.Equal(20, tbl.ConvergedRuns);
+        Assert.Equal(20, tbl.Rows.Count);
+        Assert.Equal(-2.0, tbl.Rows[0]["y"], 6);
+        Assert.Equal(435.0, tbl.Rows[19]["y"], 6);
+    }
 }

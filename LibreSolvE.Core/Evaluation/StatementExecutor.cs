@@ -453,11 +453,7 @@ public class StatementExecutor
                 {
                     int outputIndex = k;
                     string synthFn = $"__proc_{proc.Name}_{callSeq}_{k}";
-                    _functionRegistry.RegisterFunction(synthFn, proc.Inputs.Count, proc.Inputs.Count, args =>
-                    {
-                        var outs = _evaluator.ExecuteUserProcedure(proc, args);
-                        return outs[outputIndex];
-                    });
+                    _evaluator.SyntheticProcCalls[synthFn] = (proc, outputIndex);
                     var rhsCall = new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line };
                     var eq = new EquationNode(call.Outputs[k], rhsCall) { Line = call.Line };
                     _algebraicEquations.Add(eq);
@@ -764,6 +760,7 @@ public class StatementExecutor
             if (text.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
             {
                 _functionRegistry.UnitSystem.ApplyDirective(text);
+                _variableStore.UnitSystem = _functionRegistry.UnitSystem;
             }
             else if (text.StartsWith("$IntegralAutoStep", StringComparison.OrdinalIgnoreCase))
             {

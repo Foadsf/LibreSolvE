@@ -16,9 +16,21 @@
 
     <Window.KeyBindings>
         <KeyBinding Gesture="F2" Command="{Binding RunCommand}" />
+        <KeyBinding Gesture="F3" Command="{Binding ShowParametricWindowCommand}" />
+        <KeyBinding Gesture="F4" Command="{Binding ShowOptimizeWindowCommand}" />
         <KeyBinding Gesture="F5" Command="{Binding CheckUnitsCommand}" />
-        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+        <KeyBinding Gesture="F6" Command="{Binding ShowBlocksResidualsWindowCommand}" />
+        <KeyBinding Gesture="F7" Command="{Binding CheckUnitsCommand}" />
+        <KeyBinding Gesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
+        <KeyBinding Gesture="F9" Command="{Binding ShowSolutionWindowCommand}" />
+        <KeyBinding Gesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
+        <KeyBinding Gesture="F11" Command="{Binding ShowArraysWindowCommand}" />
+        <KeyBinding Gesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
+        <KeyBinding Gesture="Ctrl+N" Command="{Binding NewCommand}" />
         <KeyBinding Gesture="Ctrl+O" Command="{Binding OpenCommand}" />
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+        <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+        <KeyBinding Gesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
         <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
     </Window.KeyBindings>
 
@@ -32,6 +44,68 @@
     </Window.Styles>
 
     <DockPanel>
+        <!-- Classic EES-Familiar Menu Bar (File / Options / Calculate / Tables / Plots / Windows) -->
+        <Border DockPanel.Dock="Top"
+                Background="{DynamicResource HeaderBg}"
+                BorderBrush="{DynamicResource BorderHairline}"
+                BorderThickness="0,0,0,1"
+                Padding="6,1">
+            <Menu FontSize="12">
+                <MenuItem Header="_File">
+                    <MenuItem Header="_New Model" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
+                    <MenuItem Header="_Open (.lse / .ees / .ris)..." InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
+                    <Separator />
+                    <MenuItem Header="_Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
+                    <MenuItem Header="Save _As (.lse / native .ees)..." InputGesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+                    <Separator />
+                    <MenuItem Header="Export Standalone _HTML Report..." Command="{Binding ExportHtmlReportCommand}" />
+                    <MenuItem Header="Copy Solution _CSV" Command="{Binding CopySolutionCsvCommand}" />
+                    <Separator />
+                    <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Options">
+                    <MenuItem Header="_Variable Info..." InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
+                    <MenuItem Header="Toggle _Auto-SI Coherent Units" Command="{Binding ApplyUnitConfigCommand}" />
+                    <Separator />
+                    <MenuItem Header="Toggle _Examples Sidebar" InputGesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
+                    <MenuItem Header="Toggle Light / Dark _Theme" Command="{Binding ToggleThemeCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Calculate">
+                    <MenuItem Header="_Solve" InputGesture="F2" Command="{Binding RunCommand}" />
+                    <MenuItem Header="Solve _Table (Parametric)" InputGesture="F3" Command="{Binding ShowParametricWindowCommand}" />
+                    <MenuItem Header="_Min/Max (6 EES Optimizers)" InputGesture="F4" Command="{Binding ShowOptimizeWindowCommand}" />
+                    <MenuItem Header="_Uncertainty Propagation" Command="{Binding ShowUncertaintyWindowCommand}" />
+                    <MenuItem Header="_Curve Fit" Command="{Binding ShowCurveFitWindowCommand}" />
+                    <Separator />
+                    <MenuItem Header="Check _Units" InputGesture="F7" Command="{Binding CheckUnitsCommand}" />
+                    <MenuItem Header="_Update Guesses" InputGesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
+                    <MenuItem Header="_Reset Guesses to 1.0" Command="{Binding ResetGuessesCommand}" />
+                    <MenuItem Header="Reset _Limits to (-inf, +inf)" Command="{Binding ResetLimitsCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Tables">
+                    <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
+                    <MenuItem Header="_Parametric Table" InputGesture="F3" Command="{Binding ShowParametricWindowCommand}" />
+                    <MenuItem Header="_Integral Table" Command="{Binding ShowIntegralWindowCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Plots">
+                    <MenuItem Header="_Plots Window" InputGesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
+                    <MenuItem Header="_Thermodynamic Property Plots" Command="{Binding ShowThermoWindowCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Windows">
+                    <MenuItem Header="_Solution" InputGesture="F9" Command="{Binding ShowSolutionWindowCommand}" />
+                    <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
+                    <MenuItem Header="_Variable Info" InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
+                    <MenuItem Header="_Formatted Equations" InputGesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
+                    <MenuItem Header="_Residuals &amp; Blocks" InputGesture="F6" Command="{Binding ShowBlocksResidualsWindowCommand}" />
+                    <MenuItem Header="_Plots" InputGesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
+                    <Separator />
+                    <MenuItem Header="Engineering _Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
+                    <MenuItem Header="Fluid _Database &amp; Thermo" Command="{Binding ShowThermoWindowCommand}" />
+                    <MenuItem Header="_Buckingham Pi Analyzer" Command="{Binding ShowPiWindowCommand}" />
+                </MenuItem>
+            </Menu>
+        </Border>
+
         <!-- Slim, Uncluttered Studio Header Bar -->
         <Border DockPanel.Dock="Top"
                 Background="{DynamicResource HeaderBg}"
@@ -363,6 +437,7 @@
                                         <StackPanel Orientation="Horizontal" Spacing="2">
                                             <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
                                             <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
+                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Arrays (F11)" IsChecked="{Binding ShowArraysTable}" />
                                         </StackPanel>
                                     </Border>
                                     <TextBox DockPanel.Dock="Left"
@@ -511,6 +586,18 @@
                                             </ItemsControl>
                                         </ScrollViewer>
                                     </DockPanel>
+
+                                    <!-- Subview C: EES Arrays Table (F11 parity) -->
+                                    <ScrollViewer IsVisible="{Binding ShowArraysTable}" HorizontalScrollBarVisibility="Auto">
+                                        <TextBox Text="{Binding ArraysTableText}"
+                                                 IsReadOnly="True"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 FontFamily="Cascadia Code,Consolas,Monospace"
+                                                 FontSize="12"
+                                                 Foreground="{DynamicResource TextPrimary}"
+                                                 TextWrapping="NoWrap" />
+                                    </ScrollViewer>
                                 </Grid>
                             </DockPanel>
                         </TabItem>

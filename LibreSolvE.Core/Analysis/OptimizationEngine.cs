@@ -58,6 +58,22 @@ public static class OptimizationEngine
         double bestRawObj = double.PositiveInfinity;
         double[] bestPoint = spec.Bounds.Select(b => 0.5 * (b.Lower + b.Upper)).ToArray();
 
+        // Pre-parse the stripped model ONCE so all 50..400 optimizer evaluations skip ANTLR4 lexing/parsing!
+        var prepared = LseEngine.Prepare(template, new LseRunOptions
+        {
+            BaseDirectory = baseOptions?.BaseDirectory,
+            LookupTables = baseOptions?.LookupTables,
+            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+            AutoUnits = baseOptions?.AutoUnits ?? false,
+            InitialUnitSystem = baseOptions?.InitialUnitSystem,
+            PreprocessContext = new IO.EesPreprocessContext
+            {
+                InMinMax = true,
+                BaseDirectory = baseOptions?.BaseDirectory,
+                InitialUnitSystem = baseOptions?.InitialUnitSystem
+            }
+        });
+
         double EvalNormalizedOrReal(double[] point, bool trackBest = true)
         {
             evals++;
@@ -73,21 +89,7 @@ public static class OptimizationEngine
                 ov[spec.Bounds[i].Variable] = val;
             }
 
-            var r = LseEngine.Run(template, new LseRunOptions
-            {
-                BaseDirectory = baseOptions?.BaseDirectory,
-                LookupTables = baseOptions?.LookupTables,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                AutoUnits = baseOptions?.AutoUnits ?? false,
-                InitialUnitSystem = baseOptions?.InitialUnitSystem,
-                Overrides = ov,
-                PreprocessContext = new IO.EesPreprocessContext
-                {
-                    InMinMax = true,
-                    BaseDirectory = baseOptions?.BaseDirectory,
-                    InitialUnitSystem = baseOptions?.InitialUnitSystem
-                }
-            });
+            var r = LseEngine.RunPrepared(prepared, ov);
 
             if (!r.Succeeded || r.Store == null) return 1e30 + penalty;
             double raw = r.Store.GetVariable(spec.ObjectiveVariable);

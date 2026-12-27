@@ -206,7 +206,18 @@ public static class EesPreprocessor
             }
             else
             {
-                outLines.Add(line);
+                string emitLine = line;
+                if (result.ComplexModeRequested && emitLine.Contains('<') && !emitLine.Contains("<=") && !emitLine.Contains("<>"))
+                {
+                    // EES polar complex literal: `1.663<45deg` or `1.663<(-99deg)` -> `1.663*CIS(45)`
+                    emitLine = Regex.Replace(emitLine,
+                        @"([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)\s*<\s*\(\s*([+\-]?[0-9]+(?:\.[0-9]+)?)\s*(?:deg|rad)?\s*\)",
+                        "$1*CIS($2)", RegexOptions.IgnoreCase);
+                    emitLine = Regex.Replace(emitLine,
+                        @"([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)\s*<\s*([+\-]?[0-9]+(?:\.[0-9]+)?)\s*(?:deg|rad)?",
+                        "$1*CIS($2)", RegexOptions.IgnoreCase);
+                }
+                outLines.Add(emitLine);
             }
         }
 

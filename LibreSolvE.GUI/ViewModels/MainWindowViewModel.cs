@@ -83,11 +83,18 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
 
+    private EesDocument? _loadedEesDocument;
+
     // Clean segmented sub-views (eliminates tab bloat while covering all EES windows)
     private bool _showSolutionTable = true;
     public bool ShowSolutionTable { get => _showSolutionTable; set => SetProperty(ref _showSolutionTable, value); }
     private bool _showVariableInfo;
     public bool ShowVariableInfo { get => _showVariableInfo; set => SetProperty(ref _showVariableInfo, value); }
+    private bool _showArraysTable;
+    public bool ShowArraysTable { get => _showArraysTable; set => SetProperty(ref _showArraysTable, value); }
+
+    private string _arraysTableText = "Solve a model containing array variables (e.g., h[1..10], P[i], T[i]) to populate the Arrays Table (F11).";
+    public string ArraysTableText { get => _arraysTableText; set => SetProperty(ref _arraysTableText, value); }
 
     private bool _showFormattedMath = true;
     public bool ShowFormattedMath { get => _showFormattedMath; set => SetProperty(ref _showFormattedMath, value); }
@@ -343,6 +350,20 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand ApplyUnitConfigCommand { get; }
     public ICommand RunCurveFitCommand { get; }
     public ICommand EvaluateCalculatorCommand { get; }
+    public ICommand ShowSolutionWindowCommand { get; }
+    public ICommand ShowVariableInfoWindowCommand { get; }
+    public ICommand ShowArraysWindowCommand { get; }
+    public ICommand ShowFormattedWindowCommand { get; }
+    public ICommand ShowBlocksResidualsWindowCommand { get; }
+    public ICommand ShowIntegralWindowCommand { get; }
+    public ICommand ShowCalculatorWindowCommand { get; }
+    public ICommand ShowPlotsWindowCommand { get; }
+    public ICommand ShowParametricWindowCommand { get; }
+    public ICommand ShowOptimizeWindowCommand { get; }
+    public ICommand ShowCurveFitWindowCommand { get; }
+    public ICommand ShowUncertaintyWindowCommand { get; }
+    public ICommand ShowThermoWindowCommand { get; }
+    public ICommand ShowPiWindowCommand { get; }
     public ICommand ExitCommand { get; }
 
     public MainWindowViewModel()
@@ -371,6 +392,20 @@ public partial class MainWindowViewModel : ViewModelBase
         ApplyUnitConfigCommand = new RelayCommand(ApplyUnitConfigAndSolve);
         RunCurveFitCommand = new RelayCommand(RunCurveFit);
         EvaluateCalculatorCommand = new RelayCommand(EvaluateCalculator);
+        ShowSolutionWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = true; ShowVariableInfo = false; ShowArraysTable = false; });
+        ShowVariableInfoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = true; ShowArraysTable = false; });
+        ShowArraysWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = true; });
+        ShowPlotsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 1; });
+        ShowFormattedWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = true; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = false; });
+        ShowBlocksResidualsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = true; ShowIntegralMath = false; ShowCalculatorMath = false; });
+        ShowIntegralWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = true; ShowCalculatorMath = false; });
+        ShowCalculatorWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = true; });
+        ShowParametricWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = true; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; });
+        ShowOptimizeWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = true; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; });
+        ShowCurveFitWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = true; ShowUncAnalyze = false; });
+        ShowUncertaintyWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = true; });
+        ShowThermoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = true; ShowThermoPi = false; });
+        ShowPiWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = false; ShowThermoPi = true; });
         ExitCommand = new RelayCommand(() =>
         {
             if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
@@ -878,6 +913,53 @@ public partial class MainWindowViewModel : ViewModelBase
                     row.Units = unit;
             }
         }
+        BuildArraysTableText(store);
+    }
+
+    private void BuildArraysTableText(VariableStore store)
+    {
+        var arrRegex = new System.Text.RegularExpressions.Regex(@"^([A-Za-z][A-Za-z0-9_\\|`\.&]*)\[(\d+)\]$");
+        var byBase = new SortedDictionary<string, SortedDictionary<int, double>>(StringComparer.OrdinalIgnoreCase);
+        var indices = new SortedSet<int>();
+        foreach (var name in store.GetAllVariableNames())
+        {
+            var m = arrRegex.Match(name);
+            if (!m.Success) continue;
+            string b = m.Groups[1].Value;
+            int idx = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+            if (!byBase.TryGetValue(b, out var map)) { map = new SortedDictionary<int, double>(); byBase[b] = map; }
+            map[idx] = store.GetVariable(name);
+            indices.Add(idx);
+        }
+        if (byBase.Count == 0)
+        {
+            ArraysTableText = "No 1D array variables (e.g., h[i], P[i], T[i]) in current solution.";
+            return;
+        }
+        var cols = byBase.Keys.Take(16).ToList();
+        var sb = new StringBuilder();
+        sb.Append($"{"i",5}");
+        foreach (var c in cols)
+        {
+            string u = store.GetUnit($"{c}[{indices.First()}]");
+            string hdr = string.IsNullOrEmpty(u) ? $"{c}[i]" : $"{c}[i] [{u}]";
+            sb.Append($"  {hdr,16}");
+        }
+        sb.AppendLine();
+        sb.AppendLine(new string('-', 5 + cols.Count * 18));
+        foreach (int idx in indices.Take(500))
+        {
+            sb.Append($"{idx,5}");
+            foreach (var c in cols)
+            {
+                if (byBase[c].TryGetValue(idx, out double v))
+                    sb.Append($"  {v,16:G7}");
+                else
+                    sb.Append($"  {"",16}");
+            }
+            sb.AppendLine();
+        }
+        ArraysTableText = sb.ToString();
     }
 
     private void UpdateGuessesFromSolution()
@@ -919,9 +1001,14 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var f in reg.GetAllFunctions().OrderBy(x => x.Category).ThenBy(x => x.Name))
             _allFunctionRefs.Add(new FunctionRefItem(f.Name, f.Category, f.Signature));
         foreach (var p in ThermophysicalProperties.PropertyFunctionNames.OrderBy(x => x))
-            _allFunctionRefs.Add(new FunctionRefItem(p, "Thermo", $"{p}(Water, T=100, P=101.325)"));
-        foreach (var c in new[] { ("pi#", "3.14159265"), ("e#", "2.71828183"), ("g#", "9.80665 m/s^2"), ("R#", "8.31446 kJ/kmol-K"), ("sigma#", "5.67037e-8 W/m^2-K^4"), ("Po#", "101.325 kPa"), ("To#", "298.15 K") })
-            _allFunctionRefs.Add(new FunctionRefItem(c.Item1, "Constant", $"{c.Item1}  ({c.Item2})"));
+            _allFunctionRefs.Add(new FunctionRefItem(p, "Thermo Property", $"{p}(Water, T=100, P=101.325)"));
+        foreach (var sl in new[] { "rho_", "cp_", "k_", "mu_", "alpha_", "beta_", "Pr_", "v_", "h_", "s_" })
+            _allFunctionRefs.Add(new FunctionRefItem(sl, "Solid/Liquid Prop", $"{sl}('Copper', 25 [C])"));
+        foreach (var c in VariableStore.GetAllBuiltInConstants())
+            _allFunctionRefs.Add(new FunctionRefItem(c.Name, $"Constant ({c.SiUnit})", $"{c.Name}  {{ {c.SiValue:G6} {c.SiUnit} | {c.EngValue:G6} {c.EngUnit} - {c.Description} }}"));
+        foreach (var cat in ThermophysicalProperties.FluidCatalog)
+            foreach (var fl in cat.Value)
+                _allFunctionRefs.Add(new FunctionRefItem(fl.Split(' ')[0], $"Database: {cat.Key}", fl.Split(' ')[0]));
         ApplyFunctionFilter();
     }
 
@@ -946,6 +1033,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         _filePath = path;
         var doc = EesBinaryCodec.ReadFile(path);
+        _loadedEesDocument = doc.IsBinarySource ? doc : null;
         VariableInfoRows.Clear();
         if (doc.IsBinarySource)
         {
@@ -1234,12 +1322,15 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         var doc = new EesDocument
         {
-            VersionTag = "X10.561",
+            VersionTag = _loadedEesDocument?.VersionTag ?? "X10.561",
             EquationsText = EquationsVM.EquationText ?? "",
             UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? new UnitSystemConfig(),
             ResidualTolerance = double.TryParse(StopResidTol, NumberStyles.Any, CultureInfo.InvariantCulture, out double r) ? r : 1e-6,
             ChangeTolerance = double.TryParse(StopChangeTol, NumberStyles.Any, CultureInfo.InvariantCulture, out double c) ? c : 1e-9,
-            MaxIterations = int.TryParse(StopMaxIter, out int m) ? m : 100
+            MaxIterations = int.TryParse(StopMaxIter, out int m) ? m : 100,
+            RawHeaderMeta = _loadedEesDocument?.RawHeaderMeta,
+            RawPreVarTrailer = _loadedEesDocument?.RawPreVarTrailer,
+            RawPostVarTrailer = _loadedEesDocument?.RawPostVarTrailer
         };
         foreach (var row in VariableInfoRows)
         {

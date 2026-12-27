@@ -215,7 +215,12 @@ public class FunctionRegistry
             throw new ArgumentException("IF expects either 5 arguments IF(A,B,X,Y,Z) (canonical EES) or 3 arguments IF(cond,trueVal,falseVal).");
         }, "Logic", "IF(A, B, X, Y, Z) | IF(cond, trueVal, falseVal)");
 
-        RegisterFunction("RANDOM", 2, 2, a => a[0] + _rng.NextDouble() * (a[1] - a[0]), "Math", "RANDOM(low, high)");
+        RegisterFunction("RANDOM", 2, 3, a =>
+        {
+            var r = a.Length >= 3 && a[2] > 0 ? new Random((int)Math.Round(a[2])) : _rng;
+            return a[0] + r.NextDouble() * (a[1] - a[0]);
+        }, "Math", "RANDOM(low, high [, seed])");
+        RegisterFunction("CIS", 1, 1, a => Math.Cos(ToRad(a[0])), "Complex", "CIS(angle)");
 
         // Placeholders for special evaluator-dispatched functions
         RegisterFunction("CONVERT", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "CONVERT('from', 'to')");

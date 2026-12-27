@@ -16,7 +16,10 @@ lexer grammar EesLexer;
             || _lastNonHiddenType == UNIT_ANNOTATION
             || _lastNonHiddenType == RPAREN
             || _lastNonHiddenType == RBRACK
-            || _lastNonHiddenType == RETURN;
+            || _lastNonHiddenType == RETURN
+            || _lastNonHiddenType == END
+            || _lastNonHiddenType == ENDIF
+            || _lastNonHiddenType == ENDCASE;
     }
 
     public override Antlr4.Runtime.IToken Emit()
@@ -40,7 +43,11 @@ MODULE     : M O D U L E ;
 DUPLICATE  : D U P L I C A T E ;
 CALL       : C A L L ;
 ENDIF      : E N D I F ;
+ELSEIF     : E L S E I F ;
+ENDCASE    : E N D C A S E ;
 END        : E N D ;
+CASE       : C A S E ;
+PRINT      : P R I N T ;
 IF         : I F ;
 THEN       : T H E N ;
 ELSE       : E L S E ;
@@ -55,6 +62,7 @@ NOT        : N O T ;
 // --- Multi-char Operators (must precede single-char tokens) ---
 POW        : '^' | '**' ;
 ASSIGN     : ':=' ;
+DOUBLECOLON: '::' ;
 LE         : '<=' ;
 GE         : '>=' ;
 NEQ        : '<>' ;
@@ -83,6 +91,8 @@ LBRACK     : '[' ;
 RBRACK     : ']' ;
 COMMA      : ',' ;
 SEMI       : ';' ;
+PERCENT    : '%' ;
+HASH       : '#' ;
 
 // --- Literals ---
 // Require digits after '.' in FLOAT so `1..M` lexes cleanly as NUMBER DOTDOT ID.
@@ -95,8 +105,8 @@ DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 // --- Identifiers ---
 // Standard EES variable names: start with letter, followed by letters, digits,
 // underscores, backslash (`dy\dx`), prime ticks (`w``), bar-superscript (`g|o`),
-// dot-property (`Flywheel.angle`), and optional trailing '$' (string) or '#' (constant).
-ID : [a-zA-Z] ( [a-zA-Z0-9_\\`] | '|' [a-zA-Z0-9_] | '.' [a-zA-Z_] )* ('$' | '#')? ;
+// dot-property (`Flywheel.angle`), inline ampersand (`h&g`), and optional trailing '$' or '#'.
+ID : [a-zA-Z] ( [a-zA-Z0-9_\\`] | '|' [a-zA-Z0-9_] | '.' [a-zA-Z_] | '&' [a-zA-Z0-9_] )* ('$' | '#')? ;
 
 // --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
 // Brace comments support arbitrary nesting: { outer { inner } }.
@@ -108,11 +118,14 @@ COMMENT_QUOTE : '"' ( '""' | ~'"' )* '"' -> channel(HIDDEN) ;
 // EES equations end at newline (unless inside parens/brackets, after '&', or
 // after a binary operator) so a following line starting with `-x + y = 0` or
 // `-LAP(u) = f` is NEVER concatenated onto the previous equation's RHS.
+// Horizontal whitespace (WS) is kept separate from NEWLINE so trailing spaces
+// before '\n' never suppress NL_SEMI!
 LINE_CONT : '&' [ \t]* '\r'? '\n' -> channel(HIDDEN) ;
 NL_SEMI   : {ShouldEmitImplicitSemi()}? ('\r'? '\n')+ -> type(SEMI) ;
+NEWLINE   : ('\r'? '\n')+ -> channel(HIDDEN) ;
 
-// --- Whitespace (including CP1252 non-breaking space U+00A0 found in F-Chart .EES files) ---
-WS : [ \t\r\n\u00A0]+ -> channel(HIDDEN) ;
+// --- Horizontal Whitespace (including CP1252 non-breaking space U+00A0) ---
+WS : [ \t\u00A0]+ -> channel(HIDDEN) ;
 
 // --- Fragments ---
 fragment BRACE_CONTENT : ~[{}] | '{' BRACE_CONTENT* '}' ;

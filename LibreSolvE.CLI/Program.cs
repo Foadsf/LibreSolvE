@@ -328,7 +328,11 @@ internal static class Program
                 uncertainty = cliUnc,
                 optimization = cliOpt
             };
-            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            }));
             return result.Succeeded ? 0 : 1;
         }
 
@@ -544,7 +548,11 @@ internal static class Program
                         g.IsVerifiedDimensionless
                     })
                 };
-                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            }));
                 return 0;
             }
 
@@ -1048,7 +1056,19 @@ internal static class Program
             AnsiConsole.Write(tbl);
             return 0;
         }
-        Console.Error.WriteLine("Usage: lse info [fluids|functions]");
+        if (topic == "constants" || topic == "const")
+        {
+            var tbl = new Table().Title($"[bold cyan]LibreSolvE Built-In Constants ({VariableStore.GetAllBuiltInConstants().Count} SI/Eng Constants)[/]")
+                .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
+            tbl.AddColumn("[bold cyan]Constant[/]").AddColumn("[green]SI Value[/]").AddColumn("SI Units")
+               .AddColumn("[yellow]Eng Value[/]").AddColumn("Eng Units").AddColumn("Description");
+            foreach (var c in VariableStore.GetAllBuiltInConstants())
+                tbl.AddRow(Markup.Escape(c.Name), c.SiValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.SiUnit),
+                           c.EngValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.EngUnit), Markup.Escape(c.Description));
+            AnsiConsole.Write(tbl);
+            return 0;
+        }
+        Console.Error.WriteLine("Usage: lse info [fluids|functions|constants]");
         return 1;
     }
 
@@ -1111,7 +1131,7 @@ internal static class Program
         Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
         Console.WriteLine("  lse convert-ees <file.ees> [-o <output.lse>]  Decode native binary .EES to canonical .lse");
         Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES");
-        Console.WriteLine("  lse info [fluids|functions]                   List built-in thermophysical fluids & functions");
+        Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
         Console.WriteLine("\nOptions:");
         Console.WriteLine("  --solver HybridNewton|LevenbergMarquardt|NelderMead");

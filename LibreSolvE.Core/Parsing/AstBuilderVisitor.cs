@@ -64,10 +64,13 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitMainStatementItem([NotNull] EesParser.MainStatementItemContext context)
         => Visit(context.statement());
 
+    private static List<string> ExtractParamNames(EesParser.ParamListContext? list)
+        => list?.paramDecl().Select(p => p.name.Text).ToList() ?? new List<string>();
+
     public override AstNode VisitFunctionDef([NotNull] EesParser.FunctionDefContext context)
     {
         string name = context.name.Text;
-        var parameters = context.@params?.ID().Select(id => id.GetText()).ToList() ?? new List<string>();
+        var parameters = ExtractParamNames(context.@params);
         var body = context.procStatement().Select(s => (StatementNode)Visit(s)).ToList();
         return WithLine(new FunctionDefNode(name, parameters, body), context);
     }
@@ -75,8 +78,8 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitProcedureDef([NotNull] EesParser.ProcedureDefContext context)
     {
         string name = context.name.Text;
-        var inputs = context.inputs?.ID().Select(id => id.GetText()).ToList() ?? new List<string>();
-        var outputs = context.outputs?.ID().Select(id => id.GetText()).ToList() ?? new List<string>();
+        var inputs = ExtractParamNames(context.inputs);
+        var outputs = ExtractParamNames(context.outputs);
         var body = context.procStatement().Select(s => (StatementNode)Visit(s)).ToList();
         return WithLine(new ProcedureDefNode(name, inputs, outputs, body), context);
     }
@@ -85,8 +88,8 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     {
         string kind = context.kind.Text.ToUpperInvariant();
         string name = context.name.Text;
-        var inputs = context.inputs?.ID().Select(id => id.GetText()).ToList() ?? new List<string>();
-        var outputs = context.outputs?.ID().Select(id => id.GetText()).ToList() ?? new List<string>();
+        var inputs = ExtractParamNames(context.inputs);
+        var outputs = ExtractParamNames(context.outputs);
         var body = context.statement().Select(s => (StatementNode)Visit(s)).ToList();
         return WithLine(new SubprogramDefNode(kind, name, inputs, outputs, body), context);
     }
@@ -157,6 +160,27 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitProcIfStmt([NotNull] EesParser.ProcIfStmtContext context)
         => Visit(context.ifStatement());
 
+    public override AstNode VisitProcCaseStmt([NotNull] EesParser.ProcCaseStmtContext context)
+        => Visit(context.caseStatement());
+
+    public override AstNode VisitCaseStatement([NotNull] EesParser.CaseStatementContext context)
+    {
+        var selector = (ExpressionNode)Visit(context.selector);
+        var branches = new List<CaseBranchNode>();
+        foreach (var b in context._branches)
+        {
+            var mv = (ExpressionNode)Visit(b.matchVal);
+            var stmts = b._body.Select(s => (StatementNode)Visit(s)).ToList();
+            branches.Add(new CaseBranchNode(mv, stmts));
+        }
+        if (context._elseBody != null && context._elseBody.Count > 0)
+        {
+            var elseStmts = context._elseBody.Select(s => (StatementNode)Visit(s)).ToList();
+            branches.Add(new CaseBranchNode(null, elseStmts));
+        }
+        return WithLine(new CaseStatementNode(selector, branches), context);
+    }
+
     public override AstNode VisitProcRepeatStmt([NotNull] EesParser.ProcRepeatStmtContext context)
         => Visit(context.repeatStatement());
 
@@ -174,6 +198,20 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         var target = (ExpressionNode)Visit(context.target);
         var rhs = (ExpressionNode)Visit(context.rhs);
         return WithLine(new AssignmentNode(target, rhs), context);
+    }
+
+    public override AstNode VisitProcLookupAssignStmt([NotNull] EesParser.ProcLookupAssignStmtContext context)
+    {
+        var call = (FunctionCallNode)Visit(context.targetCall);
+        var rhs = (ExpressionNode)Visit(context.rhs);
+        return WithLine(new LookupAssignNode(call, rhs), context);
+    }
+
+    public override AstNode VisitProcPrintStmt([NotNull] EesParser.ProcPrintStmtContext context)
+    {
+        string? target = context.target != null ? new StringLiteralNode(context.target.Text).Value : null;
+        var exprs = ExtractArgList(context.exprs);
+        return WithLine(new PrintStatementNode(target, exprs), context);
     }
 
     public override AstNode VisitProcCallStmt([NotNull] EesParser.ProcCallStmtContext context)
@@ -194,6 +232,14 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         var cond = (ExpressionNode)Visit(context.cond);
         var thenBody = context._thenBody.Select(s => (StatementNode)Visit(s)).ToList();
         var elseBody = context._elseBody.Select(s => (StatementNode)Visit(s)).ToList();
+
+        // Fold ELSEIF chains into nested IfStatementNode inside elseBody
+        for (int i = context._elseIfConds.Count - 1; i >= 0; i--)
+        {
+            var eiCond = (ExpressionNode)Visit(context._elseIfConds[i]);
+            var eiThen = context._elseIfBodies[i].procStatement().Select(s => (StatementNode)Visit(s)).ToList();
+            elseBody = new List<StatementNode> { WithLine(new IfStatementNode(eiCond, eiThen, elseBody), context._elseIfConds[i]) };
+        }
         return WithLine(new IfStatementNode(cond, thenBody, elseBody), context);
     }
 
@@ -335,17 +381,26 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitStringAtom([NotNull] EesParser.StringAtomContext context)
         => WithLine(new StringLiteralNode(context.STRING_LITERAL().GetText()), context);
 
+    public override AstNode VisitPercentAtom([NotNull] EesParser.PercentAtomContext context)
+        => WithLine(new VariableNode("%"), context);
+
+    public override AstNode VisitHashColAtom([NotNull] EesParser.HashColAtomContext context)
+        => WithLine(new StringLiteralNode($"'{context.ID().GetText()}'"), context);
+
+    public override AstNode VisitArrayLiteralAtom([NotNull] EesParser.ArrayLiteralAtomContext context)
+    {
+        var elems = context._elems.Select(e => (ExpressionNode)Visit(e)).ToList();
+        return WithLine(new ArrayLiteralNode(elems), context);
+    }
+
     public override AstNode VisitFuncCallAtom([NotNull] EesParser.FuncCallAtomContext context)
         => Visit(context.functionCall());
-
-    public override AstNode VisitArrayRangeAtom([NotNull] EesParser.ArrayRangeAtomContext context)
-        => Visit(context.arrayRange());
 
     public override AstNode VisitArrayAccessAtom([NotNull] EesParser.ArrayAccessAtomContext context)
         => Visit(context.arrayAccess());
 
     public override AstNode VisitVariableAtom([NotNull] EesParser.VariableAtomContext context)
-        => WithLine(new VariableNode(context.ID().GetText()), context);
+        => WithLine(new VariableNode(context.GetText()), context);
 
     public override AstNode VisitParenExpr([NotNull] EesParser.ParenExprContext context)
         => Visit(context.expression());
@@ -354,19 +409,27 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         => Visit(context.arrayAccess());
 
     public override AstNode VisitVarLValue([NotNull] EesParser.VarLValueContext context)
-        => WithLine(new VariableNode(context.ID().GetText()), context);
+        => WithLine(new VariableNode(context.GetText()), context);
 
     public override AstNode VisitArrayAccess([NotNull] EesParser.ArrayAccessContext context)
     {
-        var indices = context._indices.Select(i => (ExpressionNode)Visit(i)).ToList();
+        var specs = context._indices;
+        if (specs.Count == 1 && specs[0].endExpr != null)
+        {
+            var start = (ExpressionNode)Visit(specs[0].startExpr);
+            var end = (ExpressionNode)Visit(specs[0].endExpr);
+            return WithLine(new ArrayRangeNode(context.baseName.Text, start, end), context);
+        }
+        // Multi-dimensional slice (e.g. X[1, 1..N] or A[1..N, 1..N]): represent via ArrayRangeNode when any dim has DOTDOT
+        if (specs.Any(s => s.endExpr != null))
+        {
+            var firstRange = specs.First(s => s.endExpr != null);
+            return WithLine(new ArrayRangeNode(context.baseName.Text,
+                (ExpressionNode)Visit(firstRange.startExpr),
+                (ExpressionNode)Visit(firstRange.endExpr)), context);
+        }
+        var indices = specs.Select(s => (ExpressionNode)Visit(s.startExpr)).ToList();
         return WithLine(new ArrayAccessNode(context.baseName.Text, indices), context);
-    }
-
-    public override AstNode VisitArrayRange([NotNull] EesParser.ArrayRangeContext context)
-    {
-        var start = (ExpressionNode)Visit(context.startExpr);
-        var end = (ExpressionNode)Visit(context.endExpr);
-        return WithLine(new ArrayRangeNode(context.baseName.Text, start, end), context);
     }
 
     public override AstNode VisitFunctionCall([NotNull] EesParser.FunctionCallContext context)
@@ -385,14 +448,42 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitPositionalArg([NotNull] EesParser.PositionalArgContext context)
         => Visit(context.expression());
 
+    public override AstNode VisitPresentArgSlot([NotNull] EesParser.PresentArgSlotContext context)
+        => Visit(context.callArg());
+
+    public override AstNode VisitEmptyArgSlot([NotNull] EesParser.EmptyArgSlotContext context)
+        => EmptyArgNode.Instance;
+
     private List<ExpressionNode> ExtractArgList(EesParser.CallArgListContext? listCtx)
     {
         var args = new List<ExpressionNode>();
         if (listCtx == null) return args;
-        foreach (var argCtx in listCtx.callArg())
+
+        var firstArg = listCtx.callArg();
+        if (firstArg != null)
         {
-            if (Visit(argCtx) is ExpressionNode expr)
+            if (Visit(firstArg) is ExpressionNode expr)
                 args.Add(expr);
+        }
+        else
+        {
+            // Started with leading comma, e.g. Convert( , %)
+            args.Add(EmptyArgNode.Instance);
+        }
+
+        var slots = listCtx.callArgSlot();
+        for (int i = 0; i < slots.Length; i++)
+        {
+            var node = Visit(slots[i]);
+            if (node is EmptyArgNode)
+            {
+                if (i < slots.Length - 1)
+                    args.Add(EmptyArgNode.Instance);
+            }
+            else if (node is ExpressionNode expr)
+            {
+                args.Add(expr);
+            }
         }
         return args;
     }

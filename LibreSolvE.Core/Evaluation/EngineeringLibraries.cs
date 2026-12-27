@@ -22,6 +22,20 @@ public static class EngineeringLibraries
         reg.RegisterFunction("MoodyChart", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
             "Fluid Mechanics", "MoodyChart(Re, eps_D)", "EES alias for Moody_f Darcy friction factor");
 
+        // Crane TP-410 Minor Loss K-factors (EES Fluid Mechanics library parity)
+        reg.RegisterFunction("K_45deg_elbow", 1, 1, args => 16.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+            "Fluid Mechanics", "K_45deg_elbow(e_D)", "Minor loss K-factor for 45-degree standard elbow (Crane TP-410)");
+        reg.RegisterFunction("K_90deg_elbow", 1, 1, args => 30.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+            "Fluid Mechanics", "K_90deg_elbow(e_D)", "Minor loss K-factor for 90-degree standard elbow (Crane TP-410)");
+        reg.RegisterFunction("K_tee_line", 1, 1, args => 20.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+            "Fluid Mechanics", "K_tee_line(e_D)", "Minor loss K-factor for standard tee through-run");
+        reg.RegisterFunction("K_tee_branch", 1, 1, args => 60.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+            "Fluid Mechanics", "K_tee_branch(e_D)", "Minor loss K-factor for standard tee branch flow");
+        reg.RegisterFunction("K_gate_valve", 1, 1, args => 8.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+            "Fluid Mechanics", "K_gate_valve(e_D)", "Minor loss K-factor for fully open gate valve");
+        reg.RegisterFunction("Blackbody", 3, 3, args => BlackbodyBandFraction(args[2] * args[0]) - BlackbodyBandFraction(args[1] * args[0]),
+            "Radiation", "Blackbody(T, lambda1, lambda2)", "Fraction of blackbody radiation between lambda1 and lambda2 [um] at T [K]");
+
         // --- Convection Heat Transfer ---
         reg.RegisterFunction("Nu_Pipe_DittusBoelter", 2, 3, args =>
         {

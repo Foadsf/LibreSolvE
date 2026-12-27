@@ -53,6 +53,20 @@ public sealed class LseExecutionResult
     public double ElapsedMs { get; set; }
 }
 
+public sealed class PreparedLseModel
+{
+    internal EesFileNode ExecAst { get; init; } = null!;
+    internal EesFileNode? DoLastAst { get; init; }
+    internal SupersetDirectives Superset { get; init; } = null!;
+    internal Dictionary<string, string> UnitsDict { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, string>? AutoDisplayUnits { get; init; }
+    internal bool AutoUnits { get; init; }
+    internal SolverSettings BaseSettings { get; init; } = new();
+    internal UnitSystemConfig? InitialUnitSystem { get; init; }
+    internal LookupTableStore? LookupTables { get; init; }
+    internal bool FailOnUnitMismatch { get; init; }
+}
+
 /// <summary>
 /// Unified high-level entry point for LibreSolvE.Core used by CLI, TUI, GUI,
 /// and Conformance tests so every frontend executes the exact same pipeline.
@@ -197,6 +211,7 @@ public static class LseEngine
                 registry.UnitSystem.MassBasis = options.InitialUnitSystem.MassBasis;
                 registry.UnitSystem.TrigInDegrees = options.InitialUnitSystem.TrigInDegrees;
             }
+            store.UnitSystem = registry.UnitSystem;
             if (!autoUnits)
                 UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
 
@@ -300,41 +315,234 @@ public static class LseEngine
         return result;
     }
 
+    /// <summary>
+    /// Pre-parses and lowers a model once into an immutable PreparedLseModel so repeated
+    /// solves (Optimization, Parametric Sweeps, Uncertainty Propagation) skip ANTLR4 lexing,
+    /// parsing, directive extraction, and formatted-equation rendering on every evaluation.
+    /// </summary>
+    public static PreparedLseModel Prepare(string sourceText, LseRunOptions? options = null)
+    {
+        options ??= new LseRunOptions();
+        var ppCtx = options.PreprocessContext ?? new EesPreprocessContext
+        {
+            BaseDirectory = options.BaseDirectory,
+            InitialUnitSystem = options.InitialUnitSystem
+        };
+        if (string.IsNullOrEmpty(ppCtx.BaseDirectory)) ppCtx.BaseDirectory = options.BaseDirectory;
+        if (ppCtx.InitialUnitSystem == null) ppCtx.InitialUnitSystem = options.InitialUnitSystem;
+
+        var pp = EesPreprocessor.Process(sourceText, ppCtx);
+        string expandedSource = pp.ExpandedSource;
+        var superset = SupersetDirectiveParser.Extract(expandedSource);
+        var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
+        var fileNode = ParseToAst(expandedSource);
+        var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, options.Overrides);
+
+        bool autoUnits = options.AutoUnits || superset.AutoUnits ||
+            Regex.IsMatch(expandedSource, @"(?mi)^\s*\$AutoUnits\b");
+        Dictionary<string, string>? autoDisplayUnits = null;
+        if (autoUnits)
+        {
+            autoDisplayUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
+            foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
+            foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
+            {
+                var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+                if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
+            }
+            execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
+        }
+
+        var settings = options.SolverSettings.Clone();
+        if (superset.RequestedSolver.HasValue) settings.SolverType = superset.RequestedSolver.Value;
+        if (pdeInfo?.RequestedOdeMethod.HasValue == true) settings.OdeMethod = pdeInfo.RequestedOdeMethod.Value;
+        if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
+        if (superset.RequestedTolerance.HasValue) settings.Tolerance = superset.RequestedTolerance.Value;
+        if (superset.RequestedMaxIterations.HasValue) settings.MaxIterations = superset.RequestedMaxIterations.Value;
+        foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
+        foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
+
+        EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
+
+        return new PreparedLseModel
+        {
+            ExecAst = execAst,
+            DoLastAst = doLastAst,
+            Superset = superset,
+            UnitsDict = unitsDict,
+            AutoDisplayUnits = autoDisplayUnits,
+            AutoUnits = autoUnits,
+            BaseSettings = settings,
+            InitialUnitSystem = options.InitialUnitSystem,
+            LookupTables = options.LookupTables,
+            FailOnUnitMismatch = options.FailOnUnitMismatch
+        };
+    }
+
+    /// <summary>
+    /// Fast thread-safe execution of a pre-parsed PreparedLseModel with variable overrides
+    /// and optional warm-started SolverSettings (zero ANTLR4/parsing overhead).
+    /// </summary>
+    public static LseExecutionResult RunPrepared(
+        PreparedLseModel model,
+        IReadOnlyDictionary<string, double>? overrides = null,
+        SolverSettings? settingsOverride = null)
+    {
+        var sw = Stopwatch.StartNew();
+        var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits };
+        try
+        {
+            var settings = settingsOverride ?? model.BaseSettings.Clone();
+            var store = new VariableStore();
+            var registry = new FunctionRegistry();
+            if (model.InitialUnitSystem != null)
+            {
+                registry.UnitSystem.IsSI = model.InitialUnitSystem.IsSI;
+                registry.UnitSystem.TemperatureUnit = model.InitialUnitSystem.TemperatureUnit;
+                registry.UnitSystem.PressureUnit = model.InitialUnitSystem.PressureUnit;
+                registry.UnitSystem.EnergyUnit = model.InitialUnitSystem.EnergyUnit;
+                registry.UnitSystem.MassBasis = model.InitialUnitSystem.MassBasis;
+                registry.UnitSystem.TrigInDegrees = model.InitialUnitSystem.TrigInDegrees;
+            }
+            store.UnitSystem = registry.UnitSystem;
+            if (!model.AutoUnits)
+                UnitParser.ApplyUnitsToVariableStore(store, model.UnitsDict);
+
+            if (overrides != null)
+                foreach (var kvp in overrides)
+                    store.SetVariable(kvp.Key, kvp.Value);
+
+            var executor = new StatementExecutor(store, registry, settings);
+            if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
+
+            executor.Execute(model.ExecAst, null);
+            bool solved = executor.SolveRemainingAlgebraicEquations();
+            bool ok = solved && !executor.HasErrors;
+
+            if (ok && model.DoLastAst != null)
+            {
+                var doLastExec = new StatementExecutor(store, registry, settings);
+                if (model.LookupTables != null) doLastExec.LookupTables = model.LookupTables;
+                doLastExec.Execute(model.DoLastAst, null);
+                doLastExec.SolveRemainingAlgebraicEquations();
+            }
+
+            if (model.AutoUnits && ok && model.AutoDisplayUnits != null)
+                ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, model.AutoDisplayUnits);
+
+            result.Store = store;
+            result.SolveReport = executor.LastSolveReport;
+            result.UnitReport = executor.LastUnitReport;
+            result.UnitSystem = registry.UnitSystem;
+            result.SolveSucceeded = ok;
+            if (!ok)
+            {
+                result.FailureMessage = executor.HasErrors
+                    ? string.Join("; ", executor.ExecutionErrors)
+                    : (executor.LastSolveReport?.DiagnosticsMessage ?? "Solver did not converge.");
+            }
+        }
+        catch (Exception ex)
+        {
+            result.SolveSucceeded = false;
+            result.FailureMessage = $"{ex.GetType().Name}: {ex.Message}";
+        }
+        result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
+        return result;
+    }
+
     public static ParametricTableResult RunParametricSweep(
         string sourceText,
         ParametricSweepSpec sweep,
         LseRunOptions? baseOptions = null)
     {
         var table = new ParametricTableResult { SweepVariable = sweep.Variable };
-        // Remove any top-level assignment `sweepVar = ...` from source so override takes effect cleanly
         var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(sweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
         string template = stripRegex.Replace(sourceText, $"{{ Parametric sweep overrides {sweep.Variable} }}");
 
-        var warmGuesses = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        var colSet = new List<string> { sweep.Variable };
-
-        for (int i = 0; i < sweep.Steps; i++)
+        // Pre-parse once with InParametricTable=true (eliminates N-1 ANTLR4 parses!)
+        var prepOpts = new LseRunOptions
         {
-            double val = sweep.Steps <= 1 ? sweep.Start : sweep.Start + (sweep.End - sweep.Start) * i / (sweep.Steps - 1);
-            var runOpts = new LseRunOptions
+            BaseDirectory = baseOptions?.BaseDirectory,
+            LookupTables = baseOptions?.LookupTables,
+            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+            AutoUnits = baseOptions?.AutoUnits ?? false,
+            InitialUnitSystem = baseOptions?.InitialUnitSystem,
+            PreprocessContext = new EesPreprocessContext
             {
+                InParametricTable = true,
                 BaseDirectory = baseOptions?.BaseDirectory,
-                LookupTables = baseOptions?.LookupTables,
-                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = val }
-            };
-            foreach (var g in warmGuesses) runOpts.SolverSettings.SetGuessValue(g.Key, g.Value);
+                InitialUnitSystem = baseOptions?.InitialUnitSystem
+            }
+        };
+        var prepared = Prepare(template, prepOpts);
 
-            var run = Run(template, runOpts);
-            var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = val };
+        int steps = Math.Max(1, sweep.Steps);
+        var vals = new double[steps];
+        for (int i = 0; i < steps; i++)
+            vals[i] = steps <= 1 ? sweep.Start : sweep.Start + (sweep.End - sweep.Start) * i / (steps - 1);
+
+        var rowResults = new LseExecutionResult[steps];
+        if (steps >= 8)
+        {
+            // Parallel multi-core evaluation across CPU cores (faster than single-threaded EES!)
+            System.Threading.Tasks.Parallel.For(0, steps, i =>
+            {
+                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
+                rowResults[i] = RunPrepared(prepared, ov);
+            });
+            // Warm-start fallback retry for any row that didn't converge independently
+            var warm = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < steps; i++)
+            {
+                if (rowResults[i].Succeeded && rowResults[i].Store != null)
+                {
+                    foreach (var vName in rowResults[i].Store!.GetAllVariableNames())
+                        warm[vName] = rowResults[i].Store!.GetVariable(vName);
+                }
+                else if (warm.Count > 0)
+                {
+                    var s = prepared.BaseSettings.Clone();
+                    foreach (var g in warm) s.SetGuessValue(g.Key, g.Value);
+                    var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
+                    var retry = RunPrepared(prepared, ov, s);
+                    if (retry.Succeeded && retry.Store != null)
+                    {
+                        rowResults[i] = retry;
+                        foreach (var vName in retry.Store.GetAllVariableNames())
+                            warm[vName] = retry.Store.GetVariable(vName);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var warmGuesses = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < steps; i++)
+            {
+                var s = prepared.BaseSettings.Clone();
+                foreach (var g in warmGuesses) s.SetGuessValue(g.Key, g.Value);
+                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
+                var run = RunPrepared(prepared, ov, s);
+                rowResults[i] = run;
+                if (run.Succeeded && run.Store != null)
+                    foreach (var vName in run.Store.GetAllVariableNames())
+                        warmGuesses[vName] = run.Store.GetVariable(vName);
+            }
+        }
+
+        var colSet = new List<string> { sweep.Variable };
+        for (int i = 0; i < steps; i++)
+        {
+            var run = rowResults[i];
+            var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [sweep.Variable] = vals[i] };
             if (run.Succeeded && run.Store != null)
             {
                 table.ConvergedRuns++;
                 foreach (var vName in run.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
                 {
-                    double v = run.Store.GetVariable(vName);
-                    row[vName] = v;
-                    warmGuesses[vName] = v;
+                    row[vName] = run.Store.GetVariable(vName);
                     if (!colSet.Contains(vName, StringComparer.OrdinalIgnoreCase)) colSet.Add(vName);
                 }
             }

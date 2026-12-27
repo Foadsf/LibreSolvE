@@ -35,6 +35,7 @@ public class ExpressionEvaluatorVisitor
 
     public Dictionary<string, FunctionDefNode> UserFunctions { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ProcedureDefNode> UserProcedures { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public LookupTableStore LookupTables { get; set; } = new();
 
     public ExpressionEvaluatorVisitor(
@@ -315,17 +316,29 @@ public class ExpressionEvaluatorVisitor
             return double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : double.NaN;
         }
 
-        // 8. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
+        // 8. Synthetic CALL procedure output dispatch (supports string & array-range inputs!)
+        if (SyntheticProcCalls.TryGetValue(funcCall.FunctionName, out var synth))
+        {
+            var outs = ExecuteUserProcedure(synth.Proc, funcCall.Arguments);
+            return outs[synth.OutputIndex];
+        }
+
+        // 8b. User-defined FUNCTION (takes precedence over built-ins, matching EES shadowing rules e.g. ChemEq.EES)
+        if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
+            return ExecuteUserFunction(userFn, funcCall.Arguments);
+
+        // 9. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
         if (ThermophysicalProperties.IsPropertyFunction(funcCall.FunctionName))
             return EvaluateThermophysicalCall(funcCall);
 
-        // 9. Lookup / Interpolate / Differentiate / NTableRuns
-        if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE" or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL")
-            return EvaluateLookupCall(fnUpper, funcCall);
+        // 9b. EES Solid-Liquid incompressible property functions: rho_('Iron', 25 [C]), cp_(mat$, T), k_(...), beta_(...), etc.
+        if (IsSolidLiquidFunc(fnUpper) && funcCall.Arguments.Count >= 2)
+            return EvaluateSolidLiquidCall(fnUpper, funcCall);
 
-        // 10. User-defined FUNCTION
-        if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
-            return ExecuteUserFunction(userFn, funcCall.Arguments);
+        // 10. Lookup / Interpolate / Differentiate / NTableRuns / TableValue / NRows / LookupCellEmpty
+        if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE"
+            or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL" or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY")
+            return EvaluateLookupCall(fnUpper, funcCall);
 
         // 11. Built-in functions (expanding any ArrayRangeNode like MAX(err[1..M]) or SUM(X[1..N]))
         var expandedArgs = new List<double>();
@@ -410,10 +423,19 @@ public class ExpressionEvaluatorVisitor
 
     private double EvaluateLookupCall(string fnUpper, FunctionCallNode funcCall)
     {
-        if (fnUpper == "NTABLERUNS")
+        if (fnUpper == "NTABLERUNS" || fnUpper == "NROWS")
         {
             string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
             return LookupTables.GetRowCount(tbl);
+        }
+        if (fnUpper == "LOOKUPCELLEMPTY")
+            return 0.0;
+        if (fnUpper == "TABLEVALUE")
+        {
+            if (funcCall.Arguments.Count == 2)
+                return LookupTables.Lookup("Table 1", Evaluate(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]));
+            if (funcCall.Arguments.Count == 3)
+                return LookupTables.Lookup(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2]));
         }
         if (fnUpper == "LOOKUP")
         {
@@ -463,21 +485,108 @@ public class ExpressionEvaluatorVisitor
         };
     }
 
+    private static bool IsSolidLiquidFunc(string fnUpper) => fnUpper is
+        "RHO_" or "DENSITY_" or "CP_" or "SPECHEAT_" or "K_" or "CONDUCTIVITY_" or
+        "MU_" or "VISCOSITY_" or "ALPHA_" or "THERMALDIFFUSIVITY_" or "BETA_" or
+        "PR_" or "PRANDTL_" or "V_" or "VOLUME_" or "H_" or "ENTHALPY_" or
+        "S_" or "ENTROPY_" or "E_" or "INTENERGY_";
+
+    private double EvaluateSolidLiquidCall(string fnUpper, FunctionCallNode funcCall)
+    {
+        string mat = ExtractIdentifierOrString(funcCall.Arguments[0]);
+        double T = Evaluate(funcCall.Arguments[1]);
+        string propName = fnUpper switch
+        {
+            "RHO_" or "DENSITY_" => "Density",
+            "CP_" or "SPECHEAT_" => "Cp",
+            "K_" or "CONDUCTIVITY_" => "Conductivity",
+            "MU_" or "VISCOSITY_" => "Viscosity",
+            "ALPHA_" or "THERMALDIFFUSIVITY_" => "ThermalDiffusivity",
+            "BETA_" => "VolExpCoef",
+            "PR_" or "PRANDTL_" => "Prandtl",
+            "V_" or "VOLUME_" => "Volume",
+            "H_" or "ENTHALPY_" => "Enthalpy",
+            "S_" or "ENTROPY_" => "Entropy",
+            "E_" or "INTENERGY_" => "IntEnergy",
+            _ => "Density"
+        };
+        var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["T"] = T };
+        return ThermophysicalProperties.Evaluate(propName, mat, named, _functionRegistry.UnitSystem);
+    }
+
     // --- Procedural execution for user FUNCTION and PROCEDURE bodies ---
+
+    private void ImportCommonVariables(List<StatementNode> body, VariableStore localStore, List<string> commonNames)
+    {
+        foreach (var st in body)
+        {
+            if (st is DirectiveNode dn && dn.Text.TrimStart().StartsWith("$Common", StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = dn.Text.TrimStart()[7..].Trim();
+                foreach (var raw in rest.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string v = raw.Trim();
+                    if (string.IsNullOrEmpty(v)) continue;
+                    commonNames.Add(v);
+                    if (v.EndsWith('$'))
+                    {
+                        if (_variableStore.HasStringVariable(v))
+                            localStore.SetStringVariable(v, _variableStore.GetStringVariable(v));
+                    }
+                    else if (_variableStore.TryGetVariable(v, out double val))
+                    {
+                        localStore.SetVariable(v, val);
+                    }
+                }
+            }
+        }
+    }
+
+    private void BindFormalArgument(VariableStore localStore, string paramName, ExpressionNode argExpr)
+    {
+        if (argExpr is ArrayRangeNode range)
+        {
+            int s = (int)Math.Round(Evaluate(range.Start));
+            int e = (int)Math.Round(Evaluate(range.End));
+            for (int idx = s; idx <= e; idx++)
+            {
+                string srcName = $"{range.BaseName}[{idx}]";
+                string dstName = $"{paramName}[{idx}]";
+                if (_variableStore.TryGetVariable(srcName, out double v))
+                    localStore.SetVariable(dstName, v);
+            }
+            // Also copy 2D elements matching prefix `baseName[` if present
+            string prefix = range.BaseName + "[";
+            foreach (var k in _variableStore.GetAllVariableNames())
+            {
+                if (k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && k.Contains(','))
+                {
+                    string dst = paramName + k[range.BaseName.Length..];
+                    localStore.SetVariable(dst, _variableStore.GetVariable(k));
+                }
+            }
+        }
+        else if (paramName.EndsWith('$') || argExpr is StringLiteralNode)
+        {
+            localStore.SetStringVariable(paramName, EvaluateString(argExpr));
+        }
+        else
+        {
+            localStore.SetVariable(paramName, Evaluate(argExpr));
+        }
+    }
 
     public double ExecuteUserFunction(FunctionDefNode fn, IReadOnlyList<ExpressionNode> argExprs)
     {
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
-        var localStore = new VariableStore();
+        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var commonNames = new List<string>();
+        ImportCommonVariables(fn.Body, localStore, commonNames);
+
         for (int i = 0; i < fn.Parameters.Count; i++)
-        {
-            if (fn.Parameters[i].EndsWith('$'))
-                localStore.SetStringVariable(fn.Parameters[i], EvaluateString(argExprs[i]));
-            else
-                localStore.SetVariable(fn.Parameters[i], Evaluate(argExprs[i]));
-        }
+            BindFormalArgument(localStore, fn.Parameters[i], argExprs[i]);
 
         var localEval = CreateChildEvaluator(localStore);
         localEval.ExecuteProceduralBlock(fn.Body);
@@ -487,12 +596,46 @@ public class ExpressionEvaluatorVisitor
         return localStore.GetVariable(fn.Name);
     }
 
+    public double[] ExecuteUserProcedure(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
+    {
+        if (inputExprs.Count != proc.Inputs.Count)
+            throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputExprs.Count}.");
+
+        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var commonNames = new List<string>();
+        ImportCommonVariables(proc.Body, localStore, commonNames);
+
+        for (int i = 0; i < proc.Inputs.Count; i++)
+            BindFormalArgument(localStore, proc.Inputs[i], inputExprs[i]);
+
+        var localEval = CreateChildEvaluator(localStore);
+        localEval.ExecuteProceduralBlock(proc.Body);
+
+        var outputs = new double[proc.Outputs.Count];
+        for (int i = 0; i < proc.Outputs.Count; i++)
+        {
+            string outName = proc.Outputs[i];
+            if (outName.EndsWith('$'))
+            {
+                outputs[i] = 0.0;
+                continue;
+            }
+            if (!localStore.HasVariable(outName))
+                throw new InvalidOperationException($"Procedure '{proc.Name}' did not assign output '{outName}'.");
+            outputs[i] = localStore.GetVariable(outName);
+        }
+        return outputs;
+    }
+
     public double[] ExecuteUserProcedure(ProcedureDefNode proc, double[] inputVals)
     {
         if (inputVals.Length != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
 
-        var localStore = new VariableStore();
+        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var commonNames = new List<string>();
+        ImportCommonVariables(proc.Body, localStore, commonNames);
+
         for (int i = 0; i < proc.Inputs.Count; i++)
             localStore.SetVariable(proc.Inputs[i], inputVals[i]);
 
@@ -552,7 +695,13 @@ public class ExpressionEvaluatorVisitor
             {
                 case AssignmentNode assign:
                 {
-                    if (assign.Target is VariableNode v && v.Name.EndsWith('$'))
+                    if (assign.Target is ArrayRangeNode range && assign.RightHandSide is ArrayLiteralNode lit)
+                    {
+                        int startIdx = (int)Math.Round(Evaluate(range.Start));
+                        for (int idx = 0; idx < lit.Elements.Count; idx++)
+                            _variableStore.SetVariable($"{range.BaseName}[{startIdx + idx}]", Evaluate(lit.Elements[idx]));
+                    }
+                    else if (assign.Target is VariableNode v && v.Name.EndsWith('$'))
                         _variableStore.SetStringVariable(v.Name, EvaluateString(assign.RightHandSide));
                     else if (assign.Target is ArrayAccessNode arr)
                         _variableStore.SetVariable(ResolveArrayName(arr), Evaluate(assign.RightHandSide));
@@ -561,6 +710,41 @@ public class ExpressionEvaluatorVisitor
                     pc++;
                     break;
                 }
+
+                case CaseStatementNode caseStmt:
+                {
+                    bool isStr = caseStmt.Selector is StringLiteralNode ||
+                                 (caseStmt.Selector is VariableNode cv && cv.Name.EndsWith('$'));
+                    string selStr = isStr ? EvaluateString(caseStmt.Selector) : string.Empty;
+                    double selNum = isStr ? 0.0 : Evaluate(caseStmt.Selector);
+
+                    List<StatementNode>? matchedBody = null;
+                    foreach (var br in caseStmt.Branches)
+                    {
+                        if (br.MatchValue == null)
+                        {
+                            matchedBody ??= br.Body;
+                            continue;
+                        }
+                        bool hit = isStr
+                            ? string.Equals(selStr, EvaluateString(br.MatchValue), StringComparison.OrdinalIgnoreCase)
+                            : Math.Abs(selNum - Evaluate(br.MatchValue)) <= 1e-12 * Math.Max(1.0, Math.Abs(selNum));
+                        if (hit)
+                        {
+                            matchedBody = br.Body;
+                            break;
+                        }
+                    }
+                    if (matchedBody != null && matchedBody.Count > 0)
+                        ExecuteProceduralBlock(matchedBody);
+                    pc++;
+                    break;
+                }
+
+                case LookupAssignNode:
+                case PrintStatementNode:
+                    pc++;
+                    break;
 
                 case IfStatementNode ifStmt:
                 {
@@ -653,8 +837,7 @@ public class ExpressionEvaluatorVisitor
 
         if (UserProcedures.TryGetValue(call.TargetName, out var proc))
         {
-            double[] inVals = call.Inputs.Select(Evaluate).ToArray();
-            double[] outVals = ExecuteUserProcedure(proc, inVals);
+            double[] outVals = ExecuteUserProcedure(proc, call.Inputs);
             for (int i = 0; i < Math.Min(outVals.Length, call.Outputs.Count); i++)
             {
                 if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outVals[i]);
@@ -668,6 +851,7 @@ public class ExpressionEvaluatorVisitor
 
     private string? ResolveUnitArg(ExpressionNode arg)
     {
+        if (arg is EmptyArgNode) return "-";
         if (arg is VariableNode v && v.Name.EndsWith('$') && _variableStore.HasStringVariable(v.Name))
             return _variableStore.GetStringVariable(v.Name);
         return UnitChecker.ExtractUnitArgText(arg);
