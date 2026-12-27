@@ -126,14 +126,31 @@ public class ExpressionEvaluatorVisitor
             case FunctionCallNode fn:
             {
                 string n = fn.FunctionName.ToUpperInvariant();
-                if (n == "CONCAT$" && fn.Arguments.Count == 2)
-                    return EvaluateString(fn.Arguments[0]) + EvaluateString(fn.Arguments[1]);
-                if (n == "LOWER$" && fn.Arguments.Count == 1)
+                if (n == "CONCAT$" && fn.Arguments.Count >= 2)
+                {
+                    var sb = new System.Text.StringBuilder();
+                    foreach (var arg in fn.Arguments) sb.Append(EvaluateString(arg));
+                    return sb.ToString();
+                }
+                if ((n == "LOWER$" || n == "LOWERCASE$") && fn.Arguments.Count == 1)
                     return EvaluateString(fn.Arguments[0]).ToLowerInvariant();
-                if (n == "UPPER$" && fn.Arguments.Count == 1)
+                if ((n == "UPPER$" || n == "UPPERCASE$") && fn.Arguments.Count == 1)
                     return EvaluateString(fn.Arguments[0]).ToUpperInvariant();
+                if (n == "SUBSTRING$" && fn.Arguments.Count >= 2)
+                {
+                    string s = EvaluateString(fn.Arguments[0]);
+                    int start1 = Math.Max(1, (int)Math.Round(Evaluate(fn.Arguments[1])));
+                    int start0 = start1 - 1;
+                    if (start0 >= s.Length) return "";
+                    int len = fn.Arguments.Count >= 3
+                        ? Math.Max(0, (int)Math.Round(Evaluate(fn.Arguments[2])))
+                        : s.Length - start0;
+                    return s.Substring(start0, Math.Min(len, s.Length - start0));
+                }
                 if (n == "STRING$" && fn.Arguments.Count >= 1)
                     return Evaluate(fn.Arguments[0]).ToString("G6", CultureInfo.InvariantCulture);
+                if (n == "UNITSYSTEM$")
+                    return _functionRegistry.UnitSystem.ToString();
                 if (n == "PHASE$" && fn.Arguments.Count >= 1)
                 {
                     string fluid = ExtractIdentifierOrString(fn.Arguments[0]);
@@ -286,9 +303,18 @@ public class ExpressionEvaluatorVisitor
             return EvaluateSeries(fnUpper == "SUM", funcCall.Arguments[0], seriesStart.Name, seriesStart.Value, funcCall.Arguments[2]);
         }
 
-        // 7. String utility returning number
-        if (fnUpper == "STRLEN" && funcCall.Arguments.Count == 1)
+        // 7. String utilities returning number (EES Ch. 4)
+        if ((fnUpper is "STRLEN" or "STRINGLEN") && funcCall.Arguments.Count == 1)
             return EvaluateString(funcCall.Arguments[0]).Length;
+        if (fnUpper == "STRINGPOS" && funcCall.Arguments.Count == 2)
+        {
+            string needle = EvaluateString(funcCall.Arguments[0]);
+            string hay = EvaluateString(funcCall.Arguments[1]);
+            int idx = hay.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            return idx >= 0 ? idx + 1 : 0; // EES 1-based position
+        }
+        if (fnUpper == "STRINGVAL" && funcCall.Arguments.Count == 1)
+            return double.TryParse(EvaluateString(funcCall.Arguments[0]).Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double sv) ? sv : 0.0;
 
         // 8. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
         if (ThermophysicalProperties.IsPropertyFunction(funcCall.FunctionName))
@@ -440,12 +466,38 @@ public class ExpressionEvaluatorVisitor
 
     // --- Procedural execution for user FUNCTION and PROCEDURE bodies ---
 
+    private void CopyCommonAndConstantsToLocal(List<StatementNode> body, VariableStore localStore)
+    {
+        // Built-in physical constants (#) are always visible in FUNCTION/PROCEDURE
+        foreach (var k in _variableStore.GetAllVariableNames())
+        {
+            if (k.EndsWith('#'))
+                localStore.SetVariable(k, _variableStore.GetVariable(k));
+        }
+        // Real EES $Common directive shares named variables from main scope into FUNCTION/PROCEDURE
+        foreach (var dir in body.OfType<DirectiveNode>())
+        {
+            string t = dir.Text.Trim();
+            if (!t.StartsWith("$Common", StringComparison.OrdinalIgnoreCase)) continue;
+            string rest = t["$Common".Length..].Trim();
+            foreach (var rawName in rest.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string vn = rawName.Trim();
+                if (vn.EndsWith('$') && _variableStore.HasStringVariable(vn))
+                    localStore.SetStringVariable(vn, _variableStore.GetStringVariable(vn));
+                else if (_variableStore.HasVariable(vn))
+                    localStore.SetVariable(vn, _variableStore.GetVariable(vn));
+            }
+        }
+    }
+
     public double ExecuteUserFunction(FunctionDefNode fn, IReadOnlyList<ExpressionNode> argExprs)
     {
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
         var localStore = new VariableStore();
+        CopyCommonAndConstantsToLocal(fn.Body, localStore);
         for (int i = 0; i < fn.Parameters.Count; i++)
         {
             if (fn.Parameters[i].EndsWith('$'))
@@ -468,6 +520,7 @@ public class ExpressionEvaluatorVisitor
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
 
         var localStore = new VariableStore();
+        CopyCommonAndConstantsToLocal(proc.Body, localStore);
         for (int i = 0; i < proc.Inputs.Count; i++)
             localStore.SetVariable(proc.Inputs[i], inputVals[i]);
 

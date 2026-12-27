@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Solver;
@@ -44,6 +45,7 @@ public partial class MainWindowViewModel : ViewModelBase
 {
     private Window? _window;
     private string _filePath = "";
+    private EesDocumentEnvelope? _currentEnvelope;
     private bool _isDarkTheme = false;
     private LseExecutionResult? _lastResult;
 
@@ -273,10 +275,8 @@ public partial class MainWindowViewModel : ViewModelBase
         if (!string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
         {
             _filePath = Program.InitialFilePath;
-            string txt = File.ReadAllText(_filePath);
-            if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-                txt = RisConverter.ConvertToEes(txt);
-            EquationsVM.EquationText = txt;
+            _currentEnvelope = EesFileCodec.Load(_filePath);
+            EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
             RunFile();
         }
         else if (Examples.Count > 0)
@@ -343,11 +343,13 @@ public partial class MainWindowViewModel : ViewModelBase
         if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
             _filePath = ex.FilePath;
-            EquationsVM.EquationText = File.ReadAllText(ex.FilePath);
+            _currentEnvelope = EesFileCodec.Load(ex.FilePath);
+            EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
         }
         else if (ex.EmbeddedCode != null)
         {
             _filePath = "";
+            _currentEnvelope = null;
             EquationsVM.EquationText = ex.EmbeddedCode.Trim();
         }
         StatusText = $"Loaded: {ex.Name}";
@@ -357,6 +359,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private void NewFile()
     {
         _filePath = "";
+        _currentEnvelope = null;
         EquationsVM.EquationText = "{ New LibreSolvE / EES Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
         ErrorBanner = "";
         StatusText = "New model";
@@ -758,7 +761,7 @@ public partial class MainWindowViewModel : ViewModelBase
             AllowMultiple = false,
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("Equation Models (*.lse, *.ees, *.ris)") { Patterns = new[] { "*.lse", "*.ees", "*.ris" } },
+                new FilePickerFileType("EES & LibreSolvE Models (*.ees, *.eez, *.lse, *.ris)") { Patterns = new[] { "*.ees", "*.eez", "*.lse", "*.ris" } },
                 FilePickerFileTypes.All
             }
         });
@@ -766,11 +769,14 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             _filePath = res[0].TryGetLocalPath() ?? res[0].Name;
             await using var stream = await res[0].OpenReadAsync();
-            using var reader = new StreamReader(stream);
-            string text = await reader.ReadToEndAsync();
-            if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-                text = RisConverter.ConvertToEes(text);
-            EquationsVM.EquationText = text;
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            _currentEnvelope = EesFileCodec.LoadFromBytes(ms.ToArray(), _filePath);
+            EquationsVM.EquationText = _currentEnvelope.GetEffectiveSource();
+            string tag = _currentEnvelope.Kind is EesContainerKind.BinaryEes or EesContainerKind.CompressedEez
+                ? $" (native binary {_currentEnvelope.EesVersion ?? "EES"})"
+                : "";
+            StatusText = $"Opened: {Path.GetFileName(_filePath)}{tag}";
             RunFile();
         }
     }
@@ -780,7 +786,21 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task SaveFileAsync()
     {
         if (string.IsNullOrEmpty(_filePath)) { await SaveFileAsAsync(); return; }
-        await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
+        string eqs = EquationsVM.EquationText ?? "";
+        if (_currentEnvelope != null && (_filePath.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) || _filePath.EndsWith(".eez", StringComparison.OrdinalIgnoreCase)))
+        {
+            _currentEnvelope.EquationsText = eqs;
+            EesFileCodec.Save(_currentEnvelope, _filePath);
+        }
+        else if (_filePath.EndsWith(".eez", StringComparison.OrdinalIgnoreCase))
+        {
+            _currentEnvelope = EesFileCodec.CreateBinaryEnvelope(eqs, compressed: true);
+            EesFileCodec.Save(_currentEnvelope, _filePath);
+        }
+        else
+        {
+            await File.WriteAllTextAsync(_filePath, eqs);
+        }
         StatusText = $"Saved: {Path.GetFileName(_filePath)}";
     }
 
@@ -789,16 +809,45 @@ public partial class MainWindowViewModel : ViewModelBase
         if (_window == null) return;
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = "Save LibreSolvE Model",
+            Title = "Save EES / LibreSolvE Model",
             SuggestedFileName = string.IsNullOrEmpty(_filePath) ? "model.lse" : Path.GetFileName(_filePath),
-            DefaultExtension = ".lse"
+            DefaultExtension = ".lse",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("LibreSolvE Plain-Text (*.lse)") { Patterns = new[] { "*.lse" } },
+                new FilePickerFileType("F-Chart EES (*.ees)") { Patterns = new[] { "*.ees" } },
+                new FilePickerFileType("F-Chart Compressed EES (*.eez)") { Patterns = new[] { "*.eez" } }
+            }
         });
         if (file != null)
         {
-            _filePath = file.TryGetLocalPath() ?? file.Name;
-            await using var s = await file.OpenWriteAsync();
-            using var w = new StreamWriter(s);
-            await w.WriteAsync(EquationsVM.EquationText);
+            string? localPath = file.TryGetLocalPath();
+            string eqs = EquationsVM.EquationText ?? "";
+            if (!string.IsNullOrEmpty(localPath))
+            {
+                _filePath = localPath;
+                if (_currentEnvelope != null && (localPath.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) || localPath.EndsWith(".eez", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _currentEnvelope.EquationsText = eqs;
+                    EesFileCodec.Save(_currentEnvelope, localPath);
+                }
+                else if (localPath.EndsWith(".eez", StringComparison.OrdinalIgnoreCase))
+                {
+                    _currentEnvelope = EesFileCodec.CreateBinaryEnvelope(eqs, compressed: true);
+                    EesFileCodec.Save(_currentEnvelope, localPath);
+                }
+                else
+                {
+                    await File.WriteAllTextAsync(localPath, eqs);
+                }
+            }
+            else
+            {
+                _filePath = file.Name;
+                await using var s = await file.OpenWriteAsync();
+                using var w = new StreamWriter(s);
+                await w.WriteAsync(eqs);
+            }
             StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
         }
     }
@@ -1004,7 +1053,7 @@ T_avg = SUM(T[1..N]) / N
 ";
 
     private const string LorenzCode = @"
-{ Lorenz Chaotic Attractor — Coupled Adaptive RK45 ODE }
+{ Lorenz Chaotic Attractor - Coupled Adaptive RK45 ODE }
 $IntegralAutoStep Vary=1 Min=100 Max=8000 Reduce=1e-5 Increase=1e-7
 
 sigma = 10; rho = 28; beta = 8/3

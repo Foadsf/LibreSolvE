@@ -1,12 +1,15 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.1.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.2.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
 **LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
 ## Key Capabilities (EES Parity & Beyond)
 
+- **Native F-Chart Binary `.EES` & Compressed `.EEZ` Support (Read, Run & Lossless Modify)**:
+  - Directly opens, solves, modifies, and losslessly saves real F-Chart binary `.EES` (both v10/v11 CP1252 and v12+ RTF Equations Window) and compressed `.EEZ` (PKZIP) files in CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`), preserving original 16-byte F-Chart version headers, metadata comments, and binary workspace tails (tables/plots/diagrams) byte-for-byte
+  - Full real-EES directives & language parity: `$If`/`$IfNot`/`$Else`/`$EndIf` (`UnitSystem(...)`, `ParametricTable`, `MinMax`, `Uncertainty`), `$Common` inside `FUNCTION`/`PROCEDURE`, `$VarInfo` array ranges, `$AutoSetUnits`, built-in `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, ...), real EES identifiers (`Area\Vol`, `h&g`), trailing-dot floats (`1.`, `10.`), compound parenthesized `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments `X[1..N] = [v1, ...]`, and full string functions (`Concat$`, `SubString$`, `UpperCase$`, `LowerCase$`, `StringLen`, `StringPos`, `StringVal`)
 - **Canonical EES Grammar (`GRAMMAR.ebnf` + ANTLR4)**:
   - Nested `{ ... }` and `" ... "` comments (`//` and `/* */` strictly rejected per EES Manual Ch. 1 Rule 3)
   - Scope-dependent `=` (simultaneous equations at main scope & `SUBPROGRAM`/`MODULE`) vs `:=` (sequential inside `FUNCTION`/`PROCEDURE`)
@@ -54,6 +57,12 @@ Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/re
 ## Quick Start
 
 ```bash
+# Natively run, extract, or losslessly modify real F-Chart binary .EES and .EEZ files
+lse rankine.ees --set "P[2]=60"
+lse extract-ees rankine.ees -o rankine_plain.ees
+lse patch-ees rankine.ees rankine_plain.ees -o rankine_modified.ees
+lse export-ees examples/025_RankineCycle_Steam_IAPWS97.lse -o rankine.eez
+
 # Solve a Vapor Compression Cycle with P-h vapor dome & export standalone HTML report
 lse examples/037_VaporCompressionCycle_R134a_PhDiagram.lse --blocks --report vcr_report.html
 

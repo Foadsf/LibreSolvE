@@ -10,6 +10,7 @@ using System.Text.Json;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using Spectre.Console;
@@ -20,7 +21,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "2.1.1";
+    private const string AppVersion = "2.2.0";
 
     public static int Main(string[] args)
     {
@@ -39,6 +40,9 @@ internal static class Program
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
+        if (cmd == "extract-ees") return RunExtractEes(args.Skip(1).ToArray());
+        if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
+        if (cmd == "export-ees") return RunExportEes(args.Skip(1).ToArray());
         if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
@@ -153,12 +157,16 @@ internal static class Program
             return 1;
         }
 
-        string source = File.ReadAllText(inputFile);
-        if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+        var env = EesFileCodec.Load(inputFile);
+        string source = env.GetEffectiveSource();
+        if (!quiet && !jsonOut)
         {
-            source = RisConverter.ConvertToEes(source);
-            if (!quiet && !jsonOut)
+            if (env.Kind == EesContainerKind.EngineeringSuiteRis)
                 AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
+            else if (env.Kind == EesContainerKind.BinaryEes)
+                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded binary F-Chart .EES (version {Markup.Escape(env.EesVersion ?? "unknown")}).");
+            else if (env.Kind == EesContainerKind.CompressedEez)
+                AnsiConsole.MarkupLine($"[cyan]Native EES:[/] Loaded compressed F-Chart .EEZ (inner {Markup.Escape(env.EezInnerEntryName ?? ".EES")}, version {Markup.Escape(env.EesVersion ?? "unknown")}).");
         }
         if (overrides.Count > 0)
             source = ApplyVariableOverrides(source, overrides);
@@ -299,19 +307,25 @@ internal static class Program
                 uncertainty = cliUnc,
                 optimization = cliOpt
             };
-            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
-            return result.Succeeded ? 0 : 1;
+            bool overallOkJson = result.Succeeded || (cliOpt?.Converged == true) || (cliSweep?.ConvergedRuns > 0);
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            }));
+            return overallOkJson ? 0 : 1;
         }
 
+        bool overallOk = result.Succeeded || (cliOpt?.Converged == true) || (cliSweep?.ConvergedRuns > 0);
         if (quiet)
         {
-            if (!result.Succeeded)
+            if (!overallOk)
                 Console.Error.WriteLine($"FAIL: {result.FailureMessage}");
-            return result.Succeeded ? 0 : 1;
+            return overallOk ? 0 : 1;
         }
 
         RenderRichOutput(inputFile, result, showBlocks, showFormatted, cliSweep, cliUnc, cliOpt, plotDir);
-        return result.Succeeded ? 0 : 1;
+        return overallOk ? 0 : 1;
     }
 
     private static void RenderRichOutput(
@@ -515,7 +529,11 @@ internal static class Program
                         g.IsVerifiedDimensionless
                     })
                 };
-                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals
+            }));
                 return 0;
             }
 
@@ -706,7 +724,7 @@ internal static class Program
                     : "";
                 string? file = root.TryGetProperty("file", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
                 if (string.IsNullOrEmpty(source) && !string.IsNullOrEmpty(file) && File.Exists(file))
-                    source = File.ReadAllText(file);
+                    source = EesFileCodec.Load(file).GetEffectiveSource();
 
                 var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                 if (root.TryGetProperty("overrides", out var ovEl) && ovEl.ValueKind == JsonValueKind.Object)
@@ -1016,15 +1034,87 @@ internal static class Program
         return sb.ToString();
     }
 
+    private static int RunExtractEes(string[] args)
+    {
+        if (args.Length < 1 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse extract-ees <input.ees|input.eez> [-o <output.ees>]");
+            return 1;
+        }
+        string? outFile = null;
+        for (int i = 1; i < args.Length - 1; i++)
+            if (args[i] is "-o" or "--output") outFile = args[i + 1];
+
+        var env = EesFileCodec.Load(args[0]);
+        string extracted = env.GetEffectiveSource();
+        if (!string.IsNullOrEmpty(outFile))
+        {
+            File.WriteAllText(outFile, extracted, new UTF8Encoding(false));
+            AnsiConsole.MarkupLine($"[green]Extracted[/] {Markup.Escape(args[0])} ({env.Kind}, {Markup.Escape(env.EesVersion ?? "plain")}) -> {Markup.Escape(outFile)}");
+        }
+        else
+        {
+            Console.WriteLine(extracted);
+        }
+        return 0;
+    }
+
+    private static int RunPatchEes(string[] args)
+    {
+        if (args.Length < 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
+        {
+            Console.Error.WriteLine("Usage: lse patch-ees <existing.ees|existing.eez> <new_equations.lse|ees> [-o <output.ees|output.eez>]");
+            return 1;
+        }
+        string? outFile = null;
+        for (int i = 2; i < args.Length - 1; i++)
+            if (args[i] is "-o" or "--output") outFile = args[i + 1];
+        outFile ??= args[0];
+
+        var env = EesFileCodec.Load(args[0]);
+        env.EquationsText = EesFileCodec.Load(args[1]).EquationsText;
+        EesFileCodec.Save(env, outFile);
+        AnsiConsole.MarkupLine($"[green]Patched[/] {Markup.Escape(args[0])} -> {Markup.Escape(outFile)} (preserved {env.Kind}, version {Markup.Escape(env.EesVersion ?? "plain")}, tail {env.BinaryTail?.Length ?? 0} bytes).");
+        return 0;
+    }
+
+    private static int RunExportEes(string[] args)
+    {
+        if (args.Length < 1 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse export-ees <input.lse|ees> -o <output.ees|output.eez>");
+            return 1;
+        }
+        string? outFile = null;
+        for (int i = 1; i < args.Length - 1; i++)
+            if (args[i] is "-o" or "--output") outFile = args[i + 1];
+        if (string.IsNullOrWhiteSpace(outFile))
+        {
+            Console.Error.WriteLine("Error: specify -o <output.ees|output.eez>.");
+            return 1;
+        }
+
+        string equations = EesFileCodec.Load(args[0]).GetEffectiveSource();
+        bool compressed = outFile.EndsWith(".eez", StringComparison.OrdinalIgnoreCase);
+        var env = EesFileCodec.CreateBinaryEnvelope(equations, compressed);
+        EesFileCodec.Save(env, outFile);
+        AnsiConsole.MarkupLine($"[green]Exported[/] binary F-Chart {(compressed ? ".EEZ" : ".EES")} -> {Markup.Escape(outFile)}");
+        return 0;
+    }
+
     private static void PrintUsage()
     {
         AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE CLI (lse) v{AppVersion}[/] - Canonical EES-Compatible Engineering Equation Solver\n");
         Console.WriteLine("Usage:");
-        Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]");
+        Console.WriteLine("  lse <file.ees|file.eez|file.lse|file.ris> [options]");
         Console.WriteLine("  lse -i <file> [options]");
-        Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
-        Console.WriteLine("  lse info [fluids|functions]                   List built-in thermophysical fluids & functions");
-        Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
+        Console.WriteLine("  lse extract-ees <file.ees|eez> [-o <out.ees>]          Extract plain-text equations from binary .EES/.EEZ");
+        Console.WriteLine("  lse patch-ees <in.ees|eez> <eqs.ees> [-o <out.ees>]    Losslessly modify equations in binary .EES/.EEZ");
+        Console.WriteLine("  lse export-ees <in.lse|ees> -o <out.ees|eez>           Export plain-text model to F-Chart binary .EES/.EEZ");
+        Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]            Convert EngineeringSuite .ris to canonical EES");
+        Console.WriteLine("  lse info [fluids|functions]                            List built-in thermophysical fluids & functions");
+        Console.WriteLine("  lse bench [N]                                          Benchmark Tarjan SCC + Newton solver on N-node PDE");
+        Console.WriteLine("  lse serve                                              Persistent JSON stdio server (OctaLink / OctaLab)");
         Console.WriteLine("\nOptions:");
         Console.WriteLine("  --solver HybridNewton|LevenbergMarquardt|NelderMead");
         Console.WriteLine("  --guess \"x=1.5,y=2.0\"          Provide initial guesses");

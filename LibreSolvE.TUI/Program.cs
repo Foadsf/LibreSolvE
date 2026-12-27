@@ -8,6 +8,7 @@ using System.Text;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using Terminal.Gui;
@@ -16,7 +17,7 @@ namespace LibreSolvE.TUI;
 
 internal static class Program
 {
-    private const string AppVersion = "1.0.0";
+    private const string AppVersion = "2.2.0";
 
     public static int Main(string[] args)
     {
@@ -29,8 +30,8 @@ internal static class Program
         }
         if (args.Contains("--help") || args.Contains("-h"))
         {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} — Interactive Engineering Equation Solver Workbench");
-            Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [--smoke-check]");
+            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} - Interactive Engineering Equation Solver Workbench");
+            Console.WriteLine("Usage: lse-tui [<file.ees|file.eez|file.lse|file.ris>] [--smoke-check]");
             return 0;
         }
 
@@ -82,6 +83,7 @@ internal sealed class WorkbenchWindow : Window
     private List<string> _entries = new();
     private string _currentDir = Directory.GetCurrentDirectory();
     private string? _currentFile;
+    private EesDocumentEnvelope? _currentEnvelope;
     private SolverType _solverType = SolverType.HybridNewton;
     private LseExecutionResult? _lastResult;
 
@@ -113,7 +115,7 @@ internal sealed class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v1.0.0 — Engineering Equation Solver Workbench ")
+    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v2.2.0 - Engineering Equation Solver Workbench ")
     {
         X = 0; Y = 0;
         Width = Dim.Fill();
@@ -296,6 +298,7 @@ internal sealed class WorkbenchWindow : Window
             foreach (var f in Directory.GetFiles(_currentDir)
                 .Where(f => f.EndsWith(".lse", StringComparison.OrdinalIgnoreCase)
                          || f.EndsWith(".ees", StringComparison.OrdinalIgnoreCase)
+                         || f.EndsWith(".eez", StringComparison.OrdinalIgnoreCase)
                          || f.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(Path.GetFileName))
                 _entries.Add(Path.GetFileName(f));
@@ -328,16 +331,18 @@ internal sealed class WorkbenchWindow : Window
     private void LoadFile(string path)
     {
         _currentFile = path;
-        string text = File.ReadAllText(path);
-        if (path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-            text = RisConverter.ConvertToEes(text);
-        _editor.Text = text;
-        UpdateBanner($" LOADED {Path.GetFileName(path)}  |  Solver: {_solverType} ");
+        _currentEnvelope = EesFileCodec.Load(path);
+        _editor.Text = _currentEnvelope.GetEffectiveSource();
+        string tag = _currentEnvelope.Kind is EesContainerKind.BinaryEes or EesContainerKind.CompressedEez
+            ? $" [{_currentEnvelope.EesVersion ?? "Binary EES"}]"
+            : "";
+        UpdateBanner($" LOADED {Path.GetFileName(path)}{tag}  |  Solver: {_solverType} ");
     }
 
     private void LoadTemplate(string code, string name)
     {
         _currentFile = null;
+        _currentEnvelope = null;
         _editor.Text = code.Trim();
         UpdateBanner($" TEMPLATE: {name}  |  Solver: {_solverType} ");
     }
@@ -345,6 +350,7 @@ internal sealed class WorkbenchWindow : Window
     private void NewModel()
     {
         _currentFile = null;
+        _currentEnvelope = null;
         _editor.Text = "{ New EES / LibreSolvE Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
         UpdateBanner(" NEW MODEL  |  Press F2 to Solve ");
     }
@@ -716,7 +722,7 @@ internal sealed class WorkbenchWindow : Window
 
     private void OpenFileDialog()
     {
-        var dlg = new OpenDialog("Open Model (.lse / .ees / .ris)", "Select an equation file");
+        var dlg = new OpenDialog("Open Model (.ees / .eez / .lse / .ris)", "Select an equation file");
         Application.Run(dlg);
         if (!dlg.Canceled && dlg.FilePath != null && File.Exists(dlg.FilePath.ToString()))
         {
@@ -734,6 +740,7 @@ internal sealed class WorkbenchWindow : Window
             string converted = RisConverter.ConvertToEes(File.ReadAllText(dlg.FilePath.ToString()!));
             _editor.Text = converted;
             _currentFile = null;
+            _currentEnvelope = null;
             UpdateBanner($" Imported & converted {Path.GetFileName(dlg.FilePath.ToString())} to canonical EES ");
         }
     }
@@ -742,12 +749,26 @@ internal sealed class WorkbenchWindow : Window
     {
         if (string.IsNullOrEmpty(_currentFile))
         {
-            var dlg = new SaveDialog("Save Model", "Save as .lse");
+            var dlg = new SaveDialog("Save Model", "Save as .lse, .ees, or .eez");
             Application.Run(dlg);
             if (dlg.Canceled || dlg.FilePath == null) return;
             _currentFile = dlg.FilePath.ToString();
         }
-        File.WriteAllText(_currentFile!, _editor.Text.ToString() ?? "");
+        string eqs = _editor.Text.ToString() ?? "";
+        if (_currentEnvelope != null && (_currentFile!.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) || _currentFile.EndsWith(".eez", StringComparison.OrdinalIgnoreCase)))
+        {
+            _currentEnvelope.EquationsText = eqs;
+            EesFileCodec.Save(_currentEnvelope, _currentFile);
+        }
+        else if (_currentFile!.EndsWith(".eez", StringComparison.OrdinalIgnoreCase))
+        {
+            _currentEnvelope = EesFileCodec.CreateBinaryEnvelope(eqs, compressed: true);
+            EesFileCodec.Save(_currentEnvelope, _currentFile);
+        }
+        else
+        {
+            File.WriteAllText(_currentFile!, eqs);
+        }
         UpdateBanner($" Saved {Path.GetFileName(_currentFile)} ");
         RefreshFileList();
     }

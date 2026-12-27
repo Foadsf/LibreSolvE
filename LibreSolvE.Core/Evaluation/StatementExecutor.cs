@@ -139,6 +139,7 @@ public class StatementExecutor
             else if (stmt is PlotCommandNode p) _plotCommands.Add(p);
         }
         ProcessDirectives();
+        SeedBuiltInEesConstants(fileNode);
 
         // 3. Seed simple constant assignments BEFORE expanding DUPLICATE bounds (e.g., `M = 21; duplicate j = 1, M`)
         SeedConstantScalars(fileNode.Statements);
@@ -866,22 +867,146 @@ public class StatementExecutor
         return list.ToArray();
     }
 
+    private void SeedBuiltInEesConstants(EesFileNode fileNode)
+    {
+        // Only seed # constants actually referenced in the model so unused constants do not clutter solutions
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectHashSymbolsFromAst(fileNode, referenced);
+        if (referenced.Count == 0) return;
+
+        var us = _functionRegistry.UnitSystem;
+        // Standard EES physical constants (# suffix) honoring active $UnitSystem (SI vs Eng)
+        void SetIfMissing(string name, double value, string unit)
+        {
+            if (referenced.Contains(name) && !_variableStore.HasVariable(name))
+            {
+                _variableStore.SetVariable(name, value);
+                if (!string.IsNullOrEmpty(unit)) _variableStore.SetUnit(name, unit);
+            }
+        }
+
+        if (us.IsSI)
+        {
+            double pAtm = us.PressureUnit switch
+            {
+                "Pa" => 101325.0,
+                "bar" => 1.01325,
+                "MPa" => 0.101325,
+                "atm" => 1.0,
+                _ => 101.325 // kPa default
+            };
+            SetIfMissing("Po#", pAtm, us.PressureUnit);
+            SetIfMissing("P_o#", pAtm, us.PressureUnit);
+            SetIfMissing("g#", 9.80665, "m/s^2");
+            SetIfMissing("R#", us.EnergyUnit == "J" ? 8314.462618 : 8.314462618, us.EnergyUnit == "J" ? "J/kmol-K" : "kJ/kmol-K");
+            SetIfMissing("sigma#", 5.670374419e-8, "W/m^2-K^4");
+            SetIfMissing("T_o#", us.TemperatureUnit == "C" ? 25.0 : 298.15, us.TemperatureUnit);
+            SetIfMissing("To#", us.TemperatureUnit == "C" ? 25.0 : 298.15, us.TemperatureUnit);
+            SetIfMissing("c#", 2.99792458e8, "m/s");
+            SetIfMissing("h#", 6.62607015e-34, "J-s");
+            SetIfMissing("k#", 1.380649e-23, "J/K");
+            SetIfMissing("VM#", 22.41396954, "m^3/kmol");
+        }
+        else
+        {
+            double pAtm = us.PressureUnit == "atm" ? 1.0 : 14.695948775;
+            SetIfMissing("Po#", pAtm, us.PressureUnit);
+            SetIfMissing("P_o#", pAtm, us.PressureUnit);
+            SetIfMissing("g#", 32.174048556, "ft/s^2");
+            SetIfMissing("R#", 1.9858775, "Btu/lbmol-R");
+            SetIfMissing("sigma#", 1.714e-9, "Btu/hr-ft^2-R^4");
+            SetIfMissing("T_o#", us.TemperatureUnit == "F" ? 77.0 : 536.67, us.TemperatureUnit);
+            SetIfMissing("To#", us.TemperatureUnit == "F" ? 77.0 : 536.67, us.TemperatureUnit);
+            SetIfMissing("c#", 9.83571056e8, "ft/s");
+            SetIfMissing("h#", 6.62607015e-34, "J-s");
+            SetIfMissing("k#", 1.380649e-23, "J/K");
+            SetIfMissing("VM#", 359.037, "ft^3/lbmol");
+        }
+        SetIfMissing("N_A#", 6.02214076e23, "-");
+        SetIfMissing("e#", Math.E, "-");
+        SetIfMissing("F#", 96485.33212, "C/mol");
+    }
+
+    private static void CollectHashSymbolsFromAst(EesFileNode fileNode, HashSet<string> target)
+    {
+        void ScanExpr(ExpressionNode? e)
+        {
+            if (e == null) return;
+            switch (e)
+            {
+                case VariableNode v when v.Name.EndsWith('#'): target.Add(v.Name); break;
+                case BinaryOperationNode b: ScanExpr(b.Left); ScanExpr(b.Right); break;
+                case UnaryOperationNode u: ScanExpr(u.Operand); break;
+                case FunctionCallNode fn:
+                    foreach (var a in fn.Arguments) ScanExpr(a);
+                    break;
+                case NamedArgNode na: ScanExpr(na.Value); break;
+                case ArrayAccessNode arr:
+                    foreach (var ix in arr.Indices) ScanExpr(ix);
+                    break;
+                case ComparisonNode c: ScanExpr(c.Left); ScanExpr(c.Right); break;
+                case LogicalBinaryNode lb: ScanExpr(lb.Left); ScanExpr(lb.Right); break;
+                case LogicalNotNode ln: ScanExpr(ln.Operand); break;
+            }
+        }
+        void ScanStmts(IEnumerable<StatementNode> stmts)
+        {
+            foreach (var s in stmts)
+            {
+                switch (s)
+                {
+                    case EquationNode eq: ScanExpr(eq.LeftHandSide); ScanExpr(eq.RightHandSide); break;
+                    case DuplicateNode dup: ScanExpr(dup.Start); ScanExpr(dup.End); ScanStmts(dup.Body); break;
+                    case CallStatementNode call:
+                        foreach (var i in call.Inputs) ScanExpr(i);
+                        foreach (var o in call.Outputs) ScanExpr(o);
+                        break;
+                    case IfStatementNode ifs:
+                        ScanExpr(ifs.Condition); ScanStmts(ifs.ThenBody);
+                        if (ifs.ElseBody != null) ScanStmts(ifs.ElseBody);
+                        break;
+                    case RepeatUntilNode rep: ScanStmts(rep.Body); ScanExpr(rep.Condition); break;
+                }
+            }
+        }
+        ScanStmts(fileNode.Statements);
+        foreach (var f in fileNode.Functions) ScanStmts(f.Body);
+        foreach (var p in fileNode.Procedures) ScanStmts(p.Body);
+        foreach (var sp in fileNode.Subprograms) ScanStmts(sp.Body);
+    }
+
     private void ParseVarInfo(string text)
     {
-        // $VarInfo VarName guess=1.0 lower=0 upper=100 units='kPa'
+        // $VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'
         var parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return;
-        string varName = parts[1];
+        string rawVar = parts[1];
+        var targets = new List<string>();
+        var rangeM = Regex.Match(rawVar, @"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$");
+        if (rangeM.Success && int.TryParse(rangeM.Groups[2].Value, out int rStart) && int.TryParse(rangeM.Groups[3].Value, out int rEnd))
+        {
+            for (int k = rStart; k <= rEnd && k - rStart < 2000; k++)
+                targets.Add($"{rangeM.Groups[1].Value}[{k}]");
+        }
+        else
+        {
+            targets.Add(rawVar);
+        }
+
         var gM = Regex.Match(text, @"guess\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        if (gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double g))
-            _solverSettings.SetGuessValue(varName, g);
         var lM = Regex.Match(text, @"lower\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
         var uM = Regex.Match(text, @"upper\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+        double? g = gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double gv) ? gv : null;
         double? lo = lM.Success && double.TryParse(lM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) ? lv : null;
         double? hi = uM.Success && double.TryParse(uM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) ? uv : null;
-        if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
-        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-        if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
+
+        foreach (var varName in targets)
+        {
+            if (g.HasValue) _solverSettings.SetGuessValue(varName, g.Value);
+            if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
+            if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
+        }
     }
 
     private void ParseConstantDirective(string text)

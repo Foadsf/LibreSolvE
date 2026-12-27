@@ -119,6 +119,12 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitDirectiveStatement([NotNull] EesParser.DirectiveStatementContext context)
         => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
 
+    public override AstNode VisitEmptyStmt([NotNull] EesParser.EmptyStmtContext context)
+        => WithLine(new DirectiveNode(""), context);
+
+    public override AstNode VisitProcDirectiveStmt([NotNull] EesParser.ProcDirectiveStmtContext context)
+        => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
+
     public override AstNode VisitExplicitAssignStatement([NotNull] EesParser.ExplicitAssignStatementContext context)
         => Visit(context.explicitAssignment());
 

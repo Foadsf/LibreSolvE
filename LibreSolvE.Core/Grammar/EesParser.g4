@@ -39,6 +39,7 @@ statement
     | DIRECTIVE             # DirectiveStatement
     | explicitAssignment    # ExplicitAssignStatement   // Rejected at main scope by AstBuilderVisitor
     | equation              # EquationStatement
+    | SEMI+                 # EmptyStmt
     ;
 
 duplicateStatement
@@ -68,6 +69,7 @@ procStmtBody
     : ifStatement           # ProcIfStmt
     | repeatStatement       # ProcRepeatStmt
     | procDuplicate         # ProcDuplicateStmt
+    | DIRECTIVE             # ProcDirectiveStmt
     | procSimpleStatement   # ProcSimpleStmt
     ;
 
@@ -133,7 +135,7 @@ atom
     | arrayRange                                            # ArrayRangeAtom
     | arrayAccess                                           # ArrayAccessAtom
     | ID                                                    # VariableAtom
-    | LPAREN expression RPAREN                              # ParenExpr
+    | LPAREN expression RPAREN UNIT_ANNOTATION?             # ParenExpr
     ;
 
 lvalue

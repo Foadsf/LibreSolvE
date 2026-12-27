@@ -66,7 +66,7 @@ DOTDOT     : '..' ;
 // literal (ignoring whitespace). Array subscripts (`X[5]`, `err[1..M]`)
 // follow an ID. Tracking _lastNonHiddenType disambiguates both with zero
 // conflict and delivers the unit string directly to NumberNode in the AST.
-UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER}? '[' ~[\r\n\]]+ ']' ;
+UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER || _lastNonHiddenType == RPAREN}? '[' ~[\r\n\]]+ ']' ;
 
 // --- Single-char Operators & Delimiters ---
 PLUS       : '+' ;
@@ -94,8 +94,9 @@ DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 
 // --- Identifiers ---
 // Standard EES variable names: start with letter, followed by letters, digits,
-// underscores, optional trailing '$' (string variable) or '#' (built-in constant).
-ID : [a-zA-Z] [a-zA-Z0-9_]* ('$' | '#')? ;
+// underscores, backslash (Area\Vol), internal ampersand (h&g), @, %, ?, !,
+// optional trailing '$' (string variable) or '#' (built-in physical constant).
+ID : [a-zA-Z] ( [a-zA-Z0-9_\\@%?!] | '&' [a-zA-Z0-9_] )* ('$' | '#')? ;
 
 // --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
 // Brace comments support arbitrary nesting: { outer { inner } }.
@@ -116,7 +117,7 @@ WS : [ \t\r\n]+ -> channel(HIDDEN) ;
 // --- Fragments ---
 fragment BRACE_CONTENT : ~[{}] | '{' BRACE_CONTENT* '}' ;
 fragment INT           : [0-9]+ ;
-fragment FLOAT         : INT '.' [0-9]+ EXP? | '.' [0-9]+ EXP? | INT EXP ;
+fragment FLOAT         : INT '.' [0-9]+ EXP? | INT '.' {InputStream.LA(1) != '.'}? EXP? | '.' [0-9]+ EXP? | INT EXP ;
 fragment EXP           : [eE] [+\-]? INT ;
 
 fragment A : [aA] ; fragment B : [bB] ; fragment C : [cC] ; fragment D : [dD] ;
