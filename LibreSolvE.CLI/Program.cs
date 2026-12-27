@@ -20,7 +20,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "2.0.0";
+    private const string AppVersion = "2.1.1";
 
     public static int Main(string[] args)
     {
@@ -44,6 +44,7 @@ internal static class Program
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
         if (cmd == "prop" || cmd == "props") return RunPropLookup(args.Skip(1).ToArray());
         if (cmd == "fit" || cmd == "curvefit") return RunCurveFit(args.Skip(1).ToArray());
+        if (cmd == "serve") return RunServe();
 
         return RunSolve(args);
     }
@@ -65,6 +66,7 @@ internal static class Program
         bool strictUnits = false;
         bool autoUnits = false;
         var solverSettings = new SolverSettings();
+        var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -117,6 +119,14 @@ internal static class Program
                             solverSettings.SetGuessValue(kv[0].Trim(), gv);
                     }
                     break;
+                case "--set" when i + 1 < args.Length:
+                    foreach (var pair in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var kv = pair.Split('=', 2);
+                        if (kv.Length == 2 && double.TryParse(kv[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double sv))
+                            overrides[kv[0].Trim()] = sv;
+                    }
+                    break;
                 case "--parametric" when i + 1 < args.Length:
                     paramSpec = args[++i]; break;
                 case "--uncertainty" when i + 1 < args.Length:
@@ -150,6 +160,8 @@ internal static class Program
             if (!quiet && !jsonOut)
                 AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
         }
+        if (overrides.Count > 0)
+            source = ApplyVariableOverrides(source, overrides);
 
         var options = new LseRunOptions
         {
@@ -560,11 +572,267 @@ internal static class Program
         return 0;
     }
 
+    private static string ApplyVariableOverrides(string source, Dictionary<string, double> overrides)
+    {
+        if (overrides.Count == 0) return source;
+        var applied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lines = source.Replace("\r\n", "\n").Split('\n');
+        var outLines = new List<string>(lines.Length + overrides.Count);
+
+        foreach (var rawLine in lines)
+        {
+            string trimmed = rawLine.TrimStart();
+            bool replaced = false;
+            if (!string.IsNullOrEmpty(trimmed) && !trimmed.StartsWith('{') && !trimmed.StartsWith('"') && !trimmed.StartsWith('$'))
+            {
+                int eq = rawLine.IndexOf('=');
+                if (eq > 0 && (eq + 1 >= rawLine.Length || rawLine[eq + 1] != '=') && rawLine[eq - 1] != ':' && rawLine[eq - 1] != '<' && rawLine[eq - 1] != '>' && rawLine[eq - 1] != '!')
+                {
+                    string lhs = rawLine[..eq].Trim();
+                    if (overrides.TryGetValue(lhs, out double val))
+                    {
+                        string rhs = rawLine[(eq + 1)..];
+                        string suffix = "";
+                        var mUnit = System.Text.RegularExpressions.Regex.Match(rhs, @"\[[^\]]+\]");
+                        if (mUnit.Success) suffix = " " + mUnit.Value;
+                        outLines.Add($"{lhs} = {val.ToString("G17", CultureInfo.InvariantCulture)}{suffix}");
+                        applied.Add(lhs);
+                        replaced = true;
+                    }
+                }
+            }
+            if (!replaced) outLines.Add(rawLine);
+        }
+
+        foreach (var kvp in overrides)
+        {
+            if (!applied.Contains(kvp.Key))
+                outLines.Add($"{kvp.Key} = {kvp.Value.ToString("G17", CultureInfo.InvariantCulture)}");
+        }
+        return string.Join("\n", outLines);
+    }
+
+    private static int RunServe()
+    {
+        // Persistent line-delimited JSON stdio server for low-latency embedding (OctaLink / OctaLab).
+        var jsonOpts = new JsonSerializerOptions { WriteIndented = false };
+        string? line;
+        while ((line = Console.ReadLine()) != null)
+        {
+            line = line.Trim();
+            if (string.IsNullOrEmpty(line)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                string op = root.TryGetProperty("op", out var opEl) ? (opEl.GetString() ?? "solve").ToLowerInvariant() : "solve";
+
+                if (op == "quit" || op == "exit")
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = true, op = "quit" }, jsonOpts));
+                    Console.Out.Flush();
+                    return 0;
+                }
+                if (op == "ping")
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = true, version = AppVersion }, jsonOpts));
+                    Console.Out.Flush();
+                    continue;
+                }
+                if (op == "prop")
+                {
+                    string fluid = root.GetProperty("fluid").GetString() ?? "";
+                    var units = new LibreSolvE.Core.Units.UnitSystemConfig();
+                    if (root.TryGetProperty("unitSystem", out var usEl) && usEl.ValueKind == JsonValueKind.String)
+                    {
+                        string? usStr = usEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(usStr)) units.ApplyDirective("$UnitSystem " + usStr);
+                    }
+                    var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    if (root.TryGetProperty("inputs", out var inEl) && inEl.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var prop in inEl.EnumerateObject())
+                            named[prop.Name] = prop.Value.GetDouble();
+                    }
+                    var snap = ThermophysicalProperties.GetFullStateSnapshot(fluid, named, units);
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = true, unitSystem = units.ToString(), properties = snap }, jsonOpts));
+                    Console.Out.Flush();
+                    continue;
+                }
+                if (op == "pi")
+                {
+                    string spec = root.GetProperty("spec").GetString() ?? "";
+                    string[]? rep = null;
+                    if (root.TryGetProperty("repeating", out var repEl) && repEl.ValueKind == JsonValueKind.Array)
+                        rep = repEl.EnumerateArray().Select(e => e.GetString() ?? "").Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
+                    var piRes = LibreSolvE.Core.Units.BuckinghamPiEngine.AnalyzeFromSpec(spec, rep);
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        ok = true,
+                        variableCount = piRes.VariableCount,
+                        dimensionalRank = piRes.DimensionalRank,
+                        piGroupCount = piRes.PiGroupCount,
+                        activeDimensions = piRes.ActiveDimensions,
+                        repeatingVariables = piRes.RepeatingVariables,
+                        functionalRelation = piRes.FunctionalRelation,
+                        piGroups = piRes.PiGroups.Select(g => new
+                        {
+                            g.Symbol,
+                            g.RecognizedName,
+                            g.Formula,
+                            g.UnicodeFormula,
+                            exponents = g.Exponents.ToDictionary(k => k.Key, k => k.Value.ToString()),
+                            g.NumericalValue,
+                            g.IsVerifiedDimensionless
+                        })
+                    }, jsonOpts));
+                    Console.Out.Flush();
+                    continue;
+                }
+                if (op == "fit")
+                {
+                    var xs = root.GetProperty("x").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                    var ys = root.GetProperty("y").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+                    string model = root.TryGetProperty("model", out var mEl) ? (mEl.GetString() ?? "poly2") : "poly2";
+                    var fit = CurveFitter.Fit(xs, ys, model);
+                    Console.WriteLine(JsonSerializer.Serialize(new { ok = true, fit }, jsonOpts));
+                    Console.Out.Flush();
+                    continue;
+                }
+
+                // Default op: "solve"
+                string source = root.TryGetProperty("source", out var srcEl) && srcEl.ValueKind == JsonValueKind.String
+                    ? (srcEl.GetString() ?? "")
+                    : "";
+                string? file = root.TryGetProperty("file", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
+                if (string.IsNullOrEmpty(source) && !string.IsNullOrEmpty(file) && File.Exists(file))
+                    source = File.ReadAllText(file);
+
+                var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                if (root.TryGetProperty("overrides", out var ovEl) && ovEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in ovEl.EnumerateObject())
+                        overrides[prop.Name] = prop.Value.GetDouble();
+                }
+                if (overrides.Count > 0)
+                    source = ApplyVariableOverrides(source, overrides);
+
+                var solverSettings = new SolverSettings();
+                if (root.TryGetProperty("guesses", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in gEl.EnumerateObject())
+                        solverSettings.SetGuessValue(prop.Name, prop.Value.GetDouble());
+                }
+
+                bool autoUnits = root.TryGetProperty("autoUnits", out var auEl) && auEl.ValueKind == JsonValueKind.True;
+                bool strictUnits = root.TryGetProperty("strictUnits", out var suEl) && suEl.ValueKind == JsonValueKind.True;
+                string? baseDir = root.TryGetProperty("baseDir", out var bdEl) && bdEl.ValueKind == JsonValueKind.String
+                    ? bdEl.GetString()
+                    : (!string.IsNullOrEmpty(file) ? Path.GetDirectoryName(Path.GetFullPath(file)) : null);
+
+                var res = LseEngine.Run(source, new LseRunOptions
+                {
+                    SolverSettings = solverSettings,
+                    BaseDirectory = baseDir,
+                    AutoUnits = autoUnits,
+                    FailOnUnitMismatch = strictUnits
+                });
+
+                if (!res.Succeeded || res.Store == null)
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        ok = false,
+                        error = res.FailureMessage ?? "LibreSolvE failed to solve equations.",
+                        parseSucceeded = res.ParseSucceeded,
+                        solveSucceeded = res.SolveSucceeded
+                    }, jsonOpts));
+                    Console.Out.Flush();
+                    continue;
+                }
+
+                // Optional projection to requested output ports for ultra-fast block-diagram steps
+                if (root.TryGetProperty("outputs", out var outEl) && outEl.ValueKind == JsonValueKind.Array)
+                {
+                    var values = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    var missing = new List<string>();
+                    foreach (var item in outEl.EnumerateArray())
+                    {
+                        string name = item.GetString() ?? "";
+                        if (string.IsNullOrWhiteSpace(name)) continue;
+                        if (res.Store.HasVariable(name))
+                            values[name] = res.Store.GetVariable(name);
+                        else
+                            missing.Add(name);
+                    }
+                    if (missing.Count > 0)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            ok = false,
+                            error = $"Requested output variable(s) not found in solved model: {string.Join(", ", missing)}"
+                        }, jsonOpts));
+                    }
+                    else
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            ok = true,
+                            values,
+                            elapsedMs = res.ElapsedMs,
+                            unitSystem = res.UnitSystem.ToString()
+                        }, jsonOpts));
+                    }
+                    Console.Out.Flush();
+                    continue;
+                }
+
+                var varsOut = new Dictionary<string, object>();
+                foreach (var name in res.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+                {
+                    varsOut[name] = new
+                    {
+                        value = res.Store.GetVariable(name),
+                        unit = string.IsNullOrEmpty(res.Store.GetUnit(name)) ? "-" : res.Store.GetUnit(name),
+                        source = res.Store.IsUserExplicitlySet(name) ? "Explicit" : "Solved"
+                    };
+                }
+                var strVars = res.Store.GetAllStringVariables().ToDictionary(k => k.Key, k => k.Value);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    elapsedMs = res.ElapsedMs,
+                    unitSystem = res.UnitSystem.ToString(),
+                    autoUnitsApplied = res.AutoUnitsApplied,
+                    unitsConsistent = res.UnitReport?.IsConsistent ?? true,
+                    unitIssues = res.UnitReport?.Issues.Select(iss => new { iss.Line, iss.Message, iss.Equation }) ?? Enumerable.Empty<object>(),
+                    variables = varsOut,
+                    stringVariables = strVars,
+                    piGroups = res.BuckinghamPiResults.Select(p => new
+                    {
+                        p.VariableCount,
+                        p.DimensionalRank,
+                        p.PiGroupCount,
+                        p.FunctionalRelation,
+                        groups = p.PiGroups.Select(g => new { g.Symbol, g.Formula, g.UnicodeFormula, g.RecognizedName, g.NumericalValue })
+                    })
+                }, jsonOpts));
+                Console.Out.Flush();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new { ok = false, error = ex.Message }, jsonOpts));
+                Console.Out.Flush();
+            }
+        }
+        return 0;
+    }
+
     private static int RunCurveFit(string[] args)
     {
         if (args.Length < 2)
         {
-            Console.Error.WriteLine("Usage: lse fit \"1,2,3,4,5\" \"2.1,3.9,8.2,15.8,25.2\" [linear|poly2|poly3|exp|power|log]");
+            Console.Error.WriteLine("Usage: lse fit \"1,2,3,4,5\" \"2.1,3.9,8.2,15.8,25.2\" [--model linear|poly2|poly3|exp|power|log] [--json]");
             return 1;
         }
         try
@@ -573,8 +841,20 @@ internal static class Program
                 .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
             var ys = args[1].Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
-            string model = args.Length >= 3 ? args[2] : "poly2";
+            string model = "poly2";
+            bool jsonOut = false;
+            for (int i = 2; i < args.Length; i++)
+            {
+                if (args[i] == "--json") jsonOut = true;
+                else if (args[i] == "--model" && i + 1 < args.Length) model = args[++i];
+                else if (!args[i].StartsWith('-')) model = args[i];
+            }
             var fit = CurveFitter.Fit(xs, ys, model);
+            if (jsonOut)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(fit, new JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
             AnsiConsole.MarkupLine($"[bold cyan]Curve Fit ({Markup.Escape(fit.ModelName)})[/]");
             AnsiConsole.MarkupLine($"  Equation : [bold green]{Markup.Escape(fit.Equation)}[/]");
             AnsiConsole.MarkupLine($"  R^2      : [white]{fit.RSquared:F6}[/]  |  RMSE : [white]{fit.Rmse:E4}[/]");
