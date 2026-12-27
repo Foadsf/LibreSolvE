@@ -1,5 +1,5 @@
-{ Example 025: Ideal Regenerative Steam Rankine Cycle (IAPWS-IF97) }
-"Steam Rankine Power Cycle using pure-managed IAPWS-IF97 Water/Steam properties"
+{ Example 025: Ideal Regenerative Steam Rankine Cycle (IAPWS-95) }
+"Steam Rankine Power Cycle using IAPWS-95 water and steam properties"
 $UnitSystem SI C kPa kJ mass
 
 { Cycle operating conditions }

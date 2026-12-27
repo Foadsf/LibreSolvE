@@ -10,7 +10,7 @@ namespace LibreSolvE.Conformance;
 
 /// <summary>
 /// Comprehensive NIST/EES thermophysical accuracy &amp; capability test suite:
-///   - IAPWS-IF97 Water/Steam + IAPWS-95 surface tension + Phase$ classification
+///   - IAPWS-95 water/steam + surface tension + Phase$ classification
 ///   - All 18 EES state input pairs including (T,s), (P,u), (v,u), (h,s), (T,v), (P,h), (P,s)
 ///   - 28 Real refrigerants/HFOs/ORC fluids + Fluid$ string variable dispatch
 ///   - $UnitSystem molar basis + JANAF enthalpies of formation + CH4 adiabatic flame temperature

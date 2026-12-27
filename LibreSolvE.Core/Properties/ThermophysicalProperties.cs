@@ -19,20 +19,8 @@ public sealed record PropertySnapshot(
     double SurfaceTension, double VolExpCoef, double JouleThomson);
 
 /// <summary>
-/// Comprehensive 100% pure-managed C# thermophysical property library matching and
-/// surpassing F-Chart EES (zero native DLL dependencies for monolithic portable binaries):
-///   - Water / Steam: IAPWS-IF97 (Regions 1, 2, 4 + supercritical + IAPWS-95 surface tension)
-///   - 28 Real Fluids &amp; Refrigerants (R134a, R410a, R22, R32, R1234yf, R1234ze, R245fa,
-///     R404a, R407c, R125, R143a, R152a, R123, R11, R12, Ammonia/R717, CO2/R744, Propane,
-///     Butane, Isobutane, Pentane, Isopentane, Propylene, Ethane, Ethylene, Methanol, Ethanol, Toluene)
-///   - 18 JANAF / NASA Ideal &amp; Combustion Gases (Air, N2, O2, H2, He, Ar, Ne, CH4, C2H6, C3H8,
-///     C4H10, C8H18, CO, CO2_ig, H2O_ig, NO, NO2, SO2, H2S) with exact h_f0, s0, HHV, LHV
-///   - Psychrometrics (AirH2O: HumRat, RelHum, DewPoint, WetBulb, Enthalpy, Entropy, Volume, Cp, mu, k, Pr)
-///   - 12 Incompressible Heat-Transfer Oils, Brines &amp; Molten Salts (Therminol_VP1, Dowtherm_A,
-///     Syltherm_800, EG_50, PG_50, NaCl_20, SolarSalt, LiquidSodium, EngineOil, Glycerin, Mercury, Water_liq)
-///   - 17 Engineering Solids (Copper, Aluminum, Steel, SS304/316, Titanium, Inconel_718, Tungsten, Silicon, Ice, ...)
-///   - Full inverse state solvers: (T,P), (T,x), (P,x), (P,h), (P,s), (P,v), (P,u), (T,v), (T,s),
-///     (T,h), (T,u), (h,s), (v,u), (v,h), (v,s), (v,x), (h,x), (s,x), and full $UnitSystem mass/molar/SI/Eng.
+/// EES's property functions. Real fluids use Helmholtz equations of state (IAPWS-95 for water), ideal gases the NASA Glenn
+/// polynomials, AirH2O the ASHRAE formulation, liquids and brines correlations. Any pair of independent properties gives the state.
 /// </summary>
 public static class ThermophysicalProperties
 {

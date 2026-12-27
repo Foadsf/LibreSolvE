@@ -203,13 +203,17 @@ jobs:
           tui="./dist/lse-tui-${{ matrix.rid }}${{ matrix.ext }}"
           gui="./dist/lse-gui-${{ matrix.rid }}${{ matrix.ext }}"
 
-          echo "--- CLI valid Rankine cycle (IAPWS-97) ---"
+          echo "--- CLI valid Rankine cycle (IAPWS-95) ---"
           "$cli" -i examples/025_RankineCycle_Steam_IAPWS97.lse -q
+
+          echo "--- CLI Min/Max with a free variable ---"
+          printf 'V = pi*r^2*h\nV = 1000\nA = 2*pi*r^2 + 2*pi*r*h\n' > box.lse
+          "$cli" box.lse --minimize "A:r=1..50"
 
           echo "--- CLI valid 1D Fin PDE (DUPLICATE arrays) ---"
           "$cli" -i examples/027_HeatTransfer1D_DuplicateArrays.lse -q
 
-          echo "--- CLI valid Burgers Nonlinear PDE (MOL + BDF2) ---"
+          echo "--- CLI valid Burgers Nonlinear PDE (method of lines) ---"
           "$cli" -i examples/031_BurgersNonlinearPDE_ColeHopf.lse -q
 
           echo "--- CLI valid 2D Coupled Nonlinear Elliptic PDE (450 unknowns, SparseNewton-RCM) ---"

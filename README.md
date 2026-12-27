@@ -1,45 +1,35 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.3.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.4.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
-**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
+**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
-## Key Capabilities (EES Parity & Beyond)
+## Key capabilities
 
-- **Native F-Chart `.EES` Binary Support (Lossless Read, Run, Modify & Write)**:
-  - Open, solve, edit, convert, and save native F-Chart `.EES` v8..v10.561+ binary files directly in `lse`, `lse-tui`, and `lse-gui` (`EesBinaryCodec`: CP1252/RTF equations, 6-byte UnitSystem, x87 80-bit `float80` Stop Criteria and 338-byte Variable Info records, with lossless preservation of original binary trailer sections on modify & re-save)
-  - `lse convert-ees model.ees -o model.lse` and `lse export-ees model.lse -o model.ees`
-- **Canonical EES Grammar (`GRAMMAR.ebnf` + ANTLR4) & Preprocessor**:
-  - Nested `{ ... }` and `" ... "` comments (`//` and `/* */` strictly rejected per EES Manual Ch. 1 Rule 3)
-  - Scope-dependent `=` (simultaneous equations at main scope & `SUBPROGRAM`/`MODULE`) vs `:=` (sequential inside `FUNCTION`/`PROCEDURE`)
-  - Context-disambiguated inline `[unit]` annotations (`T = 50 [C]`, `U = 60 [W/m^2-K]`) coexisting cleanly with multi-dimensional arrays (`T[i]`, `Y[i,j]`), array slices (`X[1..n]`, `A[1..N,1..N]`), array literals (`C[1..3]=[10,20,30]`), and native EES identifier notation (`dy\dx`, `w`` `, `g|o`, `Flywheel.angle`, `h&g`)
-  - Newline statement termination (`NL_SEMI`) plus `&` line continuation
-  - Full control flow & compile-time directives: `DUPLICATE i=1,N ... END`, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `CALL` (including string & array-range parameters), `IF-THEN-ELSEIF-ELSE-ENDIF`, `CASE ... :: ... ENDCASE`, `REPEAT-UNTIL`, `GOTO`, `PRINT`, `CALL ERROR`, `SUM`, `PRODUCT`, `$IF`/`$IFNOT`/`$ELSEIF`/`$ELSE`/`$ENDIF`, `$DoLast`/`$EndDoLast`, `$RunMacroAfter`/`$EndMacro`, `$Common`, `$Constant`, `$Reference`, and recursive `$Include` (text or binary `.EES`)
-  - Bidirectional superset extensions strictly inside EES comments: `{$PLOT}`, `{$PROPPLOT}`, `{$PDE}`, `{$BC}`, `{$IC}`, `{$BUCKINGHAM}`/`{$PI}`, `{$UNITS auto}`, `{$GUESS}`, `{$BOUNDS}`, `{$PARAMETRIC}`, `{$SOLVER}`
-- **High-Performance Sparse & Nonlinear PDE Engine**:
-  - Maximum cardinality bipartite matching + **Tarjan's Strongly Connected Components (SCC)** block-triangular decomposition with block dependency DAG (`DependsOnBlocks`), condition-number monitoring (`ConditionLog10 > 12` warning), and automatic fallback retry
-  - **Curtis-Powell-Reid graph-colored sparse Jacobian**, **Broyden rank-1 updates**, bounds-aware finite differences with zero-derivative step widening, dual residual/change stopping criterion, **Reverse Cuthill-McKee (RCM) Banded LU**, and BiCGSTAB/MILU0 (450+ coupled nonlinear unknowns solved in milliseconds)
-  - Canonical 1D & 2D Nonlinear PDE systems via Method of Lines (`{$PDE}`, `{$BC}`, `{$IC}`, `PD`, `LAP`, `DIV`, `DIV_GRAD`, `PD_UPWIND`) with **L-stable variable-step Implicit BDF1/BDF2** and automatic RK45-to-BDF2 stiffness handoff
-  - Coupled Multi-Variable ODE / DAE Integrator (`Integral`, `$IntegralAutoStep`, `$IntegralTable`, `IntegralValue`) supporting RK45, RK4, BDF2, and EES-faithful **Adaptive Trapezoidal + 4th-order Richardson extrapolation** (`--ode-method trap`)
-- **Exact Rational Dimensions, Auto-Units & Buckingham Pi Theorem**:
-  - Exact rational exponents (`ExactRational`) over the 7 SI base dimensions, bidirectional forward/backward unit inference, fractional powers, transcendental argument checking, scale-factor vs dimension diagnostics
-  - Automatic coherent-SI conversion mode (`{$UNITS auto}`, `$AutoUnits`, `--auto-units`)
-  - Exact **Buckingham Pi Theorem** engine (`{$BUCKINGHAM}`/`{$PI}` and `lse pi`) using Gauss-Jordan RREF over Q with automatic recognition of 18+ canonical dimensionless groups (Re, Pr, Nu, Fr, We, Ma, St, Bi, Fo, Gr, Ra, Eu, Pe, etc.)
-- **Complete Pure-Managed Thermophysical, Materials & Constants Databases (Zero Native DLLs)**:
-  - **130 substances**: IAPWS-IF97 Water/Steam, 28 Real Fluids & Refrigerants (HFC/HFO/HC/ORC/Cryogenic), 19 JANAF Combustion Gases with exact enthalpy of formation / HHV / LHV, ASHRAE `AirH2O` Psychrometrics (with inverse pairs), 36 temperature-dependent Thermal Oils (`Therminol`, `Dowtherm`, `Syltherm`, `Marlotherm`, `Paratherm`, `Fluorinert`), Aqueous Brines (`EG_30/50`, `PG_30/50`, `NaCl_20`, `LiBr_50`, `LiCl_30`, `CaCl2_20`, `MgCl2_20`, `K2CO3_30`, `EA_30`, `MA_30`, `GLYC_40`, `NH3W_20`) & Molten Salts (`SolarSalt`, `HITEC_Salt`, `FLiNaK`), and 38 Engineering Solids, Metals, Building Materials & Insulations
-  - **53 unit-system-aware SI/Eng Built-In Constants** (`lse info constants`: `g#`, `gc#`, `g_c#`, `R#`, `NA#`, `F#`, `Po#`, `To#`, `T_zero#`, `Vo#`, `C1#`, `C2#`, `C3#`, `sigma#`, `h#`, `k#`, `C#`, `e#`, `G_sc#`, `h_fg_water#`, enthalpies of formation, etc.) and complete EES unit definitions (`Convert( , %)`, `inH2O`, `inHg`, `cfm`, `liter`, `Btu`, `therm`, `quad`, etc.)
-  - **60+ EES property & string functions** across all 18 EES state input pairs plus EES Solid-Liquid property functions (`rho_`, `cp_`, `k_`, `mu_`, `alpha_`, `beta_`, `Pr_`, `v_`, `h_`, `s_`), `Exergy`, `Gibbs`/`GibbsFreeEnergy`, `HelmholtzFreeEnergy`, `Fugacity`, `JouleThomson`, `VolExpCoef`, `IsothermalCompress`, `SurfaceTension`, `NormalBoilingPt`, `FreezingPt`, `Phase$`, `FluidType$`, `LowerCase$`, `UpperCase$`, `Copy$`, `StringLen`, `StringPos`, `StringVal`, and `$UnitSystem molar` basis
-  - Native **Thermodynamic Property Plots** (`{$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric}`) with saturation vapor domes, isobars/isotherms, and numbered cycle state overlays, plus `lse prop` and categorized `lse info fluids|functions|constants`
-- **Built-In Heat Transfer, Fluid Mechanics, Gas Dynamics & Complex Libraries**:
-  - Colebrook-White `Moody_f` / `MoodyChart`, Crane TP-410 minor losses (`K_45deg_elbow`, `K_90deg_elbow`, `K_tee_line`, `K_tee_branch`, `K_gate_valve`), `Nu_Pipe_DittusBoelter`, `Nu_Pipe_Gnielinski`, `Nu_FlatPlate`, `Nu_Cylinder`, `Nu_Sphere`, `LMTD`, `HX_Effectiveness_{CounterFlow,ParallelFlow,ShellTube,CrossFlow}`, `ViewFactor_ParallelPlates`, `Blackbody` / `Blackbody_Fraction`
-  - Compressible gas dynamics (`Isentropic_{T,P,Rho,Area}_ratio`, `NormalShock_{M2,P,T,P0}_ratio`, `PrandtlMeyer`) and Complex/Phasor algebra (`CIS`, `Cmplx_{Mag,Angle,Real,Imag,MulRe,MulIm,DivRe,DivIm}`)
-- **Engineering Analysis, AST-Cached Performance, Reports & Migration**:
-  - Parsed-AST caching (`LseEngine.Prepare` / `RunPrepared`) and multi-core parallel Parametric Sweeps (`Parallel.For` with warm-start continuation fallback)
-  - All 6 EES `Minmaxu` optimization algorithms (`GoldenSection`, `Quadratic`/Brent, `Direct`, `NelderMead`, `VariableMetricBfgs`, `Genetic`) via `--maximize` / `--minimize` / `--opt-algo`, 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, lossless native `.EES` import/export (`lse convert-ees` / `lse export-ees`), and `lse import-ris` for `.ris` files
-- **EES-Familiar Studio GUI (`lse-gui`) & Terminal Workbench (`lse-tui`)**:
-  - Desktop Studio GUI combining a classic EES menu bar (`File`, `Options`, `Calculate`, `Tables`, `Plots`, `Windows`) and full EES keyboard shortcuts (`F2` Solve, `F3` Parametric, `F4` Min/Max, `F6` Residuals/Blocks, `F7` Check Units, `F8` Variable Info, `F9` Solution, `F10` Formatted Equations, `F11` Arrays Table, `F12` Plots, `Ctrl+G` Update Guesses) with a clean Light/Dark Alabaster Studio layout, lossless native `.EES` Open/Edit/Save, searchable `fx Reference` across all 130 fluids, 53 constants & functions, `Calculator` scratchpad, and interactive ScottPlot 5 `Curve Fit` & 1D/2D/vapor-dome plots
-  - Interactive Terminal Workbench (`lse-tui`) with native `.EES` loading, Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
+- **EES files as they are.** Opens and solves binary `.EES` and compressed `.EEZ` files with their guesses, limits, units, unit system, lookup tables, Parametric Tables and Diagram window inputs. Saving changes only what you edited: plots, tables and diagrams are written back byte for byte. `$Include` puts the equations of an `.EES`, `.EEZ`, `.LIB` or text file into a model.
+- **EES's language.** Equations in any order, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `DUPLICATE`, arrays, strings, complex numbers, inline `[units]`, comments with `{ }`, `" "` and `//`, and the `$` directives in [`COMPATIBILITY.md`](COMPATIBILITY.md). EES's own `.LIB` and `.LKT` libraries load when `LSE_USERLIB_DIR` points at an EES `Userlib` folder.
+- **Equations.** Nonlinear systems are split into the smallest blocks that can be solved in turn, each with a sparse Newton method and fallbacks. A result that does not satisfy the equations is reported as a failure, never as a solution.
+- **Differential equations.** `Integral` for coupled ODE and DAE systems, with an adaptive Runge-Kutta pair, a stiff implicit SDIRK4 method, and EES's trapezoidal method with Richardson extrapolation. Systems of nonlinear partial differential equations in 1D and 2D, steady or in time, with `{$PDE ...}`.
+- **Units.** Dimensional checks of every equation with exact rational exponents, inference of missing units, optional automatic conversion (`$AutoUnits`), and Buckingham Pi analysis.
+- **Properties.** 136 real fluids and mixtures with Helmholtz equations of state (IAPWS-95 for water), 107 liquids and brines, 2041 ideal gases from the NASA Glenn database, moist air, LiBr-water and ammonia-water, and solids, all without native DLLs.
+- **Analysis.** Parametric Tables (F3), Min/Max with golden section, quadratic, DIRECT, simplex, variable metric and genetic methods (F4), Min/Max Tables (F5), uncertainty propagation (F6) and its table (F7), curve fits, plots, and HTML and LaTeX reports.
+- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys; the command line (`lse`) writes text, JSON and CSV.
+
+| Key | Command | Key | Command |
+|---|---|---|---|
+| `F2` | Solve | `F8` | Check units |
+| `F3` | Solve table | `F9` | Variable information |
+| `F4` | Min/Max | `F10` | Formatted equations |
+| `F5` | Min/Max table | `F11` | Residuals |
+| `F6` | Uncertainty propagation | `F12` | Find next |
+| `F7` | Uncertainty table | `Esc` | Stop a calculation |
+
+## How well it matches EES
+
+LibreSolvE was compared with the solutions that EES itself saved in EES's 143 example files, at a relative tolerance of 0.001 and without EES's own libraries. 71 files agree in every variable, 18 differ in at least one, 25 are not solved by a plain Solve, 22 hold no solution to compare with, and in 7 the saved values do not satisfy the file's own equations. In 21 of the 25, a Parametric Table or Min/Max supplies an input, so they are solved with F3 or F4 instead. [`COMPATIBILITY.md`](COMPATIBILITY.md) gives the reason for each group and lists what is missing.
+
+Speed has not been compared with EES. `lse bench 10000`, a coupled grid of 10,000 equations, takes about 1.4 s on a laptop.
 
 ## Portable Monolithic Executables
 
@@ -68,7 +58,7 @@ lse export-ees examples/025_RankineCycle_Steam_IAPWS97.lse -o rankine.eez
 # Solve a Vapor Compression Cycle with P-h vapor dome & export standalone HTML report
 lse examples/037_VaporCompressionCycle_R134a_PhDiagram.lse --blocks --report vcr_report.html
 
-# Query any of 70+ thermodynamic substances from the CLI
+# Look up properties from the command line
 lse prop Water T=500 P=8000
 
 # Perform exact Buckingham Pi dimensional analysis
@@ -77,24 +67,28 @@ lse pi "DeltaP[Pa], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], L[m]"
 # Fit an engineering correlation curve with R^2 and RMSE
 lse fit "1,2,3,4,5" "2.1,5.9,11.8,20.2,30.1" --model poly2
 
+# Solve a Parametric Table stored in an EES file, and compare a solution with the one EES saved
+lse Rankine.ees --solve-table
+lse verify-ees Rankine.ees --verbose
+
 # Solve a native binary F-Chart .EES file directly, or convert/export round-trip
 lse BasicEqn.EES --blocks
 lse convert-ees BasicEqn.EES -o BasicEqn.lse
 lse export-ees BasicEqn.lse -o BasicEqn_out.ees
 
-# Multi-variable N-D optimization with any of the 6 EES Minmaxu algorithms
+# Vary two variables to maximize a third
 lse model.lse --maximize "eta:P_boiler=2000..15000,T_superheat=350..600" --opt-algo direct
 
-# Solve an ODE using EES-faithful Adaptive Trapezoidal-Richardson extrapolation
+# Solve an ODE with EES's trapezoidal method and Richardson extrapolation
 lse ode.lse --ode-method trap
 
-# Solve a 2D coupled nonlinear elliptic PDE (450 unknowns, RCM Banded LU)
+# Solve a 2D coupled nonlinear elliptic PDE (450 unknowns)
 lse examples/033_Coupled2DNonlinearEllipticPDE.lse --blocks
 
-# Launch the interactive Terminal Workbench (Unicode Braille plots, F6 Thermo, F9 Pi)
+# Open a model in the terminal app
 lse-tui examples/031_BurgersNonlinearPDE_ColeHopf.lse
 
-# Launch the Desktop Studio GUI (Fluent Studio, ScottPlot 5, Thermo/Pi tab)
+# Open a model in the window app
 lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 ```
 
@@ -104,6 +98,16 @@ lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 - [`COMPATIBILITY.md`](COMPATIBILITY.md): Normative bidirectional EES compatibility contract
 - [`SYNTAX_AUDIT.md`](SYNTAX_AUDIT.md): Canonical audit of deviations across real EES, LibreSolvE, and EngineeringSuite
 
+## Tests
+
+```bash
+dotnet test LibreSolvE.Conformance -c Release
+```
+
+EES's example files belong to F-Chart and are not in this repository. Three tests need them and are reported as skipped until `EES_CORPUS_DIR` points at the `Userlib/Examples` folder of an EES installation.
+
 ## License
 
 GNU Lesser General Public License v3.0 ([`LICENSE`](LICENSE)).
+
+The fluid data from CoolProp and NASA are covered by [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).

@@ -83,8 +83,6 @@ public static class ThermodynamicPlotGenerator
         double tMin = ThermophysicalProperties.GetTTriple(fluid.ToUpperInvariant() is "WATER" or "STEAM" or "STEAM_IAPWS" ? "WATER" : fluid.ToUpperInvariant()) + 1.0;
         double tCrit = ThermophysicalProperties.GetTCrit(fluid.ToUpperInvariant() is "WATER" or "STEAM" or "STEAM_IAPWS" ? "WATER" : fluid.ToUpperInvariant());
         double tMax = tCrit - 0.25;
-        if (fluid.Equals("Water", StringComparison.OrdinalIgnoreCase) || fluid.Equals("Steam", StringComparison.OrdinalIgnoreCase))
-            tMax = 623.0; // IAPWS-IF97 Region 1/2 clean boundary
 
         int nPts = 72;
         var domeX = new List<double>(nPts * 2 + 4);
