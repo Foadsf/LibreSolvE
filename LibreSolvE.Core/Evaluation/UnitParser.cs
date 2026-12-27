@@ -117,7 +117,6 @@ public static class UnitParser
 
                 if (unitFound != null)
                 {
-                    Console.WriteLine($"Debug UnitParser: Found unit '[{unitFound}]' for variable '{currentVarForUnit}' on line: {line.Trim()}");
                     variableUnits[currentVarForUnit] = unitFound;
                     currentVarForUnit = null; // Reset after finding unit for this var
                 }
@@ -159,7 +158,6 @@ public static class UnitParser
         if (UnitMappings.TryGetValue(unitStr, out string? mappedUnit) && mappedUnit != null)
         {
             unitToParse = mappedUnit;
-            Console.WriteLine($"Debug UnitParser: Mapped '{originalUnitStr}' to '{unitToParse}' for parsing.");
         }
 
         // Iterate through known Quantity Types and their corresponding Unit Enum Types

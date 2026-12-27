@@ -10,15 +10,15 @@ $IntegralAutoStep Vary=1 Min=10 Max=1000 Reduce=1e-2 Increase=1e-4
 dydt = -2*t - 4*t*y
 
 { Define simulation parameters }
-t_lower := 0.0
-t_upper := 2.5
-y_initial := 0 // Corresponds to y(t_lower)
+t_lower = 0.0
+t_upper = 2.5
+y_initial = 0  { Corresponds to y(t_lower) }
 
 { Solve the ODE using the Integral function - adaptive step size (no step argument) }
 " The $IntegralAutoStep directive should influence the solver used by this call "
 y = Integral(dydt, t, t_lower, t_upper)
 " As before, need confirmation on initial condition handling "
-// y := y_initial // Tentative initial value setting
+{ y := y_initial // Tentative initial value setting }
 
 { Analytical solution for comparison }
 y_analytical = -1/2 + exp(-2*t^2)/2
@@ -26,11 +26,11 @@ y_analytical = -1/2 + exp(-2*t^2)/2
 { Store results in Integral Table }
 " Store time, numerical solution y, and analytical solution y_analytical "
 " Using an output step ensures consistent points for plotting "
-$IntegralTable t:0.05, y, y_analytical // Output every 0.05 seconds
+$IntegralTable t:0.05, y, y_analytical  { Output every 0.05 seconds }
 
 { Plot the results }
 " Plot numerical (y) and analytical (y_analytical) solutions vs time (t) "
-PLOT t, y, y_analytical WITH TITLE "ODE Solution (Controlled Adaptive Step)" XLABEL "Time (t)" YLABEL "y(t)"
+{ t, y, y_analytical WITH TITLE "ODE Solution (Controlled Adaptive Step)" XLABEL "Time (t)" YLABEL "y(t)"}
 
 " Expected result at t=2.5: y should be approx -0.499998 "
 " The plot should show close agreement with the analytical solution. "

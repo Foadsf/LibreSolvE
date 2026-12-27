@@ -1,510 +1,517 @@
 ﻿// LibreSolvE.CLI/Program.cs
-using System.CommandLine;
-using System.CommandLine.Builder;
-using System.CommandLine.Parsing;
-using System.Reflection;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
 using System.Text;
-using Antlr4.Runtime;
-// Ensure this using is present if LogAttribute is in this namespace, or adjust as needed
-using LibreSolvE.CLI.Logging; // For [Log] attribute if LogAttribute.cs is in LibreSolvE.CLI/Logging
-using LibreSolvE.Core.Parsing;
-using LibreSolvE.Core.Ast;
+using System.Text.Json;
+using LibreSolvE.Core;
+using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.Plotting;
-using Spectre.Console; // For AnsiConsole
-using System.IO;
-using System;
-using System.Threading.Tasks;
-using System.Collections.Generic;
-using System.Linq;
-using Serilog;
-using Serilog.Events;
+using LibreSolvE.Core.Properties;
+using Spectre.Console;
 
 namespace LibreSolvE.CLI;
 
-#region Supporting Enums
-public enum PlotFormat
-{
-    SVG,
-    PNG,
-    PDF
-}
-#endregion Supporting Enums
+public enum PlotFormat { SVG, PNG, PDF }
 
-class Program
+internal static class Program
 {
-    // Path for the general Serilog runtime log file for the CLI application itself
-    // Made this public static so it can be referenced by VerifySerilogConfiguration if needed,
-    // though it's better if VerifySerilogConfiguration takes it as a parameter.
-    // For now, to fix the immediate error, let's make it accessible.
-    public static string _cliGeneralSerilogFilePath = string.Empty;
+    private const string AppVersion = "1.0.0";
 
-    #region Serilog Configuration and Helpers (Moved from LoggingHelper.cs)
-    private static void ConfigureGlobalSerilog(string[] args)
+    public static int Main(string[] args)
     {
-        string cliLogDirectory;
-        try
-        {
-            string currentDir = AppDomain.CurrentDomain.BaseDirectory;
-            string projectRootPath = Path.GetFullPath(Path.Combine(currentDir, "..", "..", ".."));
-            cliLogDirectory = Path.Combine(projectRootPath, "logs");
-            Directory.CreateDirectory(cliLogDirectory);
-        }
-        catch (Exception ex)
-        {
-            AnsiConsole.MarkupLine($"[yellow]Warning: Could not determine project root for Serilog logs. Falling back. Error: {ex.Message}[/]");
-            cliLogDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cli_runtime_logs");
-            Directory.CreateDirectory(cliLogDirectory);
-        }
-        _cliGeneralSerilogFilePath = Path.Combine(cliLogDirectory, "cli_serilog_runtime_.log");
+        Console.OutputEncoding = Encoding.UTF8;
 
-        var loggerConfiguration = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .Enrich.FromLogContext()
-            .Enrich.WithProcessId()
-            .Enrich.WithThreadId()
-            .WriteTo.File(_cliGeneralSerilogFilePath,
-                          rollingInterval: RollingInterval.Day,
-                          retainedFileCountLimit: 7,
-                          outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {Message:lj}{NewLine}{Exception}",
-                          restrictedToMinimumLevel: LogEventLevel.Debug);
-
-        bool initialQuiet = args.Contains("--quiet") || args.Contains("-q");
-        if (!initialQuiet)
+        if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         {
-            loggerConfiguration.WriteTo.Console(
-                outputTemplate: "{Timestamp:HH:mm:ss} [{Level:u3}] {Message:lj}{NewLine}{Exception}",
-                restrictedToMinimumLevel: LogEventLevel.Information); // Default console level
+            PrintUsage();
+            return 0;
+        }
+        if (args.Contains("--version") || args.Contains("-v"))
+        {
+            Console.WriteLine($"LibreSolvE CLI (lse) v{AppVersion} — Canonical EES-Compatible Superset Engine");
+            return 0;
         }
 
-        Log.Logger = loggerConfiguration.CreateLogger();
+        string cmd = args[0].ToLowerInvariant();
+        if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
+        if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
+        if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
 
-        AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+        return RunSolve(args);
+    }
+
+    private static int RunSolve(string[] args)
+    {
+        string? inputFile = null;
+        string? plotDir = null;
+        string? csvOut = null;
+        string? paramSpec = null;
+        string? uncSpec = null;
+        string? optSpec = null;
+        bool optMaximize = false;
+        bool quiet = false;
+        bool jsonOut = false;
+        bool showBlocks = false;
+        bool showFormatted = false;
+        bool strictUnits = false;
+        var solverSettings = new SolverSettings();
+
+        for (int i = 0; i < args.Length; i++)
         {
-            Log.Fatal(e.ExceptionObject as Exception, "Unhandled CLI exception occurred. Application will terminate.");
-            Log.CloseAndFlushAsync().GetAwaiter().GetResult();
+            string a = args[i];
+            switch (a)
+            {
+                case "-i" or "--input" when i + 1 < args.Length:
+                    inputFile = args[++i]; break;
+                case "-q" or "--quiet":
+                    quiet = true; break;
+                case "--json":
+                    jsonOut = true; break;
+                case "--blocks":
+                    showBlocks = true; break;
+                case "--formatted":
+                    showFormatted = true; break;
+                case "--strict-units":
+                    strictUnits = true; break;
+                case "--plot-dir" when i + 1 < args.Length:
+                    plotDir = args[++i]; break;
+                case "--export-csv" when i + 1 < args.Length:
+                    csvOut = args[++i]; break;
+                case "--solver" when i + 1 < args.Length:
+                {
+                    string s = args[++i].ToLowerInvariant();
+                    solverSettings.SolverType = s switch
+                    {
+                        "neldermead" or "nm" => SolverType.NelderMead,
+                        "levenbergmarquardt" or "lm" => SolverType.LevenbergMarquardt,
+                        _ => SolverType.HybridNewton
+                    };
+                    break;
+                }
+                case "--tol" when i + 1 < args.Length:
+                    if (double.TryParse(args[++i], NumberStyles.Any, CultureInfo.InvariantCulture, out double tol))
+                        solverSettings.Tolerance = tol;
+                    break;
+                case "--max-iter" when i + 1 < args.Length:
+                    if (int.TryParse(args[++i], out int mi)) solverSettings.MaxIterations = mi;
+                    break;
+                case "--guess" when i + 1 < args.Length:
+                    foreach (var pair in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var kv = pair.Split('=', 2);
+                        if (kv.Length == 2 && double.TryParse(kv[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double gv))
+                            solverSettings.SetGuessValue(kv[0].Trim(), gv);
+                    }
+                    break;
+                case "--parametric" when i + 1 < args.Length:
+                    paramSpec = args[++i]; break;
+                case "--uncertainty" when i + 1 < args.Length:
+                    uncSpec = args[++i]; break;
+                case "--maximize" when i + 1 < args.Length:
+                    optSpec = args[++i]; optMaximize = true; break;
+                case "--minimize" when i + 1 < args.Length:
+                    optSpec = args[++i]; optMaximize = false; break;
+                default:
+                    if (!a.StartsWith('-') && inputFile == null)
+                        inputFile = a;
+                    break;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(inputFile))
+        {
+            Console.Error.WriteLine("Error: no input .lse/.ees file specified. Use `lse -i <file>` or `lse <file>`.");
+            return 1;
+        }
+        if (!File.Exists(inputFile))
+        {
+            Console.Error.WriteLine($"Error: file not found: '{inputFile}'.");
+            return 1;
+        }
+
+        string source = File.ReadAllText(inputFile);
+        if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+        {
+            source = RisConverter.ConvertToEes(source);
+            if (!quiet && !jsonOut)
+                AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
+        }
+
+        var options = new LseRunOptions
+        {
+            SolverSettings = solverSettings,
+            BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)),
+            FailOnUnitMismatch = strictUnits
         };
 
-        string version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "dev";
-        // Initial log now happens after potentially reconfiguring console level in Main's SetHandler
-        // Log.Information("LibreSolvE CLI v{Version} Serilog Initialized. Runtime Log: {LogPath}. Initial Args: {Args}",
-        //     version, _cliGeneralSerilogFilePath, string.Join(" ", args));
-    }
+        var result = LseEngine.Run(source, options);
 
-    private static void UpdateSerilogConsoleLevel(bool quiet, bool verboseConsole)
-    {
-        var finalLoggerConfig = new LoggerConfiguration()
-            .MinimumLevel.Debug()
-            .Enrich.FromLogContext()
-            .Enrich.WithProcessId()
-            .Enrich.WithThreadId()
-            .WriteTo.File(_cliGeneralSerilogFilePath,
-                          rollingInterval: RollingInterval.Day,
-                          outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SourceContext}] {Message:lj}{NewLine}{Exception}",
-                          restrictedToMinimumLevel: LogEventLevel.Debug);
-
-        if (!quiet)
+        // Optional CLI Parametric Sweep
+        ParametricTableResult? cliSweep = null;
+        if (!string.IsNullOrEmpty(paramSpec) && result.ParseSucceeded)
         {
-            finalLoggerConfig.WriteTo.Console(
-                outputTemplate: "{Timestamp:HH:mm:ss} [{Level:u3}] {Message:lj}{NewLine}{Exception}",
-                restrictedToMinimumLevel: verboseConsole ? LogEventLevel.Debug : LogEventLevel.Information);
+            if (TryParseParamSpec(paramSpec, out var spec))
+                cliSweep = LseEngine.RunParametricSweep(source, spec, options);
+            else
+            {
+                Console.Error.WriteLine($"Invalid --parametric format '{paramSpec}'. Expected Var=start..end:steps");
+                return 2;
+            }
         }
-        Log.Logger = finalLoggerConfig.CreateLogger();
 
-        if (verboseConsole && !quiet) Log.Debug("Console logging reconfigured by CLI args to Debug level.");
-        else if (!quiet) Log.Debug("Console logging reconfigured by CLI args to Information level.");
-        else Log.Debug("Console logging is off (quiet mode from CLI args).");
+        // Optional CLI Uncertainty Propagation
+        UncertaintyResult? cliUnc = null;
+        if (!string.IsNullOrEmpty(uncSpec) && result.Succeeded)
+        {
+            var colon = uncSpec.Split(':', 2);
+            if (colon.Length == 2)
+            {
+                var uncs = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in colon[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var p = kv.Split('=', 2);
+                    if (p.Length == 2 && double.TryParse(p[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double uv))
+                        uncs[p[0].Trim()] = uv;
+                }
+                cliUnc = LseEngine.RunUncertaintyAnalysis(source, colon[0].Trim(), uncs, options);
+            }
+        }
+
+        // Optional CLI 1D Optimization
+        OptimizationResult? cliOpt = null;
+        if (!string.IsNullOrEmpty(optSpec) && result.ParseSucceeded)
+        {
+            var colon = optSpec.Split(':', 2);
+            if (colon.Length == 2 && TryParseParamSpec(colon[1], out var os))
+                cliOpt = LseEngine.RunOptimization1D(source, colon[0].Trim(), os.Variable, os.Start, os.End, optMaximize, options);
+        }
+
+        // Export SVG plots if requested or if plots were generated with --plot-dir
+        if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
+        {
+            Directory.CreateDirectory(plotDir);
+            for (int pIdx = 0; pIdx < result.Plots.Count; pIdx++)
+            {
+                string fname = Path.Combine(plotDir, $"plot_{pIdx + 1}.svg");
+                PlotExporter.ExportToFormat(result.Plots[pIdx], fname, PlotFormat.SVG);
+            }
+        }
+
+        // Export CSV if requested
+        if (!string.IsNullOrEmpty(csvOut))
+        {
+            if (cliSweep != null)
+                File.WriteAllText(csvOut, cliSweep.ToCsv());
+            else if (result.IntegralTable.Count > 0)
+                File.WriteAllText(csvOut, IntegralTableToCsv(result.IntegralTable));
+            else if (result.Store != null)
+                File.WriteAllText(csvOut, VariablesToCsv(result.Store));
+        }
+
+        // JSON machine-readable output
+        if (jsonOut)
+        {
+            var payload = new
+            {
+                file = Path.GetFileName(inputFile),
+                succeeded = result.Succeeded,
+                parseSucceeded = result.ParseSucceeded,
+                solveSucceeded = result.SolveSucceeded,
+                elapsedMs = Math.Round(result.ElapsedMs, 3),
+                unitSystem = result.UnitSystem.ToString(),
+                failureMessage = result.FailureMessage,
+                variables = result.Store?.GetAllVariableNames()
+                    .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(k => k, k => new
+                    {
+                        value = result.Store.GetVariable(k),
+                        unit = result.Store.GetUnit(k),
+                        source = result.Store.IsUserExplicitlySet(k) ? "Explicit" : "Solved"
+                    }),
+                blocks = result.SolveReport?.Blocks,
+                maxResidual = result.SolveReport?.MaxResidual ?? 0.0,
+                unitCheckConsistent = result.UnitReport?.IsConsistent ?? true,
+                unitIssues = result.UnitReport?.Issues,
+                integralRows = result.IntegralTable.Values.FirstOrDefault()?.Count ?? 0,
+                parametric = cliSweep,
+                uncertainty = cliUnc,
+                optimization = cliOpt
+            };
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+            return result.Succeeded ? 0 : 1;
+        }
+
+        if (quiet)
+        {
+            if (!result.Succeeded)
+                Console.Error.WriteLine($"FAIL: {result.FailureMessage}");
+            return result.Succeeded ? 0 : 1;
+        }
+
+        RenderRichOutput(inputFile, result, showBlocks, showFormatted, cliSweep, cliUnc, cliOpt, plotDir);
+        return result.Succeeded ? 0 : 1;
     }
 
-    // Optional: Call this from Main after ConfigureGlobalSerilog if you want a startup log verification
-    private static void VerifySerilogConfiguration()
+    private static void RenderRichOutput(
+        string filePath,
+        LseExecutionResult result,
+        bool showBlocks,
+        bool showFormatted,
+        ParametricTableResult? sweep,
+        UncertaintyResult? unc,
+        OptimizationResult? opt,
+        string? plotDir)
     {
-        Log.Information("--- Verifying Serilog Configuration ---");
-        // Accessing the static field directly since we are in the same class
-        if (!string.IsNullOrEmpty(_cliGeneralSerilogFilePath) && Directory.Exists(Path.GetDirectoryName(_cliGeneralSerilogFilePath)))
+        var rule = new Rule($"[bold cyan]LibreSolvE v{AppVersion}[/] [grey]•[/] [white]{Markup.Escape(Path.GetFileName(filePath))}[/]")
+            .LeftJustified().RuleStyle("deepskyblue4");
+        AnsiConsole.Write(rule);
+
+        if (!result.Succeeded)
         {
-            string testLogPath = Path.Combine(Path.GetDirectoryName(_cliGeneralSerilogFilePath)!, "serilog_startup_verify.txt");
-            try
+            AnsiConsole.MarkupLine($"[bold red]✗ {(result.ParseSucceeded ? "SOLVE FAILED" : "SYNTAX ERROR")}[/] [grey]({result.ElapsedMs:F2} ms)[/]");
+            AnsiConsole.MarkupLine($"[red]{Markup.Escape(result.FailureMessage ?? "Unknown error")}[/]");
+            return;
+        }
+
+        // KPI Summary Bar
+        int blocks = result.SolveReport?.BlockCount ?? 0;
+        int maxBlk = result.SolveReport?.MaxBlockSize ?? 0;
+        double maxRes = result.SolveReport?.MaxResidual ?? 0.0;
+        string unitBadge = result.UnitReport is null || result.UnitReport.IsConsistent
+            ? $"[green]Units OK ({result.UnitReport?.EquationsChecked ?? 0} eqns)[/]"
+            : $"[yellow]{result.UnitReport.Issues.Count} Unit Warning(s)[/]";
+
+        AnsiConsole.MarkupLine(
+            $"[bold green]✓ SOLVED[/] in [cyan]{result.ElapsedMs:F2} ms[/]  [grey]|[/]  " +
+            $"Blocks: [white]{blocks}[/] (max {maxBlk})  [grey]|[/]  " +
+            $"Max Residual: [white]{maxRes:E2}[/]  [grey]|[/]  " +
+            $"System: [white]{Markup.Escape(result.UnitSystem.ToString())}[/]  [grey]|[/]  {unitBadge}");
+
+        if (showFormatted && result.FormattedEquations.Count > 0)
+        {
+            var fmtPanel = new Panel(Markup.Escape(string.Join("\n", result.FormattedEquations)))
+                .Header("[bold cyan]Formatted Equations[/]")
+                .Border(BoxBorder.Rounded)
+                .BorderColor(Color.DeepSkyBlue4);
+            AnsiConsole.Write(fmtPanel);
+        }
+
+        // Solution table
+        if (result.Store != null)
+        {
+            var tbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.SlateBlue3);
+            tbl.AddColumn("[bold cyan]Variable[/]");
+            tbl.AddColumn(new TableColumn("[bold cyan]Value[/]").RightAligned());
+            tbl.AddColumn("[bold cyan]Units[/]");
+            tbl.AddColumn("[bold cyan]Source[/]");
+
+            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
             {
-                File.WriteAllText(testLogPath, $"Serilog startup verification log entry created at {DateTime.Now}. Main log: {_cliGeneralSerilogFilePath}");
-                Log.Information("Successfully wrote a startup verification log file to: {TestLogFilePath}", testLogPath);
+                double val = result.Store.GetVariable(name);
+                string unit = result.Store.GetUnit(name);
+                string src = result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
+                tbl.AddRow(
+                    Markup.Escape(name),
+                    val.ToString("G10", CultureInfo.InvariantCulture),
+                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]",
+                    src);
             }
-            catch (Exception fileEx)
+            foreach (var kvp in result.Store.GetAllStringVariables().OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
             {
-                Log.Error(fileEx, "FAILED to write startup verification log file to: {TestLogFilePath}", testLogPath);
-                AnsiConsole.MarkupLine($"[red]CLI: FAILED to write startup verification log to: {testLogPath}[/]");
+                tbl.AddRow(Markup.Escape(kvp.Key), $"'{Markup.Escape(kvp.Value)}'", "[grey]-[/]", "[blue]String[/]");
             }
+            AnsiConsole.Write(tbl);
+        }
+
+        // Unit warnings
+        if (result.UnitReport != null && !result.UnitReport.IsConsistent)
+        {
+            var uTbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.Yellow);
+            uTbl.AddColumn("[yellow]Line[/]").AddColumn("[yellow]Dimensional Issue[/]");
+            foreach (var iss in result.UnitReport.Issues)
+                uTbl.AddRow(iss.Line.ToString(), Markup.Escape(iss.Message));
+            AnsiConsole.Write(uTbl);
+        }
+
+        // Tarjan SCC Block Diagnostics
+        if (showBlocks && result.SolveReport != null && result.SolveReport.Blocks.Count > 0)
+        {
+            var bTbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.Cyan3);
+            bTbl.AddColumn("#").AddColumn("Size").AddColumn("Method").AddColumn("Iter").AddColumn("Residual").AddColumn("Variables");
+            foreach (var b in result.SolveReport.Blocks)
+                bTbl.AddRow(b.BlockIndex.ToString(), b.Size.ToString(), b.Method, b.Iterations.ToString(),
+                    b.MaxResidual.ToString("E2"), Markup.Escape(string.Join(", ", b.Variables.Take(8))));
+            AnsiConsole.Write(bTbl);
+        }
+
+        // Integral Table preview
+        if (result.IntegralTable.Count > 0)
+        {
+            int rows = result.IntegralTable.Values.First().Count;
+            AnsiConsole.MarkupLine($"[cyan]Integral Table:[/] {rows} points across columns: [white]{string.Join(", ", result.IntegralTable.Keys)}[/]");
+        }
+
+        // Parametric Sweep output
+        var sweepsToShow = new List<ParametricTableResult>();
+        if (sweep != null) sweepsToShow.Add(sweep);
+        sweepsToShow.AddRange(result.ParametricTables);
+        foreach (var sw in sweepsToShow)
+        {
+            var pTbl = new Table().Title($"[bold cyan]Parametric Sweep: {Markup.Escape(sw.SweepVariable)} ({sw.ConvergedRuns}/{sw.TotalRuns} converged)[/]")
+                .Border(TableBorder.Rounded);
+            var cols = sw.Columns.Take(8).ToList();
+            foreach (var c in cols) pTbl.AddColumn(Markup.Escape(c));
+            foreach (var row in sw.Rows)
+                pTbl.AddRow(cols.Select(c => row.TryGetValue(c, out double v) ? v.ToString("G6", CultureInfo.InvariantCulture) : "-").ToArray());
+            AnsiConsole.Write(pTbl);
+        }
+
+        // Uncertainty output
+        if (unc != null)
+        {
+            AnsiConsole.MarkupLine($"[bold cyan]Uncertainty Propagation:[/] {Markup.Escape(unc.TargetVariable)} = [white]{unc.NominalValue:G8}[/] ± [yellow]{unc.TotalUncertainty:G6}[/]");
+            var uTbl = new Table().Border(TableBorder.Rounded);
+            uTbl.AddColumn("Input").AddColumn("Nominal").AddColumn("±u").AddColumn("∂y/∂x").AddColumn("Contribution %");
+            foreach (var c in unc.Contributions.OrderByDescending(x => x.PercentContribution))
+                uTbl.AddRow(Markup.Escape(c.InputVariable), $"{c.NominalValue:G6}", $"{c.Uncertainty:G4}", $"{c.Sensitivity:G5}", $"{c.PercentContribution:F1}%");
+            AnsiConsole.Write(uTbl);
+        }
+
+        // Optimization output
+        if (opt != null)
+        {
+            string mode = opt.IsMaximize ? "Maximum" : "Minimum";
+            string decs = string.Join(", ", opt.OptimalDecisionVariables.Select(k => $"{k.Key} = {k.Value:G8}"));
+            AnsiConsole.MarkupLine($"[bold green]{mode} Found[/] ({opt.Evaluations} evals): {Markup.Escape(opt.ObjectiveVariable)} = [cyan]{opt.OptimalObjective:G8}[/] at [white]{Markup.Escape(decs)}[/]");
+        }
+
+        if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
+            AnsiConsole.MarkupLine($"[green]Saved {result.Plots.Count} SVG plot(s) to {Markup.Escape(plotDir)}[/]");
+    }
+
+    private static int RunImportRis(string[] args)
+    {
+        if (args.Length == 0 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse import-ris <input.ris> [-o <output.lse>]");
+            return 1;
+        }
+        string converted = RisConverter.ConvertToEes(File.ReadAllText(args[0]));
+        int outIdx = Array.IndexOf(args, "-o");
+        if (outIdx >= 0 && outIdx + 1 < args.Length)
+        {
+            File.WriteAllText(args[outIdx + 1], converted);
+            Console.WriteLine($"Converted '{args[0]}' -> '{args[outIdx + 1]}'");
         }
         else
         {
-            Log.Warning("Main CLI Serilog runtime log path not set or directory does not exist: {MainCliLogPath}", _cliGeneralSerilogFilePath);
+            Console.WriteLine(converted);
         }
-        Log.Debug("Serilog Verification: Debug Message.");
-        Log.Information("Serilog Verification: Information Message.");
-        Log.Warning("Serilog Verification: Warning Message.");
-        Log.Information("--- Finished Serilog Verification ---");
+        return 0;
     }
-    #endregion Serilog Configuration and Helpers
 
-    #region Program Entry Point
-    [Log]
-    static async Task<int> Main(string[] args)
+    private static int RunInfo(string[] args)
     {
-        ConfigureGlobalSerilog(args);
-        // VerifySerilogConfiguration(); // Optional: Call for testing log setup
-
-        var rootCommand = new RootCommand("LibreSolvE - A free equation solver and engineering calculation tool.");
-
-        #region Command Line Options Definition
-        var inputFileOption = new Option<FileInfo>(name: "--input-file", description: "The input .lse file to process.") { IsRequired = true };
-        inputFileOption.AddAlias("-i");
-        var outputFileOption = new Option<FileInfo?>(name: "--output-file", description: "Explicit file for concise results (e.g., results.md). Overrides default naming.");
-        outputFileOption.AddAlias("-o");
-        var solverOption = new Option<SolverType>(name: "--solver", description: "Solver: NelderMead, LevenbergMarquardt.", getDefaultValue: () => SolverType.NelderMead);
-        solverOption.AddAlias("-s");
-        var plotFormatOption = new Option<PlotFormat>(name: "--plot-format", description: "Plot output: SVG, PNG, PDF. Default: SVG.", getDefaultValue: () => PlotFormat.SVG);
-        plotFormatOption.AddAlias("-p");
-        var quietOption = new Option<bool>(name: "--quiet", description: "Suppress console status output and default .md/.log files.", getDefaultValue: () => false);
-        quietOption.AddAlias("-q");
-        var verboseConsoleOption = new Option<bool>(name: "--verbose", description: "Verbose console output. Also creates default .log for the .lse file if --verbose-log-file not set.", getDefaultValue: () => false);
-        verboseConsoleOption.AddAlias("-v");
-        var verboseLogFileOption = new Option<FileInfo?>(name: "--verbose-log-file", description: "Explicit path for per-LSE-file verbose log. Overrides default from --verbose.");
-        verboseLogFileOption.AddAlias("-vl");
-
-        rootCommand.AddOption(inputFileOption); rootCommand.AddOption(outputFileOption); rootCommand.AddOption(solverOption);
-        rootCommand.AddOption(plotFormatOption); rootCommand.AddOption(quietOption); rootCommand.AddOption(verboseConsoleOption);
-        rootCommand.AddOption(verboseLogFileOption);
-        #endregion Command Line Options Definition
-
-        rootCommand.SetHandler((context) =>
+        string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "fluids";
+        if (topic == "fluids")
         {
-            var inputFile = context.ParseResult.GetValueForOption(inputFileOption)!;
-            var explicitOutputFile = context.ParseResult.GetValueForOption(outputFileOption);
-            var solver = context.ParseResult.GetValueForOption(solverOption);
-            var plotFormat = context.ParseResult.GetValueForOption(plotFormatOption);
-            var quiet = context.ParseResult.GetValueForOption(quietOption);
-            var verboseConsole = context.ParseResult.GetValueForOption(verboseConsoleOption);
-            var explicitVerboseLogFile = context.ParseResult.GetValueForOption(verboseLogFileOption);
-
-            UpdateSerilogConsoleLevel(quiet, verboseConsole);
-
-            if (!quiet)
-            {
-                string version = Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "dev";
-                AnsiConsole.MarkupLine($"[green bold]LibreSolvE CLI[/] v{version} (Serilog runtime log: [grey]{_cliGeneralSerilogFilePath}[/])");
-                AnsiConsole.WriteLine();
-                AnsiConsole.MarkupLine($"Processing: [cyan bold]{Path.GetFileName(inputFile.FullName)}[/]");
-            }
-
-            // The exit code MUST reach the process. Previously the return value was
-            // discarded and context.ExitCode was never set, so `lse` exited 0 even
-            // while printing "Processing failed" -- every script, CI job and
-            // conformance harness keyed on the exit code saw success on a file the
-            // parser had rejected.
-            context.ExitCode = ExecuteProgram(inputFile, explicitOutputFile, solver, plotFormat,
-                                              quiet, verboseConsole, explicitVerboseLogFile);
-        });
-
-        int result = await new CommandLineBuilder(rootCommand).UseDefaults().Build().InvokeAsync(args);
-
-        Log.Information("LibreSolvE CLI Application Exiting with code {ExitCode}.", result);
-        await Log.CloseAndFlushAsync();
-        return result;
+            AnsiConsole.MarkupLine("[bold cyan]Supported Pure-Managed Thermophysical Fluids & Materials:[/]");
+            AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.SupportedFluids));
+            AnsiConsole.MarkupLine("\n[bold cyan]Supported Property Functions:[/]");
+            AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.PropertyFunctionNames.OrderBy(n => n)));
+            return 0;
+        }
+        if (topic == "functions")
+        {
+            var reg = new FunctionRegistry();
+            var tbl = new Table().Border(TableBorder.Rounded);
+            tbl.AddColumn("Category").AddColumn("Name").AddColumn("Signature");
+            foreach (var f in reg.GetAllFunctions().OrderBy(f => f.Category).ThenBy(f => f.Name))
+                tbl.AddRow(f.Category, f.Name, f.Signature);
+            AnsiConsole.Write(tbl);
+            return 0;
+        }
+        Console.Error.WriteLine("Usage: lse info [fluids|functions]");
+        return 1;
     }
-    #endregion Program Entry Point
 
-    #region Main Execution Logic
-    [Log]
-    static int ExecuteProgram(
-        FileInfo inputFile,
-        FileInfo? explicitConciseOutputFile,
-        SolverType solverType,
-        PlotFormat plotFormat,
-        bool quiet,
-        bool verboseConsoleRequested,
-        FileInfo? explicitLseVerboseLogFile)
+    private static int RunBenchmark(string[] args)
     {
-        var exitCode = 0;
-        var lseSpecificVerboseLogBuilder = new StringBuilder();
-        string conciseResultsContent = $"# Processing Error for `{Path.GetFileName(inputFile.FullName)}`\n\nCore processing did not complete or failed.";
-
-        TextWriter originalConsoleOut = Console.Out;
-        StringWriter capturedCoreDirectConsoleOutput = new StringWriter();
-
-        #region Determine Output File Paths
-        FileInfo? conciseResultsMdFile = explicitConciseOutputFile;
-        if (conciseResultsMdFile == null && !quiet)
-        {
-            conciseResultsMdFile = new FileInfo(Path.ChangeExtension(inputFile.FullName, ".md"));
-        }
-
-        FileInfo? actualLseVerboseLogFile = explicitLseVerboseLogFile;
-        if (actualLseVerboseLogFile == null && verboseConsoleRequested && !quiet)
-        {
-            actualLseVerboseLogFile = new FileInfo(Path.ChangeExtension(inputFile.FullName, ".log"));
-        }
-        #endregion Determine Output File Paths
-
-        try
-        {
-            lseSpecificVerboseLogBuilder.AppendLine($"# LibreSolvE Detailed Processing Log for: {inputFile.Name}");
-            lseSpecificVerboseLogBuilder.AppendLine($"## Run Details");
-            lseSpecificVerboseLogBuilder.AppendLine($"- Timestamp: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-            lseSpecificVerboseLogBuilder.AppendLine($"- Input File: `{inputFile.FullName}`");
-            // ... (other header details for lseSpecificVerboseLogBuilder)
-            lseSpecificVerboseLogBuilder.AppendLine($"- Actual LSE Verbose Log File Used: `{(actualLseVerboseLogFile?.FullName ?? "None (or console only if verbose)")}`");
-            lseSpecificVerboseLogBuilder.AppendLine("---");
-
-            Console.SetOut(capturedCoreDirectConsoleOutput);
-            conciseResultsContent = ProcessFileCore(inputFile, solverType, plotFormat, lseSpecificVerboseLogBuilder, out exitCode);
-            lseSpecificVerboseLogBuilder.Append(capturedCoreDirectConsoleOutput.ToString());
-        }
-        catch (Exception ex)
-        {
-            exitCode = 1;
-            string errorHeader = $"\n--- FATAL CLI ORCHESTRATION ERROR for {inputFile.Name} ---";
-            lseSpecificVerboseLogBuilder.AppendLine(errorHeader);
-            lseSpecificVerboseLogBuilder.AppendLine($"{ex.GetType().Name}: {ex.Message}");
-            lseSpecificVerboseLogBuilder.AppendLine(ex.StackTrace ?? "No stack trace available.");
-            conciseResultsContent = $"# FATAL CLI ERROR for `{Path.GetFileName(inputFile.FullName)}`\n\n{errorHeader}\n```\n{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace ?? ""}\n```";
-            Log.Error(ex, "Fatal error during ExecuteProgram orchestration for {InputFile}", inputFile.Name);
-        }
-        finally
-        {
-            if (Console.Out != originalConsoleOut) { Console.SetOut(originalConsoleOut); }
-
-            #region Write LSE-Specific Verbose Log File
-            if (actualLseVerboseLogFile != null)
-            {
-                try
-                {
-                    File.WriteAllText(actualLseVerboseLogFile.FullName, lseSpecificVerboseLogBuilder.ToString());
-                    if (!quiet && verboseConsoleRequested) AnsiConsole.MarkupLine($"Detailed LSE log saved to: [yellow]{actualLseVerboseLogFile.FullName}[/]");
-                    Log.Information("LSE-specific verbose log saved to {Path}", actualLseVerboseLogFile.FullName);
-                }
-                catch (Exception ex)
-                {
-                    if (!quiet) AnsiConsole.MarkupLine($"[red]Error saving detailed LSE log to {actualLseVerboseLogFile.FullName}: {ex.Message}[/]");
-                    Log.Error(ex, "Error saving LSE-specific verbose log to {Path}", actualLseVerboseLogFile.FullName);
-                }
-            }
-            #endregion Write LSE-Specific Verbose Log File
-
-            #region Write Concise Results MD File
-            if (conciseResultsMdFile != null)
-            {
-                try
-                {
-                    File.WriteAllText(conciseResultsMdFile.FullName, conciseResultsContent);
-                    if (!quiet)
-                    {
-                        if (exitCode == 0) AnsiConsole.MarkupLine($"Results markdown saved to: [yellow]{conciseResultsMdFile.FullName}[/]");
-                        else AnsiConsole.MarkupLine($"Error details/partial results saved to: [yellow]{conciseResultsMdFile.FullName}[/]");
-                    }
-                    Log.Information("Concise results MD file saved to {Path}", conciseResultsMdFile.FullName);
-                }
-                catch (Exception ex)
-                {
-                    if (!quiet) AnsiConsole.MarkupLine($"[red]Error saving concise results/errors to {conciseResultsMdFile.FullName}: {ex.Message}[/]");
-                    Log.Error(ex, "Error saving concise results MD file to {Path}", conciseResultsMdFile.FullName);
-                }
-            }
-            #endregion Write Concise Results MD File
-
-            #region Final Console Status
-            if (!quiet)
-            {
-                // AnsiConsole adds its own newlines often, so an explicit Console.WriteLine() might not be needed here.
-                if (exitCode == 0) AnsiConsole.MarkupLine("[green bold]Processing completed successfully.[/]");
-                else AnsiConsole.MarkupLine($"[red bold]Processing failed for {Path.GetFileName(inputFile.FullName)}. See logs or output files for details.[/]");
-            }
-            #endregion Final Console Status
-        }
-        return exitCode;
+        int n = args.Length > 0 && int.TryParse(args[0], out int parsed) ? parsed : 60;
+        string pde = $"N = {n}\nT[1] = 100\nT[N] = 0\nDUPLICATE i = 2, N-1\n  T[i-1] - 2*T[i] + T[i+1] = 0\nEND\n";
+        // Warmup
+        LseEngine.Run(pde);
+        var sw = Stopwatch.StartNew();
+        var res = LseEngine.Run(pde);
+        sw.Stop();
+        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE Benchmark[/] ({n}-node coupled PDE via DUPLICATE + Tarjan/Newton):");
+        AnsiConsole.MarkupLine($"  Status: {(res.Succeeded ? "[green]CONVERGED[/]" : "[red]FAILED[/]")}  |  Time: [cyan]{sw.Elapsed.TotalMilliseconds:F2} ms[/]  |  Max Residual: [white]{res.SolveReport?.MaxResidual:E2}[/]");
+        return res.Succeeded ? 0 : 1;
     }
-    #endregion Main Execution Logic
 
-    #region Core File Processing Logic
-    [Log]
-    static string ProcessFileCore(
-        FileInfo inputFile,
-        SolverType solverType,
-        PlotFormat plotFormat,
-        StringBuilder lseSpecificLogBuilder,
-        out int outExitCode)
+    private static bool TryParseParamSpec(string raw, out ParametricSweepSpec spec)
     {
-        // ... (Implementation of ProcessFileCore remains the same as your last working version)
-        // ... (Ensure it uses Serilog.Log for its own internal logging steps)
-        // ... (And appends its structured output to lseSpecificLogBuilder)
-        // ... (And returns the string for the concise .md output)
-        var conciseResultsOutput = new StringBuilder();
-        outExitCode = 0;
-
-        conciseResultsOutput.AppendLine($"# Results for `{Path.GetFileName(inputFile.FullName)}`");
-        conciseResultsOutput.AppendLine($"Solved with: `{solverType}`");
-        conciseResultsOutput.AppendLine();
-
-        Log.Information("Core: ProcessFileCore started for {InputFile}", inputFile.Name);
-
-        try
-        {
-            lseSpecificLogBuilder.AppendLine($"--- Reading file: {inputFile.FullName} ---");
-            string inputText = File.ReadAllText(inputFile.FullName);
-            Log.Debug("Core: Extracting units from source...");
-            var unitsDictionary = UnitParser.ExtractUnitsFromSource(inputText);
-            lseSpecificLogBuilder.AppendLine($"--- Extracted {unitsDictionary.Count} units ---");
-            Log.Debug("Core: Extracting {$PLOT ...} comment directives from source...");
-            var commentPlotCommands = PlotDirectiveParser.ExtractPlotCommands(inputText);
-            lseSpecificLogBuilder.AppendLine($"--- Extracted {commentPlotCommands.Count} comment-embedded PLOT directive(s) ---");
-            Log.Debug("Core: Parsing file content...");
-            AntlrInputStream inputStream = new AntlrInputStream(inputText);
-            EesLexer lexer = new EesLexer(inputStream);
-            CommonTokenStream commonTokenStream = new CommonTokenStream(lexer);
-            EesParser parser = new EesParser(commonTokenStream);
-            var errorListener = new BetterErrorListener();
-            parser.RemoveErrorListeners(); lexer.RemoveErrorListeners();
-            parser.AddErrorListener(errorListener); lexer.AddErrorListener(errorListener);
-            EesParser.EesFileContext parseTreeContext = parser.eesFile();
-            lseSpecificLogBuilder.AppendLine("--- Parsing successful ---");
-            Log.Debug("Core: Building Abstract Syntax Tree (AST)...");
-            var astBuilder = new AstBuilderVisitor();
-            AstNode rootAstNode = astBuilder.VisitEesFile(parseTreeContext);
-            if (rootAstNode is not EesFileNode fileNode)
-            {
-                lseSpecificLogBuilder.AppendLine("--- AST Building FAILED: Root node is not EesFileNode ---");
-                conciseResultsOutput.AppendLine("**Error: AST Build Failed.**");
-                outExitCode = 1; return conciseResultsOutput.ToString();
-            }
-            lseSpecificLogBuilder.AppendLine($"--- AST Built Successfully ({fileNode.Statements.Count} statements found) ---");
-            Log.Debug("Core: Initializing Execution Environment...");
-            var variableStore = new VariableStore();
-            var functionRegistry = new FunctionRegistry();
-            var solverSettings = new SolverSettings { SolverType = solverType };
-            UnitParser.ApplyUnitsToVariableStore(variableStore, unitsDictionary);
-            var executor = new StatementExecutor(variableStore, functionRegistry, solverSettings);
-            var generatedPlotsInfo = new List<string>();
-            executor.PlotCreated += (sender, plotData) =>
-            {
-                string plotBaseName = $"plot_{Path.GetFileNameWithoutExtension(inputFile.Name)}_{generatedPlotsInfo.Count + 1}";
-                string plotFilename = Path.Combine(Path.GetDirectoryName(inputFile.FullName) ?? "", $"{plotBaseName}{GetPlotExtension(plotFormat)}");
-                PlotExporter.ExportToFormat(plotData, plotFilename, plotFormat);
-                lseSpecificLogBuilder.AppendLine($"Plot '{plotData.Settings.Title}' saved to: {plotFilename}");
-                generatedPlotsInfo.Add($"Plot '{plotData.Settings.Title}' saved as `{Path.GetFileName(plotFilename)}`");
-            };
-            Log.Debug("Core: Executing statements (assignments, ODEs)...");
-            executor.Execute(fileNode, commentPlotCommands);
-            lseSpecificLogBuilder.AppendLine("\n--- Variable Store State After Assignments/ODE (for .log file) ---");
-            AppendVariableStoreToLog(variableStore, lseSpecificLogBuilder);
-            Log.Debug("Core: Solving algebraic equations...");
-            bool algebraicSolveSuccess = executor.SolveRemainingAlgebraicEquations();
-            // executor.HasErrors covers assignment-evaluation failures from Execute()
-            // (explicit/potential assignments). Without this, a failed assignment left
-            // zero remaining unknowns for the solver, which is vacuously "solved" --
-            // the file reported success with the variable silently missing.
-            bool solveSuccess = algebraicSolveSuccess && !executor.HasErrors;
-            conciseResultsOutput.AppendLine("```text");
-            if (solveSuccess)
-            {
-                lseSpecificLogBuilder.AppendLine("\n--- Algebraic Solver Phase Completed Successfully (for .log file) ---");
-                lseSpecificLogBuilder.AppendLine("\n" + new string('=', 25) + " FINAL RESULTS (for LSE verbose log) " + new string('=', 25));
-                AppendVariableStoreToLog(variableStore, lseSpecificLogBuilder, conciseResultsOutput);
-                outExitCode = 0;
-            }
-            else
-            {
-                if (executor.HasErrors)
-                {
-                    // Distinct from a solver-convergence failure: name it as what it is.
-                    lseSpecificLogBuilder.AppendLine("\n--- Statement Evaluation FAILED (for .log file) ---");
-                    conciseResultsOutput.AppendLine("Statement evaluation FAILED:");
-                    foreach (var err in executor.ExecutionErrors)
-                    {
-                        conciseResultsOutput.AppendLine($"  - {err}");
-                    }
-                }
-                if (!algebraicSolveSuccess)
-                {
-                    lseSpecificLogBuilder.AppendLine("\n--- Algebraic Solver FAILED (for .log file) ---");
-                    conciseResultsOutput.AppendLine("Solver FAILED to converge or problem with equations.");
-                }
-                lseSpecificLogBuilder.AppendLine("\n--- Variable Store State After Failed Solve Attempt (for .log file) ---");
-                AppendVariableStoreToLog(variableStore, lseSpecificLogBuilder, conciseResultsOutput);
-                outExitCode = 1;
-            }
-            conciseResultsOutput.AppendLine("```");
-            if (generatedPlotsInfo.Any())
-            {
-                string plotSectionTitle = "\n## Plots Generated:";
-                lseSpecificLogBuilder.AppendLine(plotSectionTitle); conciseResultsOutput.AppendLine(plotSectionTitle);
-                foreach (var plotInfo in generatedPlotsInfo)
-                {
-                    lseSpecificLogBuilder.AppendLine($"- {plotInfo}"); conciseResultsOutput.AppendLine($"- {plotInfo}");
-                }
-            }
-        }
-        catch (ParsingException pEx)
-        {
-            Log.Error(pEx, "Core: Parsing failed for {InputFile}", inputFile.Name);
-            lseSpecificLogBuilder.AppendLine($"\n--- PARSING FAILED ---\n{pEx.Message}");
-            conciseResultsOutput.AppendLine($"\n**PARSING FAILED**\n```\n{pEx.Message}\n```");
-            outExitCode = 1;
-        }
-        catch (IOException ioEx)
-        {
-            Log.Error(ioEx, "Core: File IO error for {InputFile}", inputFile.Name);
-            lseSpecificLogBuilder.AppendLine($"\n--- FILE ERROR ---\n{ioEx.Message}");
-            conciseResultsOutput.AppendLine($"\n**FILE ERROR**\n```\n{ioEx.Message}\n```");
-            outExitCode = 1;
-        }
-        catch (InvalidOperationException opEx)
-        {
-            Log.Error(opEx, "Core: Invalid operation during execution for {InputFile}: {ErrorMessage}", inputFile.Name, opEx.Message);
-            lseSpecificLogBuilder.AppendLine($"\n--- EXECUTION ERROR ---\n{opEx.Message}");
-            conciseResultsOutput.AppendLine($"\n**EXECUTION ERROR**\n```\n{opEx.Message}\n```");
-            outExitCode = 1;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Core: Unexpected error during processing of {InputFile}", inputFile.Name);
-            lseSpecificLogBuilder.AppendLine($"\n--- UNEXPECTED CORE ERROR ---\n{ex.GetType().Name}: {ex.Message}");
-            lseSpecificLogBuilder.AppendLine(ex.StackTrace ?? "No stack trace.");
-            conciseResultsOutput.AppendLine($"\n**UNEXPECTED CORE ERROR**\n```\n{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace ?? ""}\n```");
-            outExitCode = 1;
-        }
-        Log.Information("Core: ProcessFileCore finished for {InputFile} with exit code {ExitCode}", inputFile.Name, outExitCode);
-        return conciseResultsOutput.ToString();
+        spec = default!;
+        var eq = raw.Split('=', 2);
+        if (eq.Length != 2) return false;
+        string v = eq[0].Trim();
+        var col = eq[1].Split(':', 2);
+        var range = col[0].Split("..", 2);
+        if (range.Length != 2) return false;
+        if (!double.TryParse(range[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double s)) return false;
+        if (!double.TryParse(range[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double e)) return false;
+        int steps = col.Length == 2 && int.TryParse(col[1], out int st) ? Math.Max(2, st) : 11;
+        spec = new ParametricSweepSpec(v, s, e, steps);
+        return true;
     }
-    #endregion Core File Processing Logic
 
-    #region Helper Methods
-    static void AppendVariableStoreToLog(VariableStore store, StringBuilder verboseLogBuilder, StringBuilder? conciseLogBuilder = null)
+    private static string IntegralTableToCsv(Dictionary<string, List<double>> table)
     {
-        StringWriter tempSw = new StringWriter();
-        TextWriter originalConsole = Console.Out;
-        Console.SetOut(tempSw);
-        store.PrintVariables();
-        Console.SetOut(originalConsole);
-
-        string variableOutput = tempSw.ToString();
-        // Avoid duplicating if already captured by capturedCoreDirectConsoleOutput
-        // This check is heuristic. Better if PrintVariables uses Serilog.
-        if (!verboseLogBuilder.ToString().EndsWith(variableOutput.TrimEnd()))
-        {
-            verboseLogBuilder.AppendLine(variableOutput);
-        }
-
-        conciseLogBuilder?.AppendLine(variableOutput);
+        var cols = table.Keys.ToList();
+        int rows = table.Values.FirstOrDefault()?.Count ?? 0;
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",", cols));
+        for (int r = 0; r < rows; r++)
+            sb.AppendLine(string.Join(",", cols.Select(c => r < table[c].Count ? table[c][r].ToString("G10", CultureInfo.InvariantCulture) : "")));
+        return sb.ToString();
     }
 
-    static string GetPlotExtension(PlotFormat format)
+    private static string VariablesToCsv(VariableStore store)
     {
-        return format switch
-        {
-            PlotFormat.SVG => ".svg",
-            PlotFormat.PNG => ".png",
-            PlotFormat.PDF => ".pdf",
-            _ => ".svg"
-        };
+        var sb = new StringBuilder();
+        sb.AppendLine("Variable,Value,Units,Source");
+        foreach (var k in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            sb.AppendLine($"{k},{store.GetVariable(k).ToString("G10", CultureInfo.InvariantCulture)},{store.GetUnit(k)},{(store.IsUserExplicitlySet(k) ? "Explicit" : "Solved")}");
+        return sb.ToString();
     }
-    #endregion Helper Methods
-} // This is the closing brace for the Program class
+
+    private static void PrintUsage()
+    {
+        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE CLI (lse) v{AppVersion}[/] — Canonical EES-Compatible Engineering Equation Solver\n");
+        Console.WriteLine("Usage:");
+        Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]");
+        Console.WriteLine("  lse -i <file> [options]");
+        Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
+        Console.WriteLine("  lse info [fluids|functions]                   List built-in thermophysical fluids & functions");
+        Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
+        Console.WriteLine("\nOptions:");
+        Console.WriteLine("  --solver HybridNewton|LevenbergMarquardt|NelderMead");
+        Console.WriteLine("  --guess \"x=1.5,y=2.0\"          Provide initial guesses");
+        Console.WriteLine("  --blocks                       Show Tarjan SCC block decomposition & residuals");
+        Console.WriteLine("  --formatted                    Show Unicode mathematical formatted equations");
+        Console.WriteLine("  --strict-units                 Fail with non-zero exit if dimensional check finds mismatches");
+        Console.WriteLine("  --parametric \"Var=a..b:N\"      Run N-point parametric sweep");
+        Console.WriteLine("  --uncertainty \"Y:x1=u1,x2=u2\"  Run RSS uncertainty propagation");
+        Console.WriteLine("  --maximize \"Y:x=lo..hi\"        Find maximum of Y over x in [lo, hi]");
+        Console.WriteLine("  --minimize \"Y:x=lo..hi\"        Find minimum of Y over x in [lo, hi]");
+        Console.WriteLine("  --plot-dir <dir>               Export {$PLOT ...} figures as SVG");
+        Console.WriteLine("  --export-csv <file.csv>        Export solution, integral, or parametric table as CSV");
+        Console.WriteLine("  --json                         Machine-readable JSON output");
+        Console.WriteLine("  -q, --quiet                    Suppress console output (exit code only)");
+    }
+}

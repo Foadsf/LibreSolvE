@@ -9,7 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- ANTLR grammar files -->
     <Antlr4 Include="Grammar\EesLexer.g4">
       <Package>LibreSolvE.Core.Parsing</Package>
     </Antlr4>
@@ -25,11 +24,6 @@
     <PackageReference Include="MathNet.Numerics" Version="5.0.0" />
     <PackageReference Include="UnitsNet" Version="5.74.0" />
     <PackageReference Include="Serilog" Version="4.0.0" />
-    <PackageReference Include="Fody" Version="6.8.1">
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-      <PrivateAssets>all</PrivateAssets>
-    </PackageReference>
-    <PackageReference Include="MethodBoundaryAspect.Fody" Version="2.0.150" />
   </ItemGroup>
 
 </Project>

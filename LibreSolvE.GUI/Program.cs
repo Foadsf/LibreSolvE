@@ -1,18 +1,35 @@
 ﻿using Avalonia;
+using LibreSolvE.Core;
 using System;
+using System.Linq;
 
 namespace LibreSolvE.GUI;
 
 sealed class Program
 {
-    // Initialization code. Don't use any Avalonia, third-party APIs or any
-    // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
-    // yet and stuff might break.
-    [STAThread]
-    public static void Main(string[] args) => BuildAvaloniaApp()
-        .StartWithClassicDesktopLifetime(args);
+    public static string? InitialFilePath { get; private set; }
 
-    // Avalonia configuration, don't remove; also used by visual designer.
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        if (args.Contains("--version") || args.Contains("-v"))
+        {
+            Console.WriteLine("LibreSolvE Studio GUI (lse-gui) v1.0.0");
+            return 0;
+        }
+        if (args.Contains("--smoke-check"))
+        {
+            var r = LseEngine.Run("$UnitSystem SI C kPa kJ mass\nT = 500 [C]\nh = Enthalpy(Water, T=T, P=8000)\n");
+            if (!r.Succeeded) { Console.Error.WriteLine($"GUI SMOKE FAIL: {r.FailureMessage}"); return 1; }
+            Console.WriteLine($"GUI SMOKE OK: h={r.Store!.GetVariable("h"):F2} kJ/kg");
+            return 0;
+        }
+
+        InitialFilePath = args.FirstOrDefault(a => !a.StartsWith('-') && System.IO.File.Exists(a));
+        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        return 0;
+    }
+
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()

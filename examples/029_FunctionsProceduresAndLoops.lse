@@ -1,0 +1,38 @@
+{ Example 029: User FUNCTION, PROCEDURE, IF-THEN-ELSE, REPEAT-UNTIL & CALL }
+"Demonstrates EES Ch. 5 procedural programming & implicit procedure solving"
+
+FUNCTION Factorial_Loop(N)
+    F := 1
+    k := N
+    REPEAT
+        F := F * k
+        k := k - 1
+    UNTIL (k <= 1)
+    Factorial_Loop := F
+END
+
+FUNCTION PieceWise(x, y)
+    IF (x < y) AND (y <> 0) THEN
+        a := x / y
+        b := x * y
+        IF (x < 0) THEN
+            a := -a
+            b := -b
+        ENDIF
+    ELSE
+        a := x * y
+        b := x / y
+    ENDIF
+    PieceWise := a + b
+END
+
+{ Implicit procedure solve directly from EES-manual.pdf Chapter 5, p. 145 }
+PROCEDURE SolveImplicit(X, Y : R1, R2)
+    R1 := X^3 + Y^2 - 66
+    R2 := X / Y - 1.23456
+END
+
+fact5 = Factorial_Loop(5)
+g_val = PieceWise(-3, 4)
+CALL SolveImplicit(X_sol, Y_sol : 0, 0)
+{$GUESS X_sol=3.5, Y_sol=3.0}

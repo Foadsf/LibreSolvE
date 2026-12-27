@@ -9,6 +9,7 @@ namespace LibreSolvE.Core.Ast;
 public class DirectiveNode : StatementNode
 {
     public string DirectiveText { get; }
+    public string Text => DirectiveText;
 
     public DirectiveNode(string directiveText)
     {

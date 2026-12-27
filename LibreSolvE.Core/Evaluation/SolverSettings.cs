@@ -4,49 +4,34 @@ using System.Collections.Generic;
 
 namespace LibreSolvE.Core.Evaluation;
 
-/// <summary>
-/// Enum representing the available numerical solvers
-/// </summary>
 public enum SolverType
 {
-    NelderMead,       // Derivative-free simplex method
-    LevenbergMarquardt // Gradient-based, efficient for least-squares problems
+    HybridNewton,       // Default: Tarjan SCC block decomposition + Damped Newton-Raphson / LM
+    LevenbergMarquardt, // Gradient-based LM
+    NelderMead          // Derivative-free simplex method
 }
 
-/// <summary>
-/// Settings and configuration for the equation solver
-/// </summary>
 public class SolverSettings
 {
-    // Solver algorithm selection
-    public SolverType SolverType { get; set; } = SolverType.NelderMead;
-
-    // Convergence criteria
-    public double Tolerance { get; set; } = 1e-6;
+    public SolverType SolverType { get; set; } = SolverType.HybridNewton;
+    public double Tolerance { get; set; } = 1e-9;
     public int MaxIterations { get; set; } = 1000;
 
-    // Variable bounds and initial guesses
-    private Dictionary<string, VariableSettings> _variableSettings =
-        new Dictionary<string, VariableSettings>(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, VariableSettings> _variableSettings =
+        new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Get settings for a specific variable
-    /// </summary>
+    public IReadOnlyDictionary<string, VariableSettings> AllVariableSettings => _variableSettings;
+
     public VariableSettings GetVariableSettings(string variableName)
     {
         if (!_variableSettings.TryGetValue(variableName, out var settings))
         {
-            // Create default settings for this variable
             settings = new VariableSettings();
             _variableSettings[variableName] = settings;
         }
-
         return settings;
     }
 
-    /// <summary>
-    /// Set the initial guess value for a variable
-    /// </summary>
     public void SetGuessValue(string variableName, double guessValue)
     {
         var settings = GetVariableSettings(variableName);
@@ -54,61 +39,49 @@ public class SolverSettings
         settings.HasGuessValue = true;
     }
 
-    /// <summary>
-    /// Set bounds for a variable
-    /// </summary>
     public void SetBounds(string variableName, double? lowerBound, double? upperBound)
     {
         var settings = GetVariableSettings(variableName);
-
-        if (lowerBound.HasValue)
-        {
-            settings.LowerBound = lowerBound.Value;
-            settings.HasLowerBound = true;
-        }
-
-        if (upperBound.HasValue)
-        {
-            settings.UpperBound = upperBound.Value;
-            settings.HasUpperBound = true;
-        }
+        if (lowerBound.HasValue) { settings.LowerBound = lowerBound.Value; settings.HasLowerBound = true; }
+        if (upperBound.HasValue) { settings.UpperBound = upperBound.Value; settings.HasUpperBound = true; }
     }
 
-    /// <summary>
-    /// Check if a variable has an initial guess value set
-    /// </summary>
     public bool HasGuessValue(string variableName)
-    {
-        return _variableSettings.TryGetValue(variableName, out var settings) && settings.HasGuessValue;
-    }
+        => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue;
 
-    /// <summary>
-    /// Get the initial guess value for a variable
-    /// </summary>
     public double GetGuessValue(string variableName, double defaultValue = 1.0)
-    {
-        if (_variableSettings.TryGetValue(variableName, out var settings) && settings.HasGuessValue)
-        {
-            return settings.GuessValue;
-        }
+        => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : defaultValue;
 
-        return defaultValue;
+    public SolverSettings Clone()
+    {
+        var copy = new SolverSettings
+        {
+            SolverType = SolverType,
+            Tolerance = Tolerance,
+            MaxIterations = MaxIterations
+        };
+        foreach (var kvp in _variableSettings)
+        {
+            copy._variableSettings[kvp.Key] = new VariableSettings
+            {
+                GuessValue = kvp.Value.GuessValue,
+                HasGuessValue = kvp.Value.HasGuessValue,
+                LowerBound = kvp.Value.LowerBound,
+                HasLowerBound = kvp.Value.HasLowerBound,
+                UpperBound = kvp.Value.UpperBound,
+                HasUpperBound = kvp.Value.HasUpperBound
+            };
+        }
+        return copy;
     }
 }
 
-/// <summary>
-/// Settings for a specific variable in the solver
-/// </summary>
 public class VariableSettings
 {
-    // Initial guess value
     public double GuessValue { get; set; } = 1.0;
-    public bool HasGuessValue { get; set; } = false;
-
-    // Bounds
+    public bool HasGuessValue { get; set; }
     public double LowerBound { get; set; } = double.MinValue;
-    public bool HasLowerBound { get; set; } = false;
-
+    public bool HasLowerBound { get; set; }
     public double UpperBound { get; set; } = double.MaxValue;
-    public bool HasUpperBound { get; set; } = false;
+    public bool HasUpperBound { get; set; }
 }

@@ -1,32 +1,47 @@
 // LibreSolvE.Core/Evaluation/ExpressionEvaluatorVisitor.cs
-using Antlr4.Runtime.Misc;
-using LibreSolvE.Core.Ast;
-using LibreSolvE.Core.Parsing; // Assuming EesParser is here for any direct use (though not typical in evaluator)
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using UnitsNet;
-using UnitsNet.Units;
-using System.Linq; // For LINQ methods if used in function implementations
+using System.Linq;
+using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.Properties;
+using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.Evaluation;
 
-// Custom exception to signal that an expression isn't constant due to an undefined variable (for IsConstantValue)
 public class VariableNotConstantException : InvalidOperationException
 {
     public VariableNotConstantException(string message) : base(message) { }
 }
 
+public sealed class EesUserAbortException : InvalidOperationException
+{
+    public EesUserAbortException(string message) : base(message) { }
+}
+
+/// <summary>
+/// Evaluates canonical EES expressions, array accesses/ranges, SUM/PRODUCT series,
+/// user-defined FUNCTION bodies, thermophysical properties, unit conversions,
+/// lookup table interpolation, and boolean conditions.
+/// </summary>
 public class ExpressionEvaluatorVisitor
 {
     private readonly VariableStore _variableStore;
     private readonly FunctionRegistry _functionRegistry;
     private readonly StatementExecutor? _statementExecutor;
-    private bool _warningsAsErrors = false;
+    private bool _warningsAsErrors;
+    private bool _evaluationUsedNonExplicitVariable;
 
-    private bool _evaluationUsedNonExplicitVariable = false; // This flag is crucial
+    public Dictionary<string, FunctionDefNode> UserFunctions { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ProcedureDefNode> UserProcedures { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public LookupTableStore LookupTables { get; set; } = new();
 
-    public ExpressionEvaluatorVisitor(VariableStore variableStore, FunctionRegistry functionRegistry, StatementExecutor? statementExecutor, bool warningsAsErrors = false)
+    public ExpressionEvaluatorVisitor(
+        VariableStore variableStore,
+        FunctionRegistry functionRegistry,
+        StatementExecutor? statementExecutor,
+        bool warningsAsErrors = false)
     {
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
@@ -36,15 +51,18 @@ public class ExpressionEvaluatorVisitor
 
     public bool GetWarningsAsErrors() => _warningsAsErrors;
     public void SetWarningsAsErrors(bool value) => _warningsAsErrors = value;
+    public void ResetEvaluationDependencyFlag() => _evaluationUsedNonExplicitVariable = false;
+    public bool DidEvaluationUseNonExplicitVariable() => _evaluationUsedNonExplicitVariable;
 
-    public void ResetEvaluationDependencyFlag()
+    public string ResolveArrayName(ArrayAccessNode arr)
     {
-        _evaluationUsedNonExplicitVariable = false;
-    }
-
-    public bool DidEvaluationUseNonExplicitVariable()
-    {
-        return _evaluationUsedNonExplicitVariable;
+        var idxParts = new List<string>(arr.Indices.Count);
+        foreach (var idxExpr in arr.Indices)
+        {
+            double v = Evaluate(idxExpr);
+            idxParts.Add(((int)Math.Round(v)).ToString(CultureInfo.InvariantCulture));
+        }
+        return $"{arr.BaseName}[{string.Join(",", idxParts)}]";
     }
 
     public double Evaluate(ExpressionNode node)
@@ -53,130 +71,562 @@ public class ExpressionEvaluatorVisitor
         {
             case NumberNode num:
                 return num.Value;
+
             case VariableNode varNode:
-                // If this variable is NOT explicitly set by user OR solved by a previous step,
-                // then this evaluation is relying on a guess or default.
-                if (!_variableStore.IsExplicitlySet(varNode.Name) &&
-                    !_variableStore.IsSolvedSet(varNode.Name))
-                {
+                if (!_variableStore.IsExplicitlySet(varNode.Name) && !_variableStore.IsSolvedSet(varNode.Name))
                     _evaluationUsedNonExplicitVariable = true;
-                    // Log if in a generally strict mode (warningsAsErrors) but don't throw here for IsConstantValue logic
-                    if (_warningsAsErrors)
-                    {
-                        // This warning is now more general if warningsAsErrors is true for other reasons
-                        // Console.WriteLine($"Warning (Evaluator): Variable '{varNode.Name}' accessed using guess/default during strict evaluation.");
-                    }
-                }
-                return _variableStore.GetVariable(varNode.Name); // Always returns a value (guess/default if not set)
+                return _variableStore.GetVariable(varNode.Name);
+
+            case ArrayAccessNode arrNode:
+            {
+                string elemName = ResolveArrayName(arrNode);
+                if (!_variableStore.IsExplicitlySet(elemName) && !_variableStore.IsSolvedSet(elemName))
+                    _evaluationUsedNonExplicitVariable = true;
+                return _variableStore.GetVariable(elemName);
+            }
+
+            case UnaryOperationNode unOp:
+            {
+                double v = Evaluate(unOp.Operand);
+                return unOp.Operator == UnaryOperator.Minus ? -v : v;
+            }
+
             case BinaryOperationNode binOp:
                 return EvaluateBinaryOperation(binOp);
+
             case FunctionCallNode funcCall:
                 return EvaluateFunctionCall(funcCall);
+
+            case ComparisonNode cmp:
+                return EvaluateCondition(cmp) ? 1.0 : 0.0;
+
+            case LogicalBinaryNode logBin:
+                return EvaluateCondition(logBin) ? 1.0 : 0.0;
+
+            case LogicalNotNode logNot:
+                return EvaluateCondition(logNot) ? 1.0 : 0.0;
+
             default:
                 throw new NotImplementedException($"Evaluation not implemented for AST node type: {node?.GetType().Name}");
         }
     }
 
+    public string EvaluateString(ExpressionNode node)
+    {
+        switch (node)
+        {
+            case StringLiteralNode sl:
+                return sl.Value;
+            case VariableNode v:
+                if (_variableStore.HasStringVariable(v.Name))
+                    return _variableStore.GetStringVariable(v.Name);
+                return v.Name;
+            case BinaryOperationNode b when b.Operator == BinaryOperator.Concat:
+                return EvaluateString(b.Left) + EvaluateString(b.Right);
+            case FunctionCallNode fn:
+            {
+                string n = fn.FunctionName.ToUpperInvariant();
+                if (n == "CONCAT$" && fn.Arguments.Count == 2)
+                    return EvaluateString(fn.Arguments[0]) + EvaluateString(fn.Arguments[1]);
+                if (n == "LOWER$" && fn.Arguments.Count == 1)
+                    return EvaluateString(fn.Arguments[0]).ToLowerInvariant();
+                if (n == "UPPER$" && fn.Arguments.Count == 1)
+                    return EvaluateString(fn.Arguments[0]).ToUpperInvariant();
+                if (n == "STRING$" && fn.Arguments.Count >= 1)
+                    return Evaluate(fn.Arguments[0]).ToString("G6", CultureInfo.InvariantCulture);
+                break;
+            }
+        }
+        return Evaluate(node).ToString("G10", CultureInfo.InvariantCulture);
+    }
+
+    public bool EvaluateCondition(ExpressionNode cond)
+    {
+        switch (cond)
+        {
+            case ComparisonNode cmp:
+            {
+                // String comparison if either operand is a string literal or string variable
+                bool isStr = IsStringExpr(cmp.Left) || IsStringExpr(cmp.Right);
+                if (isStr)
+                {
+                    int c = string.Compare(EvaluateString(cmp.Left), EvaluateString(cmp.Right), StringComparison.OrdinalIgnoreCase);
+                    return cmp.Operator switch
+                    {
+                        ComparisonOperator.Equal => c == 0,
+                        ComparisonOperator.NotEqual => c != 0,
+                        ComparisonOperator.Less => c < 0,
+                        ComparisonOperator.Greater => c > 0,
+                        ComparisonOperator.LessOrEqual => c <= 0,
+                        ComparisonOperator.GreaterOrEqual => c >= 0,
+                        _ => false
+                    };
+                }
+                double l = Evaluate(cmp.Left);
+                double r = Evaluate(cmp.Right);
+                double tol = 1e-12 * Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
+                return cmp.Operator switch
+                {
+                    ComparisonOperator.Equal => Math.Abs(l - r) <= tol,
+                    ComparisonOperator.NotEqual => Math.Abs(l - r) > tol,
+                    ComparisonOperator.Less => l < r,
+                    ComparisonOperator.Greater => l > r,
+                    ComparisonOperator.LessOrEqual => l <= r + tol,
+                    ComparisonOperator.GreaterOrEqual => l >= r - tol,
+                    _ => false
+                };
+            }
+            case LogicalBinaryNode lb:
+                return lb.Operator == LogicalOperator.And
+                    ? EvaluateCondition(lb.Left) && EvaluateCondition(lb.Right)
+                    : EvaluateCondition(lb.Left) || EvaluateCondition(lb.Right);
+
+            case LogicalNotNode ln:
+                return !EvaluateCondition(ln.Operand);
+
+            default:
+                return Math.Abs(Evaluate(cond)) > 1e-15;
+        }
+    }
+
+    private bool IsStringExpr(ExpressionNode n)
+        => n is StringLiteralNode
+        || (n is VariableNode v && (v.Name.EndsWith('$') || _variableStore.HasStringVariable(v.Name)))
+        || (n is BinaryOperationNode b && b.Operator == BinaryOperator.Concat);
+
     private double EvaluateBinaryOperation(BinaryOperationNode binOp)
     {
-        double leftVal = Evaluate(binOp.Left);   // These will set _evaluationUsedNonExplicitVariable if applicable
-        double rightVal = Evaluate(binOp.Right); // to their respective sub-expressions.
+        double leftVal = Evaluate(binOp.Left);
+        double rightVal = Evaluate(binOp.Right);
 
         return binOp.Operator switch
         {
             BinaryOperator.Add => leftVal + rightVal,
             BinaryOperator.Subtract => leftVal - rightVal,
             BinaryOperator.Multiply => leftVal * rightVal,
-            BinaryOperator.Divide => rightVal == 0
-                                   ? throw new DivideByZeroException($"Division by zero: {binOp.Left} / {binOp.Right} (evaluating to {leftVal} / {rightVal})")
-                                   : leftVal / rightVal,
+            BinaryOperator.Divide => rightVal == 0.0
+                ? throw new DivideByZeroException($"Division by zero evaluating {binOp.Left} / {binOp.Right}.")
+                : leftVal / rightVal,
             BinaryOperator.Power => Math.Pow(leftVal, rightVal),
-            _ => throw new NotImplementedException($"Operator not implemented: {binOp.Operator}"),
+            _ => throw new NotImplementedException($"Operator '{binOp.Operator}' not implemented for numeric evaluation.")
         };
     }
 
     private double EvaluateFunctionCall(FunctionCallNode funcCall)
     {
-        if (string.Equals(funcCall.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+        string fnUpper = funcCall.FunctionName.ToUpperInvariant();
+
+        // 1. INTEGRAL (handled by ODE orchestrator)
+        if (fnUpper == "INTEGRAL")
         {
-            // INTEGRAL means the expression is definitely not a simple constant for assignment.
             _evaluationUsedNonExplicitVariable = true;
-            // If called outside IsConstantValue (i.e., _warningsAsErrors is false), it's an error.
-            if (!_warningsAsErrors && _statementExecutor == null) // Check if we're in a context that can handle INTEGRAL
-            {
-                throw new InvalidOperationException("INTEGRAL function called outside of orchestrated ODE solving context.");
-            }
-            // For IsConstantValue, setting the flag is enough. Return a placeholder.
-            // For actual execution by StatementExecutor, it won't call Evaluate on INTEGRAL this way.
-            return 0;
+            if (!_warningsAsErrors && _statementExecutor == null)
+                throw new InvalidOperationException("INTEGRAL called outside ODE solver context.");
+            return 0.0;
         }
-        // CONVERT was missing its own branch here and fell through to "Regular functions" below,
-        // which tries to Evaluate() its string-literal arguments as numeric expressions and then
-        // hits FunctionRegistry's CONVERT stub (an unconditional NotImplementedException). The
-        // real implementation, ConvertUnits(), already existed and was simply never called.
-        else if (string.Equals(funcCall.FunctionName, "CONVERT", StringComparison.OrdinalIgnoreCase))
-        {
-            return ConvertUnits(((StringLiteralNode)funcCall.Arguments[0]).Value, ((StringLiteralNode)funcCall.Arguments[1]).Value);
-        }
-        else if (string.Equals(funcCall.FunctionName, "CONVERTTEMP", StringComparison.OrdinalIgnoreCase))
-        {
-            // ... (argument checks as before) ...
-            double valueToConvert = Evaluate(funcCall.Arguments[2]); // This Evaluate call will set the flag if needed
-            return ConvertTemperature(((StringLiteralNode)funcCall.Arguments[0]).Value, ((StringLiteralNode)funcCall.Arguments[1]).Value, valueToConvert);
-        }
-        else // Regular functions
-        {
-            double[] argValues = new double[funcCall.Arguments.Count];
-            for (int i = 0; i < funcCall.Arguments.Count; i++)
-            {
-                argValues[i] = Evaluate(funcCall.Arguments[i]); // This will set the flag if any argument is non-explicit
-            }
-            return _functionRegistry.EvaluateFunction(funcCall.FunctionName, argValues);
-        }
-    }
 
-    private double ConvertUnits(string fromUnitStr, string toUnitStr)
-    {
-        Console.WriteLine($"Debug: CONVERT Attempt: From='{fromUnitStr}', To='{toUnitStr}'");
-        try
+        // 2. INTEGRALVALUE(t, 'X')
+        if (fnUpper == "INTEGRALVALUE" && funcCall.Arguments.Count == 2)
         {
-            (Enum fromUnitEnum, QuantityInfo fromInfo) = UnitParser.ParseUnitString(fromUnitStr);
-            (Enum toUnitEnum, QuantityInfo toInfo) = UnitParser.ParseUnitString(toUnitStr);
+            double tQuery = Evaluate(funcCall.Arguments[0]);
+            string varName = ExtractIdentifierOrString(funcCall.Arguments[1]);
+            if (_statementExecutor != null)
+                return _statementExecutor.LookupIntegralValue(tQuery, varName);
+            throw new InvalidOperationException("INTEGRALVALUE requires an active $IntegralTable.");
+        }
 
-            if (fromInfo.Name != toInfo.Name && !(fromInfo.Name == "Dimensionless" || toInfo.Name == "Dimensionless"))
+        // 3. CONVERT('from', 'to') OR CONVERT(ft^2/s^2, Btu/lbm)
+        if (fnUpper == "CONVERT")
+        {
+            if (funcCall.Arguments.Count != 2)
+                throw new ArgumentException("CONVERT requires exactly 2 unit arguments.");
+            string fromStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[0])
+                ?? throw new ArgumentException("Invalid source unit in CONVERT.");
+            string toStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[1])
+                ?? throw new ArgumentException("Invalid target unit in CONVERT.");
+            return DimensionalUnits.ConvertFactor(fromStr, toStr);
+        }
+
+        // 4. CONVERTTEMP('from', 'to', value) OR CONVERTTEMP(C, F, value)
+        if (fnUpper == "CONVERTTEMP")
+        {
+            if (funcCall.Arguments.Count != 3)
+                throw new ArgumentException("CONVERTTEMP requires 3 arguments: (fromUnit, toUnit, value).");
+            string fromStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[0])
+                ?? throw new ArgumentException("Invalid source unit in CONVERTTEMP.");
+            string toStr = UnitChecker.ExtractUnitArgText(funcCall.Arguments[1])
+                ?? throw new ArgumentException("Invalid target unit in CONVERTTEMP.");
+            double val = Evaluate(funcCall.Arguments[2]);
+            return DimensionalUnits.ConvertTemperature(fromStr, toStr, val);
+        }
+
+        // 5. UNITSYSTEM('SI')
+        if (fnUpper == "UNITSYSTEM" && funcCall.Arguments.Count == 1)
+        {
+            string query = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            return _functionRegistry.UnitSystem.MatchesQuery(query) ? 1.0 : 0.0;
+        }
+
+        // 6. SUM / PRODUCT with series form: SUM(expr, i=start, end)
+        if ((fnUpper == "SUM" || fnUpper == "PRODUCT") &&
+            funcCall.Arguments.Count == 3 &&
+            funcCall.Arguments[1] is NamedArgNode seriesStart)
+        {
+            return EvaluateSeries(fnUpper == "SUM", funcCall.Arguments[0], seriesStart.Name, seriesStart.Value, funcCall.Arguments[2]);
+        }
+
+        // 7. String utility returning number
+        if (fnUpper == "STRLEN" && funcCall.Arguments.Count == 1)
+            return EvaluateString(funcCall.Arguments[0]).Length;
+
+        // 8. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
+        if (ThermophysicalProperties.IsPropertyFunction(funcCall.FunctionName))
+            return EvaluateThermophysicalCall(funcCall);
+
+        // 9. Lookup / Interpolate / Differentiate / NTableRuns
+        if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE" or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL")
+            return EvaluateLookupCall(fnUpper, funcCall);
+
+        // 10. User-defined FUNCTION
+        if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
+            return ExecuteUserFunction(userFn, funcCall.Arguments);
+
+        // 11. Built-in functions (expanding any ArrayRangeNode like MAX(err[1..M]) or SUM(X[1..N]))
+        var expandedArgs = new List<double>();
+        foreach (var arg in funcCall.Arguments)
+        {
+            if (arg is ArrayRangeNode range)
             {
-                if (!fromInfo.BaseDimensions.Equals(toInfo.BaseDimensions))
+                int s = (int)Math.Round(Evaluate(range.Start));
+                int e = (int)Math.Round(Evaluate(range.End));
+                for (int idx = s; idx <= e; idx++)
                 {
-                    throw new ArgumentException($"Units are not compatible for conversion: '{fromUnitStr}' ({fromInfo.Name}, Dim: {fromInfo.BaseDimensions}) and '{toUnitStr}' ({toInfo.Name}, Dim: {toInfo.BaseDimensions}).");
+                    string elemName = $"{range.BaseName}[{idx}]";
+                    if (!_variableStore.IsExplicitlySet(elemName) && !_variableStore.IsSolvedSet(elemName))
+                        _evaluationUsedNonExplicitVariable = true;
+                    expandedArgs.Add(_variableStore.GetVariable(elemName));
                 }
             }
-
-            // UnitsNet.QuantityValue does not implement IConvertible, so
-            // Convert.ToDouble(toQuantity.Value, ...) throws InvalidCastException
-            // on every call. IQuantity.As(unit) returns the numeric value in the
-            // target unit directly and is the idiomatic UnitsNet API for this.
-            IQuantity fromQuantity = Quantity.From(1.0, fromUnitEnum);
-            return fromQuantity.As(toUnitEnum);
+            else
+            {
+                expandedArgs.Add(Evaluate(arg));
+            }
         }
-        catch (UnitsNet.UnitNotFoundException ex) { throw new ArgumentException($"Unit error in CONVERT function: {ex.Message}", ex); }
-        catch (Exception ex) { throw new InvalidOperationException($"Error during CONVERT from '{fromUnitStr}' to '{toUnitStr}'. Details: {ex.Message}", ex); }
+        return _functionRegistry.EvaluateFunction(funcCall.FunctionName, expandedArgs.ToArray());
     }
 
-    private double ConvertTemperature(string fromUnitStr, string toUnitStr, double valueToConvert)
+    private double EvaluateSeries(bool isSum, ExpressionNode body, string idxVar, ExpressionNode startExpr, ExpressionNode endExpr)
     {
-        Console.WriteLine($"Debug: CONVERTTEMP Attempt: From='{fromUnitStr}', To='{toUnitStr}', Value={valueToConvert}");
+        int start = (int)Math.Round(Evaluate(startExpr));
+        int end = (int)Math.Round(Evaluate(endExpr));
+
+        bool hadOld = _variableStore.HasVariable(idxVar);
+        double oldVal = hadOld ? _variableStore.GetVariable(idxVar) : 0.0;
+        bool oldExplicit = _variableStore.IsUserExplicitlySet(idxVar);
+
+        double acc = isSum ? 0.0 : 1.0;
         try
         {
-            TemperatureUnit fromTempUnit = Temperature.ParseUnit(fromUnitStr, CultureInfo.InvariantCulture);
-            TemperatureUnit toTempUnit = Temperature.ParseUnit(toUnitStr, CultureInfo.InvariantCulture);
-            Temperature temp = Temperature.From(valueToConvert, fromTempUnit);
-            return temp.ToUnit(toTempUnit).Value;
+            for (int i = start; i <= end; i++)
+            {
+                _variableStore.SetVariable(idxVar, i);
+                double term = Evaluate(body);
+                acc = isSum ? acc + term : acc * term;
+            }
+            return acc;
         }
-        catch (UnitsNet.UnitNotFoundException ex) { throw new ArgumentException($"Temperature unit error in CONVERTTEMP: {ex.Message}", ex); }
-        catch (Exception ex) { throw new InvalidOperationException($"Error during CONVERTTEMP from '{fromUnitStr}' to '{toUnitStr}' for value {valueToConvert}. Details: {ex.Message}", ex); }
+        finally
+        {
+            if (hadOld)
+            {
+                if (oldExplicit) _variableStore.SetVariable(idxVar, oldVal);
+                else _variableStore.SetSolvedVariable(idxVar, oldVal);
+            }
+            else
+            {
+                _variableStore.RemoveVariable(idxVar);
+            }
+        }
     }
 
-    // Optional: Placeholder for CheckUnitCompatibility if you re-introduce it
-    // private void CheckUnitCompatibility(ExpressionNode leftNode, ExpressionNode rightNode) { /* ... */ }
-    // private string GetNodeUnitString(ExpressionNode node) { /* ... */ }
+    private double EvaluateThermophysicalCall(FunctionCallNode funcCall)
+    {
+        if (funcCall.Arguments.Count < 1)
+            throw new ArgumentException($"Thermophysical function '{funcCall.FunctionName}' requires a fluid name as first argument.");
+
+        string fluid = ExtractIdentifierOrString(funcCall.Arguments[0]);
+        var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 1; i < funcCall.Arguments.Count; i++)
+        {
+            if (funcCall.Arguments[i] is NamedArgNode na)
+            {
+                named[na.Name] = Evaluate(na.Value);
+            }
+            else
+            {
+                throw new ArgumentException(
+                    $"Thermophysical function '{funcCall.FunctionName}' expects named arguments like T=100, P=101.325 (got '{funcCall.Arguments[i]}').");
+            }
+        }
+        return ThermophysicalProperties.Evaluate(funcCall.FunctionName, fluid, named, _functionRegistry.UnitSystem);
+    }
+
+    private double EvaluateLookupCall(string fnUpper, FunctionCallNode funcCall)
+    {
+        if (fnUpper == "NTABLERUNS")
+        {
+            string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
+            return LookupTables.GetRowCount(tbl);
+        }
+        if (fnUpper == "LOOKUP")
+        {
+            if (funcCall.Arguments.Count == 2)
+                return LookupTables.Lookup("Lookup", Evaluate(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]));
+            if (funcCall.Arguments.Count == 3)
+                return LookupTables.Lookup(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2]));
+        }
+        if (fnUpper is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE")
+        {
+            int order = fnUpper == "INTERPOLATE1" ? 1 : fnUpper == "INTERPOLATE2" ? 2 : 3;
+            bool deriv = fnUpper == "DIFFERENTIATE";
+            if (funcCall.Arguments.Count == 4 && funcCall.Arguments[3] is NamedArgNode na4)
+            {
+                string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
+                string yCol = ExtractIdentifierOrString(funcCall.Arguments[1]);
+                string xCol = ExtractIdentifierOrString(funcCall.Arguments[2]);
+                double xVal = Evaluate(na4.Value);
+                return deriv
+                    ? LookupTables.Differentiate(tbl, yCol, xCol, xVal)
+                    : LookupTables.Interpolate(tbl, yCol, xCol, xVal, order);
+            }
+            if (funcCall.Arguments.Count == 3 && funcCall.Arguments[2] is NamedArgNode na3)
+            {
+                string yCol = ExtractIdentifierOrString(funcCall.Arguments[0]);
+                string xCol = ExtractIdentifierOrString(funcCall.Arguments[1]);
+                double xVal = Evaluate(na3.Value);
+                return deriv
+                    ? LookupTables.Differentiate("Lookup", yCol, xCol, xVal)
+                    : LookupTables.Interpolate("Lookup", yCol, xCol, xVal, order);
+            }
+        }
+        throw new ArgumentException($"Invalid arguments to '{funcCall.FunctionName}'.");
+    }
+
+    private string ExtractColumnRef(ExpressionNode arg)
+        => arg is StringLiteralNode sl ? sl.Value : ((int)Math.Round(Evaluate(arg))).ToString(CultureInfo.InvariantCulture);
+
+    private string ExtractIdentifierOrString(ExpressionNode arg)
+    {
+        return arg switch
+        {
+            StringLiteralNode sl => sl.Value,
+            VariableNode v when _variableStore.HasStringVariable(v.Name) => _variableStore.GetStringVariable(v.Name),
+            VariableNode v => v.Name,
+            _ => EvaluateString(arg)
+        };
+    }
+
+    // --- Procedural execution for user FUNCTION and PROCEDURE bodies ---
+
+    public double ExecuteUserFunction(FunctionDefNode fn, IReadOnlyList<ExpressionNode> argExprs)
+    {
+        if (argExprs.Count != fn.Parameters.Count)
+            throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
+
+        var localStore = new VariableStore();
+        for (int i = 0; i < fn.Parameters.Count; i++)
+        {
+            if (fn.Parameters[i].EndsWith('$'))
+                localStore.SetStringVariable(fn.Parameters[i], EvaluateString(argExprs[i]));
+            else
+                localStore.SetVariable(fn.Parameters[i], Evaluate(argExprs[i]));
+        }
+
+        var localEval = CreateChildEvaluator(localStore);
+        localEval.ExecuteProceduralBlock(fn.Body);
+
+        if (!localStore.HasVariable(fn.Name))
+            throw new InvalidOperationException($"Function '{fn.Name}' completed without assigning a return value to '{fn.Name}'.");
+        return localStore.GetVariable(fn.Name);
+    }
+
+    public double[] ExecuteUserProcedure(ProcedureDefNode proc, double[] inputVals)
+    {
+        if (inputVals.Length != proc.Inputs.Count)
+            throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
+
+        var localStore = new VariableStore();
+        for (int i = 0; i < proc.Inputs.Count; i++)
+            localStore.SetVariable(proc.Inputs[i], inputVals[i]);
+
+        var localEval = CreateChildEvaluator(localStore);
+        localEval.ExecuteProceduralBlock(proc.Body);
+
+        var outputs = new double[proc.Outputs.Count];
+        for (int i = 0; i < proc.Outputs.Count; i++)
+        {
+            if (!localStore.HasVariable(proc.Outputs[i]))
+                throw new InvalidOperationException($"Procedure '{proc.Name}' did not assign output '{proc.Outputs[i]}'.");
+            outputs[i] = localStore.GetVariable(proc.Outputs[i]);
+        }
+        return outputs;
+    }
+
+    private ExpressionEvaluatorVisitor CreateChildEvaluator(VariableStore localStore)
+    {
+        var child = new ExpressionEvaluatorVisitor(localStore, _functionRegistry, _statementExecutor, _warningsAsErrors)
+        {
+            LookupTables = LookupTables
+        };
+        foreach (var kvp in UserFunctions) child.UserFunctions[kvp.Key] = kvp.Value;
+        foreach (var kvp in UserProcedures) child.UserProcedures[kvp.Key] = kvp.Value;
+        return child;
+    }
+
+    private void ExecuteProceduralBlock(List<StatementNode> statements)
+    {
+        // Flatten labeled statements and build label jump table
+        var flat = new List<StatementNode>();
+        var labels = new Dictionary<int, int>();
+        foreach (var stmt in statements)
+        {
+            if (stmt is LabeledStatementNode lbl)
+            {
+                labels[lbl.Label] = flat.Count;
+                flat.Add(lbl.Statement);
+            }
+            else
+            {
+                flat.Add(stmt);
+            }
+        }
+
+        int pc = 0;
+        int guard = 0;
+        const int MaxSteps = 100_000;
+
+        while (pc < flat.Count)
+        {
+            if (++guard > MaxSteps)
+                throw new InvalidOperationException("Infinite loop detected in FUNCTION/PROCEDURE (exceeded 100,000 steps).");
+
+            var s = flat[pc];
+            switch (s)
+            {
+                case AssignmentNode assign:
+                {
+                    if (assign.Target is VariableNode v && v.Name.EndsWith('$'))
+                        _variableStore.SetStringVariable(v.Name, EvaluateString(assign.RightHandSide));
+                    else if (assign.Target is ArrayAccessNode arr)
+                        _variableStore.SetVariable(ResolveArrayName(arr), Evaluate(assign.RightHandSide));
+                    else
+                        _variableStore.SetVariable(assign.Variable.Name, Evaluate(assign.RightHandSide));
+                    pc++;
+                    break;
+                }
+
+                case IfStatementNode ifStmt:
+                {
+                    var branch = EvaluateCondition(ifStmt.Condition) ? ifStmt.ThenBody : ifStmt.ElseBody;
+                    if (branch.Count == 1 && branch[0] is GotoStatementNode g && labels.TryGetValue(g.TargetLabel, out int tgt))
+                    {
+                        pc = tgt;
+                    }
+                    else if (branch.Count == 1 && branch[0] is ReturnStatementNode)
+                    {
+                        return;
+                    }
+                    else
+                    {
+                        ExecuteProceduralBlock(branch);
+                        pc++;
+                    }
+                    break;
+                }
+
+                case RepeatUntilNode rep:
+                {
+                    int repGuard = 0;
+                    do
+                    {
+                        if (++repGuard > MaxSteps)
+                            throw new InvalidOperationException("Infinite REPEAT..UNTIL loop detected.");
+                        ExecuteProceduralBlock(rep.Body);
+                    } while (!EvaluateCondition(rep.Condition));
+                    pc++;
+                    break;
+                }
+
+                case DuplicateNode dup:
+                {
+                    int start = (int)Math.Round(Evaluate(dup.Start));
+                    int end = (int)Math.Round(Evaluate(dup.End));
+                    for (int i = start; i <= end; i++)
+                    {
+                        _variableStore.SetVariable(dup.IndexVar, i);
+                        ExecuteProceduralBlock(dup.Body);
+                    }
+                    pc++;
+                    break;
+                }
+
+                case GotoStatementNode go:
+                {
+                    if (!labels.TryGetValue(go.TargetLabel, out int targetPc))
+                        throw new InvalidOperationException($"GOTO target label {go.TargetLabel} not found.");
+                    pc = targetPc;
+                    break;
+                }
+
+                case ReturnStatementNode:
+                    return;
+
+                case CallStatementNode call:
+                {
+                    ExecuteProceduralCall(call);
+                    pc++;
+                    break;
+                }
+
+                default:
+                    pc++;
+                    break;
+            }
+        }
+    }
+
+    private void ExecuteProceduralCall(CallStatementNode call)
+    {
+        if (string.Equals(call.TargetName, "ERROR", StringComparison.OrdinalIgnoreCase))
+        {
+            string msg = "Calculations halted by CALL ERROR.";
+            if (call.Inputs.Count == 1)
+            {
+                double val = Evaluate(call.Inputs[0]);
+                msg = $"Calculations halted: parameter out of range ({val:G6}).";
+            }
+            else if (call.Inputs.Count >= 2)
+            {
+                string tpl = EvaluateString(call.Inputs[0]);
+                double val = Evaluate(call.Inputs[1]);
+                msg = tpl.Replace("XXX", val.ToString("G6", CultureInfo.InvariantCulture));
+            }
+            throw new EesUserAbortException(msg);
+        }
+
+        if (UserProcedures.TryGetValue(call.TargetName, out var proc))
+        {
+            double[] inVals = call.Inputs.Select(Evaluate).ToArray();
+            double[] outVals = ExecuteUserProcedure(proc, inVals);
+            for (int i = 0; i < Math.Min(outVals.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outVals[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outVals[i]);
+            }
+            return;
+        }
+
+        throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined.");
+    }
 }

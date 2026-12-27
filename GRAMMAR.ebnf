@@ -1,0 +1,139 @@
+(* ==========================================================================
+   LibreSolvE Canonical EES Grammar Specification (ISO/IEC 14977 EBNF)
+   ==========================================================================
+   Normative language specification for LibreSolvE, a strict superset of
+   F-Chart Engineering Equation Solver (EES).
+
+   Primary Sources:
+     - F-Chart EES Manual (1992-2000), Ch. 1 (General Rules), Ch. 2 (Arrays),
+       Ch. 4 (Built-in Functions), Ch. 5 (Functions, Procedures, Modules),
+       Ch. 7 (Directives & Advanced Features).
+     - Klein & Nellis, Appendix G (Numerical Solution to ODEs, Section G.5:
+       Integral, $IntegralTable, $IntegralAutoStep).
+     - Modern EES teaching corpora (MIT 2.60 / MEP 460): inline unquoted
+       [unit] annotations and $UnitSystem directive.
+
+   Superset Invariant (Bidirectional Compatibility):
+     Every non-EES extension (e.g., {$PLOT ...}, {$GUESS ...}, {$BOUNDS ...},
+     {$PARAMETRIC ...}, {$SOLVER ...}) rides strictly inside standard EES
+     comments ({ ... } or " ... "), which real EES ignores. Therefore, any
+     valid LibreSolvE file parses cleanly in real EES.
+
+   Executable realization:
+     LibreSolvE.Core/Grammar/EesLexer.g4
+     LibreSolvE.Core/Grammar/EesParser.g4
+   ========================================================================== *)
+
+ees_file         = { top_level_item } , EOF ;
+
+top_level_item   = function_def
+                 | procedure_def
+                 | subprogram_def
+                 | main_statement ;
+
+(* --- Subroutines (top-level definitions) --- *)
+
+function_def     = "FUNCTION" , identifier , "(" , [ param_list ] , ")" ,
+                   { proc_statement } , "END" ;
+
+procedure_def    = "PROCEDURE" , identifier , "(" , [ param_list ] , ":" , param_list , ")" ,
+                   { proc_statement } , "END" ;
+
+subprogram_def   = ( "SUBPROGRAM" | "MODULE" ) , identifier ,
+                   "(" , [ param_list ] , [ ":" , param_list ] , ")" ,
+                   { main_statement } , "END" ;
+
+param_list       = identifier , { "," , identifier } ;
+
+(* --- Main-scope & Subprogram/Module statements (simultaneous equations) --- *)
+
+main_statement   = duplicate_stmt
+                 | call_stmt
+                 | directive
+                 | explicit_assign_error   (* ':=' rejected at main scope! *)
+                 | equation ;
+
+duplicate_stmt   = "DUPLICATE" , identifier , "=" , expression , "," , expression ,
+                   { main_statement } , "END" ;
+
+call_stmt        = "CALL" , identifier , "(" , [ arg_list ] , [ ":" , arg_list ] , ")" , [ ";" ] ;
+
+equation         = expression , "=" , expression , [ ";" ] ;
+
+(* --- Procedural statements (FUNCTION / PROCEDURE bodies only) --- *)
+
+proc_statement   = [ integer , ":" ] , proc_stmt_body ;
+
+proc_stmt_body   = if_stmt
+                 | repeat_stmt
+                 | proc_duplicate
+                 | proc_simple_stmt ;
+
+proc_simple_stmt = lvalue , ( ":=" | "=" ) , expression , [ ";" ]
+                 | call_stmt
+                 | "GOTO" , integer , [ ";" ]
+                 | "RETURN" , [ ";" ] ;
+
+if_stmt          = "IF" , condition , "THEN" , { proc_statement } ,
+                   [ "ELSE" , { proc_statement } ] , "ENDIF"
+                 | "IF" , condition , "THEN" , proc_simple_stmt ,
+                   [ "ELSE" , proc_simple_stmt ] ;
+
+repeat_stmt      = "REPEAT" , { proc_statement } , "UNTIL" , condition , [ ";" ] ;
+
+proc_duplicate   = "DUPLICATE" , identifier , "=" , expression , "," , expression ,
+                   { proc_statement } , "END" ;
+
+(* --- Boolean Conditions (IF / UNTIL) --- *)
+
+condition        = or_cond ;
+or_cond          = and_cond , { "OR" , and_cond } ;
+and_cond         = not_cond , { "AND" , not_cond } ;
+not_cond         = "NOT" , not_cond | rel_cond ;
+rel_cond         = "(" , condition , ")"
+                 | expression , ( "=" | "<>" | "<" | ">" | "<=" | ">=" ) , expression ;
+
+(* --- Expressions (canonical EES precedence, lowest to highest) --- *)
+
+expression       = concat_expr ;
+concat_expr      = add_expr , { "||" , add_expr } ;
+add_expr         = mul_expr , { ( "+" | "-" ) , mul_expr } ;
+mul_expr         = unary_expr , { ( "*" | "/" ) , unary_expr } ;
+unary_expr       = ( "+" | "-" ) , unary_expr
+                 | power_expr ;
+power_expr       = primary , [ ( "^" | "**" ) , unary_expr ] ;  (* right-assoc; -2^2 = -(2^2) = -4 *)
+
+primary          = number , [ unit_annotation ]
+                 | string_literal
+                 | function_call
+                 | array_range
+                 | array_access
+                 | identifier
+                 | "(" , expression , ")" ;
+
+lvalue           = array_access | identifier ;
+
+array_access     = identifier , "[" , expression , { "," , expression } , "]" ;
+array_range      = identifier , "[" , expression , ".." , expression , "]" ;
+
+function_call    = ( identifier | "IF" ) , "(" , [ call_arg_list ] , ")" ;
+
+call_arg_list    = call_arg , { "," , call_arg } ;
+
+call_arg         = identifier , "=" , expression , "," , expression   (* series: i=1,N *)
+                 | identifier , "=" , expression                      (* named:  T=100 *)
+                 | expression ;                                       (* positional / range *)
+
+(* --- Lexical Tokens (case-insensitive keywords & identifiers) --- *)
+
+identifier       = letter , { letter | digit | "_" } , [ "$" | "#" ] ;
+number           = digits , [ "." , digits ] , [ exponent ]
+                 | "." , digits , [ exponent ] ;
+exponent         = ( "e" | "E" ) , [ "+" | "-" ] , digits ;
+string_literal   = "'" , { "''" | ? any char except ' ? } , "'" ;
+unit_annotation  = "[" , { ? any char except ] or newline ? } , "]" ;  (* ONLY after number *)
+directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
+
+(* Comments (ignored by parser; nested braces allowed; NO // line comments) *)
+comment_brace    = "{" , { comment_brace | ? any char except { or } ? } , "}" ;
+comment_quote    = '"' , { '""' | ? any char except " ? } , '"' ;

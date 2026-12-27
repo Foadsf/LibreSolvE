@@ -1,0 +1,34 @@
+{ Example 027: 1D Fin Heat Conduction PDE via DUPLICATE & Arrays (Pure EES) }
+"Finite-difference 1D steady-state heat conduction with convection using pure EES DUPLICATE loops"
+$UnitSystem SI C kPa kJ mass
+
+{ Geometry & physical properties }
+L = 0.10 [m]          "Fin length"
+k = 200 [W/m-K]       "Thermal conductivity (Aluminum)"
+h_conv = 50 [W/m^2-K] "Convective heat transfer coefficient"
+P_perim = 0.04 [m]    "Fin perimeter"
+A_c = 0.0001 [m^2]    "Cross-sectional area"
+T_base = 100 [C]      "Base temperature"
+T_inf = 25 [C]        "Ambient temperature"
+
+{ Discretization }
+N = 10
+dx = L / (N - 1)
+m2 = h_conv * P_perim / (k * A_c)
+
+{ Boundary conditions }
+T[1] = T_base
+(T[N] - T[N-1]) / dx = 0   { Adiabatic tip }
+
+{ Interior finite-difference equations via pure EES DUPLICATE }
+DUPLICATE i = 2, N-1
+    (T[i-1] - 2*T[i] + T[i+1]) / dx^2 - m2 * (T[i] - T_inf) = 0
+END
+
+{ Analytical fin solution at tip for validation }
+m_fin = SQRT(m2)
+T_tip_analytical = T_inf + (T_base - T_inf) / COSH(m_fin * L)
+T_tip_error = ABS(T[N] - T_tip_analytical)
+T_avg = SUM(T[1..N]) / N
+T_min = MIN(T[1..N])
+T_max = MAX(T[1..N])

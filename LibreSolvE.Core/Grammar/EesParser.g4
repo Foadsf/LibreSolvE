@@ -1,69 +1,168 @@
 // Grammar/EesParser.g4
+// Canonical ANTLR4 Parser for LibreSolvE (strict superset of F-Chart EES)
+// Specification: GRAMMAR.ebnf & COMPATIBILITY.md
 parser grammar EesParser;
 
-// Import tokens from the Lexer
 options { tokenVocab=EesLexer; }
 
 // --- Entry Rule ---
-// An EES file is a sequence of statements
-eesFile : statement* EOF;
+eesFile : topLevelItem* EOF ;
 
-// --- Statements ---
-// For now, only equations and assignments
+topLevelItem
+    : functionDef           # FunctionDefItem
+    | procedureDef          # ProcedureDefItem
+    | subprogramDef         # SubprogramDefItem
+    | statement             # MainStatementItem
+    ;
+
+// --- Subroutine Definitions ---
+functionDef
+    : FUNCTION name=ID LPAREN params=paramList? RPAREN body+=procStatement* END
+    ;
+
+procedureDef
+    : PROCEDURE name=ID LPAREN inputs=paramList? COLON outputs=paramList RPAREN body+=procStatement* END
+    ;
+
+subprogramDef
+    : kind=(SUBPROGRAM | MODULE) name=ID LPAREN inputs=paramList? (COLON outputs=paramList)? RPAREN body+=statement* END
+    ;
+
+paramList
+    : ID (COMMA ID)*
+    ;
+
+// --- Main-Scope & Subprogram/Module Statements ---
 statement
-    : assignment            # AssignmentStatement
-    | equation               # EquationStatement
-    | DIRECTIVE              # DirectiveStatement
-  // PLOT is not a real EES statement (COMPATIBILITY.md Rule 5 -- zero hits
-  // in the manual; EES plotting is GUI-driven). A bare top-level PLOT is
-  // now a genuine syntax error, matching real EES; the LibreSolvE-only
-  // {$PLOT ...} form lives inside a real comment, invisible to this parser
-  // by design, and is extracted separately by PlotDirectiveParser.
-  //| functionDefinition    # FuncDefStatement    // Add later
-  //| procedureDefinition   # ProcDefStatement    // Add later
-  //| moduleDefinition      # ModuleDefStatement  // Add later
-  //| directive             # DirectiveStatement  // Add later
-  //| callStatement         # CallStatement       // Add later
+    : duplicateStatement    # DuplicateStmt
+    | callStatement         # CallStmt
+    | DIRECTIVE             # DirectiveStatement
+    | explicitAssignment    # ExplicitAssignStatement   // Rejected at main scope by AstBuilderVisitor
+    | equation              # EquationStatement
     ;
 
-// Equation uses = operator for equality
-equation : lhs=expression EQ rhs=expression SEMI? ;
-
-// Assignment can use either := (preferred) or = (for compatibility)
-assignment
-    : variable=ID ASSIGN rhs=expression SEMI?   # ExplicitAssignment
-    | variable=ID EQ rhs=expression SEMI?       # ImplicitAssignment
+duplicateStatement
+    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression body+=statement* END
     ;
 
-// --- Expressions (Start simple, build precedence) ---
-// Basic arithmetic - add more levels for precedence later
+callStatement
+    : CALL name=ID LPAREN inputs=callArgList? (COLON outputs=callArgList)? RPAREN SEMI?
+    ;
+
+// Explicit assignment (`:=`) at main scope: parsed so AstBuilderVisitor can
+// report a precise, EES-faithful diagnostic error (COMPATIBILITY.md Rule 3).
+explicitAssignment
+    : target=lvalue ASSIGN rhs=expression SEMI?
+    ;
+
+equation
+    : lhs=expression EQ rhs=expression SEMI?
+    ;
+
+// --- Procedural Statements (inside FUNCTION and PROCEDURE bodies) ---
+procStatement
+    : (label=NUMBER COLON)? procStmtBody
+    ;
+
+procStmtBody
+    : ifStatement           # ProcIfStmt
+    | repeatStatement       # ProcRepeatStmt
+    | procDuplicate         # ProcDuplicateStmt
+    | procSimpleStatement   # ProcSimpleStmt
+    ;
+
+procSimpleStatement
+    : target=lvalue op=(ASSIGN | EQ) rhs=expression SEMI?   # ProcAssignStmt
+    | callStatement                                         # ProcCallStmt
+    | GOTO target=NUMBER SEMI?                              # ProcGotoStmt
+    | RETURN SEMI?                                          # ProcReturnStmt
+    ;
+
+ifStatement
+    : IF cond=condition THEN thenBody+=procStatement* (ELSE elseBody+=procStatement*)? ENDIF     # MultiLineIfStmt
+    | IF cond=condition THEN thenStmt=procSimpleStatement (ELSE elseStmt=procSimpleStatement)?   # SingleLineIfStmt
+    ;
+
+repeatStatement
+    : REPEAT body+=procStatement* UNTIL cond=condition SEMI?
+    ;
+
+procDuplicate
+    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression body+=procStatement* END
+    ;
+
+// --- Boolean Conditions (IF / UNTIL) ---
+condition
+    : left=condition OR right=condition                     # OrCond
+    | left=condition AND right=condition                    # AndCond
+    | NOT operand=condition                                 # NotCond
+    | LPAREN condition RPAREN                               # ParenCond
+    | left=expression op=(EQ | NEQ | LT | GT | LE | GE) right=expression # RelCond
+    ;
+
+// --- Expressions (canonical EES precedence) ---
+// Lowest -> Highest: || -> +/- -> */ -> unary +/- -> ^ (right-assoc) -> atom
 expression
-    : MINUS expression                                  # UnaryMinusExpr
-    | left=expression op=POW right=expression           # PowExpr
-    | left=expression op=(MUL | DIV) right=expression   # MulDivExpr
-    | left=expression op=(PLUS | MINUS) right=expression # AddSubExpr
-    | atom                                              # AtomExpr
+    : addExpr (CONCAT addExpr)*                             # ConcatExpr
     ;
 
-// --- Basic Building Blocks ---
+addExpr
+    : mulExpr (op+=(PLUS | MINUS) mulExpr)*                 # AddSubExpr
+    ;
+
+mulExpr
+    : unaryExpr (op+=(MUL | DIV) unaryExpr)*                # MulDivExpr
+    ;
+
+unaryExpr
+    : op=(PLUS | MINUS) unaryExpr                           # UnaryOpExpr
+    | powerExpr                                             # PassPowerExpr
+    ;
+
+// Right-associative power binding tighter than unary minus:
+// `-2^2` => `-(2^2) = -4`, `2^-3` => `2^(-3) = 0.125`, `2^3^2` => `2^(3^2) = 512`.
+powerExpr
+    : atom (POW unaryExpr)?                                 # PowExpr
+    ;
+
+// --- Atoms ---
 atom
-    : NUMBER                # NumberAtom
-    | STRING_LITERAL        # StringAtom
-    | ID                    # VariableAtom
-    | functionCall          # FuncCallAtom  // Added function call
-    | LPAREN expression RPAREN # ParenExpr  // Parentheses for grouping
+    : NUMBER UNIT_ANNOTATION?                               # NumberAtom
+    | STRING_LITERAL                                        # StringAtom
+    | functionCall                                          # FuncCallAtom
+    | arrayRange                                            # ArrayRangeAtom
+    | arrayAccess                                           # ArrayAccessAtom
+    | ID                                                    # VariableAtom
+    | LPAREN expression RPAREN                              # ParenExpr
     ;
 
-// Function call syntax
+lvalue
+    : arrayAccess                                           # ArrayLValue
+    | ID                                                    # VarLValue
+    ;
+
+arrayAccess
+    : baseName=ID LBRACK indices+=expression (COMMA indices+=expression)* RBRACK
+    ;
+
+arrayRange
+    : baseName=ID LBRACK startExpr=expression DOTDOT endExpr=expression RBRACK
+    ;
+
+// Function calls support:
+//   - Built-in IF(a, b, x, y, z) or IF(cond, t, f) via (ID | IF)
+//   - Positional args: SIN(x), Integral(dydt, t, 0, t_sim, Dt)
+//   - Named keyword args: Enthalpy(Water, T=100, P=101.325)
+//   - Series args: SUM(X[i]^2, i=1, N), PRODUCT(j, j=1, 4)
 functionCall
-    : fname=ID LPAREN exprList? RPAREN
+    : fname=(ID | IF) LPAREN callArgList? RPAREN
     ;
 
-// Expression list (for function arguments)
-exprList
-    : expression (COMMA expression)*
+callArgList
+    : callArg (COMMA callArg)*
     ;
 
-// --- Units (Placeholder - handle properly later) ---
-// Units often appear in comments or [] after a value/variable
-// We will need to handle this association after basic parsing
+callArg
+    : key=ID EQ val=expression                                       # NamedArg
+    | expression                                                     # PositionalArg
+    ;

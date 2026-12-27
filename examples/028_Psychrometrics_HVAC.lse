@@ -1,0 +1,25 @@
+{ Example 028: Psychrometrics HVAC Air Conditioning Coil (AirH2O) }
+"Moist air psychrometric state analysis using EES AirH2O built-in functions"
+$UnitSystem SI C kPa kJ mass
+
+{ Ambient air state }
+P_atm = 101.325 [kPa]
+T_db = 30 [C]
+RH = 0.60
+
+w = HumRat(AirH2O, T=T_db, P=P_atm, R=RH)
+T_dp = DewPoint(AirH2O, T=T_db, P=P_atm, R=RH)
+T_wb = WetBulb(AirH2O, T=T_db, P=P_atm, R=RH)
+h_air = Enthalpy(AirH2O, T=T_db, P=P_atm, R=RH)
+v_air = Volume(AirH2O, T=T_db, P=P_atm, R=RH)
+
+{ Supply air cooled to 14 C saturated }
+T_out = 14 [C]
+RH_out = 1.0
+w_out = HumRat(AirH2O, T=T_out, P=P_atm, R=RH_out)
+h_out = Enthalpy(AirH2O, T=T_out, P=P_atm, R=RH_out)
+
+{ Cooling capacity for 2 kg/s dry air }
+m_dot_a = 2.0 [kg/s]
+Q_dot_cool = m_dot_a * (h_air - h_out)
+m_dot_cond = m_dot_a * (w - w_out)

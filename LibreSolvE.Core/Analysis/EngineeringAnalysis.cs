@@ -1,0 +1,541 @@
+// LibreSolvE.Core/Analysis/EngineeringAnalysis.cs
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.Evaluation;
+
+namespace LibreSolvE.Core.Analysis;
+
+// =============================================================================
+// 1. Lookup Table Store (LOOKUP, INTERPOLATE, INTERPOLATE1, INTERPOLATE2, DIFFERENTIATE)
+// =============================================================================
+public sealed class LookupTable
+{
+    public string Name { get; }
+    public List<string> Columns { get; } = new();
+    public List<double[]> Rows { get; } = new();
+
+    public LookupTable(string name) => Name = name;
+
+    public int GetColumnIndex(string colRef)
+    {
+        if (int.TryParse(colRef, out int oneBased) && oneBased >= 1 && oneBased <= Columns.Count)
+            return oneBased - 1;
+        string clean = colRef.TrimStart('#');
+        int idx = Columns.FindIndex(c => string.Equals(c, clean, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) throw new KeyNotFoundException($"Column '{colRef}' not found in table '{Name}'.");
+        return idx;
+    }
+}
+
+public sealed class LookupTableStore
+{
+    private readonly Dictionary<string, LookupTable> _tables = new(StringComparer.OrdinalIgnoreCase);
+
+    public void RegisterTable(LookupTable table) => _tables[table.Name] = table;
+
+    public bool TryGetTable(string name, out LookupTable table)
+    {
+        if (_tables.TryGetValue(name, out table!)) return true;
+        // Auto-load from CSV/LKT file if path exists
+        if (File.Exists(name))
+        {
+            table = LoadCsv(name);
+            _tables[name] = table;
+            return true;
+        }
+        table = null!;
+        return false;
+    }
+
+    public static LookupTable LoadCsv(string path, string? tableName = null)
+    {
+        var tbl = new LookupTable(tableName ?? Path.GetFileNameWithoutExtension(path));
+        var lines = File.ReadAllLines(path).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
+        if (lines.Count == 0) return tbl;
+
+        var sep = lines[0].Contains('\t') ? '\t' : ',';
+        var firstCols = lines[0].Split(sep).Select(s => s.Trim().Trim('"')).ToList();
+        bool hasHeader = !firstCols.All(c => double.TryParse(c, NumberStyles.Any, CultureInfo.InvariantCulture, out _));
+        int dataStart = hasHeader ? 1 : 0;
+
+        if (hasHeader)
+            tbl.Columns.AddRange(firstCols);
+        else
+            for (int i = 0; i < firstCols.Count; i++) tbl.Columns.Add($"Col{i + 1}");
+
+        for (int r = dataStart; r < lines.Count; r++)
+        {
+            var parts = lines[r].Split(sep);
+            var row = new double[tbl.Columns.Count];
+            for (int c = 0; c < Math.Min(parts.Length, row.Length); c++)
+                double.TryParse(parts[c].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out row[c]);
+            tbl.Rows.Add(row);
+        }
+        return tbl;
+    }
+
+    public int GetRowCount(string tableName)
+        => TryGetTable(tableName, out var t) ? t.Rows.Count : 0;
+
+    public double Lookup(string tableName, double row1Based, string colRef)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int col = tbl.GetColumnIndex(colRef);
+        if (tbl.Rows.Count == 0) throw new InvalidOperationException($"Table '{tableName}' is empty.");
+
+        double r0 = Math.Clamp(row1Based - 1.0, 0.0, tbl.Rows.Count - 1);
+        int i0 = (int)Math.Floor(r0);
+        int i1 = Math.Min(i0 + 1, tbl.Rows.Count - 1);
+        double frac = r0 - i0;
+        return tbl.Rows[i0][col] * (1.0 - frac) + tbl.Rows[i1][col] * frac;
+    }
+
+    public double Interpolate(string tableName, string yCol, string xCol, double xVal, int order = 3)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int xi = tbl.GetColumnIndex(xCol);
+        int yi = tbl.GetColumnIndex(yCol);
+        var pts = tbl.Rows.Select(r => (X: r[xi], Y: r[yi])).OrderBy(p => p.X).ToList();
+        if (pts.Count < 2) throw new InvalidOperationException($"Table '{tableName}' needs at least 2 rows to interpolate.");
+
+        int nPts = Math.Min(pts.Count, Math.Max(2, order + 1));
+        int bestStart = 0;
+        double bestDist = double.PositiveInfinity;
+        for (int s = 0; s <= pts.Count - nPts; s++)
+        {
+            double mid = 0.5 * (pts[s].X + pts[s + nPts - 1].X);
+            double d = Math.Abs(mid - xVal);
+            if (d < bestDist) { bestDist = d; bestStart = s; }
+        }
+
+        // Lagrange polynomial interpolation of degree (nPts - 1)
+        double sum = 0.0;
+        for (int i = 0; i < nPts; i++)
+        {
+            double term = pts[bestStart + i].Y;
+            for (int j = 0; j < nPts; j++)
+            {
+                if (i == j) continue;
+                term *= (xVal - pts[bestStart + j].X) / (pts[bestStart + i].X - pts[bestStart + j].X);
+            }
+            sum += term;
+        }
+        return sum;
+    }
+
+    public double Differentiate(string tableName, string yCol, string xCol, double xVal)
+    {
+        double h = Math.Max(1e-6, 1e-5 * Math.Abs(xVal));
+        double yp = Interpolate(tableName, yCol, xCol, xVal + h, 3);
+        double ym = Interpolate(tableName, yCol, xCol, xVal - h, 3);
+        return (yp - ym) / (2.0 * h);
+    }
+}
+
+// =============================================================================
+// 2. Comment-Channel Superset Directives ({$GUESS}, {$BOUNDS}, {$PARAMETRIC}, {$SOLVER})
+// =============================================================================
+public sealed record ParametricSweepSpec(string Variable, double Start, double End, int Steps);
+
+public sealed class SupersetDirectives
+{
+    public List<string> PlotCommands { get; } = new();
+    public Dictionary<string, double> Guesses { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (double? Min, double? Max)> Bounds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<ParametricSweepSpec> ParametricSweeps { get; } = new();
+    public SolverType? RequestedSolver { get; set; }
+    public double? RequestedTolerance { get; set; }
+    public int? RequestedMaxIterations { get; set; }
+}
+
+public static class SupersetDirectiveParser
+{
+    private static readonly Regex CommentDirRegex =
+        new(@"\{\s*\$(?<kind>[A-Za-z]+)\b(?<args>[^}]*)\}", RegexOptions.Compiled);
+
+    public static SupersetDirectives Extract(string sourceText)
+    {
+        var result = new SupersetDirectives();
+        result.PlotCommands.AddRange(PlotDirectiveParser.ExtractPlotCommands(sourceText));
+
+        foreach (Match m in CommentDirRegex.Matches(sourceText))
+        {
+            string kind = m.Groups["kind"].Value.ToUpperInvariant();
+            string args = m.Groups["args"].Value.Trim();
+
+            switch (kind)
+            {
+                case "GUESS":
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"))
+                    {
+                        if (double.TryParse(kv.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val))
+                            result.Guesses[kv.Groups[1].Value] = val;
+                    }
+                    break;
+
+                case "BOUNDS":
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*\[\s*([^,\]]*)\s*,\s*([^\]]*)\s*\]"))
+                    {
+                        double? lo = double.TryParse(kv.Groups[2].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double l) ? l : null;
+                        double? hi = double.TryParse(kv.Groups[3].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double h) ? h : null;
+                        result.Bounds[kv.Groups[1].Value] = (lo, hi);
+                    }
+                    break;
+
+                case "PARAMETRIC":
+                    foreach (Match sw in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*\.\.\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)(?:\s*:\s*([0-9]+))?"))
+                    {
+                        if (double.TryParse(sw.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double s) &&
+                            double.TryParse(sw.Groups[3].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double e))
+                        {
+                            int steps = sw.Groups[4].Success && int.TryParse(sw.Groups[4].Value, out int n) ? Math.Max(2, n) : 11;
+                            result.ParametricSweeps.Add(new ParametricSweepSpec(sw.Groups[1].Value, s, e, steps));
+                        }
+                    }
+                    break;
+
+                case "SOLVER":
+                    if (args.Contains("NelderMead", StringComparison.OrdinalIgnoreCase)) result.RequestedSolver = SolverType.NelderMead;
+                    else if (args.Contains("Levenberg", StringComparison.OrdinalIgnoreCase) || args.Contains("LM", StringComparison.OrdinalIgnoreCase)) result.RequestedSolver = SolverType.LevenbergMarquardt;
+                    else if (args.Contains("Newton", StringComparison.OrdinalIgnoreCase)) result.RequestedSolver = SolverType.HybridNewton;
+
+                    var tolM = Regex.Match(args, @"tol\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+                    if (tolM.Success && double.TryParse(tolM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double tol))
+                        result.RequestedTolerance = tol;
+                    var iterM = Regex.Match(args, @"maxiter\s*=\s*([0-9]+)", RegexOptions.IgnoreCase);
+                    if (iterM.Success && int.TryParse(iterM.Groups[1].Value, out int mi))
+                        result.RequestedMaxIterations = mi;
+                    break;
+            }
+        }
+        return result;
+    }
+}
+
+// =============================================================================
+// 3. Formatted Equations Renderer (Unicode Math & LaTeX — matches/surpasses EES)
+// =============================================================================
+public static class FormattedEquationRenderer
+{
+    private static readonly Dictionary<string, string> GreekLower = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["alpha"] = "α", ["beta"] = "β", ["gamma"] = "γ", ["delta"] = "δ", ["epsilon"] = "ε",
+        ["zeta"] = "ζ", ["eta"] = "η", ["theta"] = "θ", ["iota"] = "ι", ["kappa"] = "κ",
+        ["lambda"] = "λ", ["mu"] = "μ", ["nu"] = "ν", ["xi"] = "ξ", ["pi"] = "π",
+        ["rho"] = "ρ", ["sigma"] = "σ", ["tau"] = "τ", ["upsilon"] = "υ", ["phi"] = "φ",
+        ["chi"] = "χ", ["psi"] = "ψ", ["omega"] = "ω", ["infinity"] = "∞"
+    };
+
+    private static readonly Dictionary<string, string> GreekUpper = new(StringComparer.Ordinal)
+    {
+        ["GAMMA"] = "Γ", ["DELTA"] = "Δ", ["THETA"] = "Θ", ["LAMBDA"] = "Λ",
+        ["XI"] = "Ξ", ["PI"] = "Π", ["SIGMA"] = "Σ", ["PHI"] = "Φ", ["PSI"] = "Ψ", ["OMEGA"] = "Ω"
+    };
+
+    private static readonly Dictionary<char, char> Subscripts = new()
+    {
+        ['0'] = '₀', ['1'] = '₁', ['2'] = '₂', ['3'] = '₃', ['4'] = '₄',
+        ['5'] = '₅', ['6'] = '₆', ['7'] = '₇', ['8'] = '₈', ['9'] = '₉',
+        ['a'] = 'ₐ', ['e'] = 'ₑ', ['h'] = 'ₕ', ['i'] = 'ᵢ', ['j'] = 'ⱼ',
+        ['k'] = 'ₖ', ['l'] = 'ₗ', ['m'] = 'ₘ', ['n'] = 'ₙ', ['o'] = 'ₒ',
+        ['p'] = 'ₚ', ['r'] = 'ᵣ', ['s'] = 'ₛ', ['t'] = 'ₜ', ['u'] = 'ᵤ',
+        ['v'] = 'ᵥ', ['x'] = 'ₓ', ['+'] = '₊', ['-'] = '₋'
+    };
+
+    private static readonly Dictionary<char, char> Superscripts = new()
+    {
+        ['0'] = '⁰', ['1'] = '¹', ['2'] = '²', ['3'] = '³', ['4'] = '⁴',
+        ['5'] = '⁵', ['6'] = '⁶', ['7'] = '⁷', ['8'] = '⁸', ['9'] = '⁹',
+        ['+'] = '⁺', ['-'] = '⁻', ['n'] = 'ⁿ'
+    };
+
+    public static List<string> RenderUnicode(EesFileNode file)
+    {
+        var lines = new List<string>();
+        foreach (var fn in file.Functions)
+            lines.Add($"function {FormatIdent(fn.Name)}({string.Join(", ", fn.Parameters.Select(FormatIdent))})");
+        foreach (var pr in file.Procedures)
+            lines.Add($"procedure {FormatIdent(pr.Name)}({string.Join(", ", pr.Inputs.Select(FormatIdent))} : {string.Join(", ", pr.Outputs.Select(FormatIdent))})");
+
+        foreach (var stmt in file.Statements)
+        {
+            if (stmt is EquationNode eq)
+                lines.Add($"{FormatExpr(eq.LeftHandSide)} = {FormatExpr(eq.RightHandSide)}");
+            else if (stmt is DuplicateNode dup)
+                lines.Add($"∀ {FormatIdent(dup.IndexVar)} ∈ [{FormatExpr(dup.Start)} .. {FormatExpr(dup.End)}]  ({dup.Body.Count} equations)");
+            else if (stmt is CallStatementNode call)
+                lines.Add($"call {FormatIdent(call.TargetName)}({string.Join(", ", call.Inputs.Select(FormatExpr))} : {string.Join(", ", call.Outputs.Select(FormatExpr))})");
+            else if (stmt is DirectiveNode dir)
+                lines.Add($"▸ {dir.Text.Trim()}");
+        }
+        return lines;
+    }
+
+    public static string FormatIdent(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return name;
+        bool isDot = false, isBar = false, isHat = false;
+        string work = name;
+        if (work.EndsWith("_dot", StringComparison.OrdinalIgnoreCase)) { isDot = true; work = work[..^4]; }
+        else if (work.EndsWith("_bar", StringComparison.OrdinalIgnoreCase)) { isBar = true; work = work[..^4]; }
+        else if (work.EndsWith("_hat", StringComparison.OrdinalIgnoreCase)) { isHat = true; work = work[..^4]; }
+
+        // Handle DELTA prefix (e.g. DeltaT -> ΔT)
+        if (work.StartsWith("DELTA", StringComparison.OrdinalIgnoreCase) && work.Length > 5)
+            work = "Δ" + work[5..];
+
+        string basePart = work;
+        string subPart = "";
+        int us = work.IndexOf('_');
+        if (us > 0)
+        {
+            basePart = work[..us];
+            subPart = work[(us + 1)..];
+        }
+
+        if (GreekUpper.TryGetValue(basePart, out var gu)) basePart = gu;
+        else if (GreekLower.TryGetValue(basePart, out var gl)) basePart = gl;
+
+        if (isDot) basePart += "\u0307";
+        if (isBar) basePart += "\u0304";
+        if (isHat) basePart += "\u0302";
+
+        if (!string.IsNullOrEmpty(subPart))
+        {
+            if (GreekLower.TryGetValue(subPart, out var gs))
+                basePart += "_" + gs;
+            else if (subPart.All(c => Subscripts.ContainsKey(c)))
+                basePart += ToSubscript(subPart);
+            else
+                basePart += "_" + subPart;
+        }
+        return basePart;
+    }
+
+    private static string ToSubscript(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (char c in s)
+            sb.Append(Subscripts.TryGetValue(c, out char sc) ? sc : c);
+        return sb.ToString();
+    }
+
+    private static string ToSuperscript(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (char c in s)
+            sb.Append(Superscripts.TryGetValue(c, out char sc) ? sc : c);
+        return sb.ToString();
+    }
+
+    private static string FormatExpr(ExpressionNode node, int parentPrec = 0)
+    {
+        switch (node)
+        {
+            case NumberNode n:
+                string ns = n.Value.ToString("G8", CultureInfo.InvariantCulture);
+                return n.UnitAnnotation is null ? ns : $"{ns} [{n.UnitAnnotation}]";
+            case VariableNode v:
+                return FormatIdent(v.Name);
+            case StringLiteralNode sl:
+                return $"'{sl.Value}'";
+            case ArrayAccessNode a:
+                return $"{FormatIdent(a.BaseName)}{ToSubscript(string.Join(",", a.Indices.Select(i => FormatExpr(i))))}";
+            case ArrayRangeNode r:
+                return $"{FormatIdent(r.BaseName)}[{FormatExpr(r.Start)}..{FormatExpr(r.End)}]";
+            case NamedArgNode na:
+                return $"{FormatIdent(na.Name)}={FormatExpr(na.Value)}";
+            case UnaryOperationNode u:
+                return u.Operator == UnaryOperator.Minus ? $"-{FormatExpr(u.Operand, 3)}" : $"+{FormatExpr(u.Operand, 3)}";
+            case BinaryOperationNode b:
+            {
+                int prec = b.Operator switch
+                {
+                    BinaryOperator.Add or BinaryOperator.Subtract => 1,
+                    BinaryOperator.Multiply or BinaryOperator.Divide => 2,
+                    BinaryOperator.Power => 4,
+                    _ => 1
+                };
+                string res;
+                if (b.Operator == BinaryOperator.Power && b.Right is NumberNode expNum &&
+                    Math.Abs(expNum.Value - Math.Round(expNum.Value)) < 1e-9 && Math.Abs(expNum.Value) < 100)
+                {
+                    res = $"{FormatExpr(b.Left, 4)}{ToSuperscript(((int)Math.Round(expNum.Value)).ToString())}";
+                }
+                else
+                {
+                    string sym = b.Operator switch
+                    {
+                        BinaryOperator.Add => " + ",
+                        BinaryOperator.Subtract => " − ",
+                        BinaryOperator.Multiply => " · ",
+                        BinaryOperator.Divide => " / ",
+                        BinaryOperator.Power => "^",
+                        BinaryOperator.Concat => " ‖ ",
+                        _ => " "
+                    };
+                    res = $"{FormatExpr(b.Left, prec)}{sym}{FormatExpr(b.Right, prec)}";
+                }
+                return prec < parentPrec ? $"({res})" : res;
+            }
+            case FunctionCallNode fn:
+            {
+                string up = fn.FunctionName.ToUpperInvariant();
+                if (up == "SQRT" && fn.Arguments.Count == 1) return $"√({FormatExpr(fn.Arguments[0])})";
+                if (up == "INTEGRAL" && fn.Arguments.Count >= 4)
+                    return $"∫[{FormatExpr(fn.Arguments[2])}→{FormatExpr(fn.Arguments[3])}] ({FormatExpr(fn.Arguments[0])}) d{FormatExpr(fn.Arguments[1])}";
+                if (up == "SUM" && fn.Arguments.Count == 3 && fn.Arguments[1] is NamedArgNode na)
+                    return $"∑({na.Name}={FormatExpr(na.Value)}..{FormatExpr(fn.Arguments[2])}) {FormatExpr(fn.Arguments[0])}";
+                return $"{fn.FunctionName}({string.Join(", ", fn.Arguments.Select(a => FormatExpr(a)))})";
+            }
+            default:
+                return node.ToString() ?? "";
+        }
+    }
+}
+
+// =============================================================================
+// 4. Canonical engineeringsuite (.ris) -> EES (.lse) Converter
+// =============================================================================
+public static class RisConverter
+{
+    public static string ConvertToEes(string risContent)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("{ Converted canonically from EngineeringSuite (.ris) to EES-compatible (.lse) }");
+
+        string eqPart = risContent;
+        string guessPart = "";
+        int marker = risContent.IndexOf("@$@%@EndOfEquationData@$@%@", StringComparison.Ordinal);
+        if (marker >= 0)
+        {
+            eqPart = risContent[..marker];
+            guessPart = risContent[(marker + "@$@%@EndOfEquationData@$@%@".Length)..];
+            int endGuess = guessPart.IndexOf("@$@%@EndOfInitialVariableValueData@$@%@", StringComparison.Ordinal);
+            if (endGuess >= 0) guessPart = guessPart[..endGuess];
+        }
+
+        // 1. Convert /** ... */ and /* ... */ comments to EES " ... " / { ... }
+        string converted = Regex.Replace(eqPart, @"/\*\*(.*?)\*/", m => $"\"{m.Groups[1].Value.Replace("\"", "'").Trim()}\"", RegexOptions.Singleline);
+        converted = Regex.Replace(converted, @"/\*(.*?)\*/", m => $"{{{m.Groups[1].Value.Trim()}}}", RegexOptions.Singleline);
+
+        // 2. Convert Mathematica/Symja square-bracket math calls: Log[x], Sin[x], Cos[x], Exp[x], Sqrt[x]
+        string[] symjaFuncs = { "Log", "Log10", "Sin", "Cos", "Tan", "Exp", "Sqrt", "Abs", "Sinh", "Cosh", "Tanh" };
+        foreach (string fn in symjaFuncs)
+        {
+            string targetFn = fn == "Log" ? "LN" : fn.ToUpperInvariant();
+            converted = ReplaceBracketFunction(converted, fn, targetFn);
+        }
+
+        // 3. Convert procedural thermo dot-calls: `Air.Enthalpy(Result_H, Input_T)` -> `Result_H = Enthalpy('Air', T=Input_T)`
+        converted = Regex.Replace(
+            converted,
+            @"(?m)^(\s*)([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\s*\(\s*([^,)]+)\s*,\s*([^)]+)\s*\)",
+            m =>
+            {
+                string indent = m.Groups[1].Value;
+                string fluid = m.Groups[2].Value;
+                string prop = m.Groups[3].Value switch
+                {
+                    "InternalEnergy" => "IntEnergy",
+                    "Speed_of_Sound" => "SoundSpeed",
+                    var p => p
+                };
+                string outVar = m.Groups[4].Value.Trim();
+                string inVar = m.Groups[5].Value.Trim();
+                return $"{indent}{outVar} = {prop}('{fluid}', T={inVar})";
+            });
+
+        // 4. Replace bare `e` Euler constant if used inside sinh(e) -> EXP(1)
+        converted = Regex.Replace(converted, @"\bsinh\(\s*e\s*\)", "SINH(EXP(1))", RegexOptions.IgnoreCase);
+
+        sb.AppendLine(converted.Trim());
+
+        // 5. Convert initial value guesses to comment-channel {$GUESS ...}
+        var guesses = new List<string>();
+        foreach (var line in guessPart.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var m = Regex.Match(line.Trim(), @"^([A-Za-z][A-Za-z0-9_]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)$");
+            if (m.Success) guesses.Add($"{m.Groups[1].Value}={m.Groups[2].Value}");
+        }
+        if (guesses.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine($"{{$GUESS {string.Join(", ", guesses)}}}");
+        }
+
+        return sb.ToString();
+    }
+
+    private static string ReplaceBracketFunction(string input, string fnName, string targetName)
+    {
+        var pattern = new Regex($@"\b{Regex.Escape(fnName)}\[", RegexOptions.IgnoreCase);
+        while (true)
+        {
+            var m = pattern.Match(input);
+            if (!m.Success) break;
+            int openIdx = m.Index + m.Length - 1;
+            int depth = 1;
+            int closeIdx = -1;
+            for (int i = openIdx + 1; i < input.Length; i++)
+            {
+                if (input[i] == '[') depth++;
+                else if (input[i] == ']') { depth--; if (depth == 0) { closeIdx = i; break; } }
+            }
+            if (closeIdx < 0) break;
+            string inner = input[(openIdx + 1)..closeIdx];
+            input = input[..m.Index] + targetName + "(" + inner + ")" + input[(closeIdx + 1)..];
+        }
+        return input;
+    }
+}
+
+// =============================================================================
+// 5. Parametric Table, Uncertainty Propagation & Optimization Runners
+// =============================================================================
+public sealed class ParametricTableResult
+{
+    public string SweepVariable { get; set; } = "";
+    public List<string> Columns { get; } = new();
+    public List<Dictionary<string, double>> Rows { get; } = new();
+    public int ConvergedRuns { get; set; }
+    public int TotalRuns => Rows.Count;
+
+    public string ToCsv()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",", Columns));
+        foreach (var row in Rows)
+            sb.AppendLine(string.Join(",", Columns.Select(c =>
+                row.TryGetValue(c, out double v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
+        return sb.ToString();
+    }
+}
+
+public sealed record UncertaintyContribution(string InputVariable, double NominalValue, double Uncertainty, double Sensitivity, double PercentContribution);
+
+public sealed class UncertaintyResult
+{
+    public string TargetVariable { get; set; } = "";
+    public double NominalValue { get; set; }
+    public double TotalUncertainty { get; set; }
+    public List<UncertaintyContribution> Contributions { get; } = new();
+}
+
+public sealed class OptimizationResult
+{
+    public bool Converged { get; set; }
+    public bool IsMaximize { get; set; }
+    public string ObjectiveVariable { get; set; } = "";
+    public double OptimalObjective { get; set; }
+    public Dictionary<string, double> OptimalDecisionVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int Evaluations { get; set; }
+}

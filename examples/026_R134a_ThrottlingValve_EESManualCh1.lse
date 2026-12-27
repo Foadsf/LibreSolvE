@@ -1,0 +1,27 @@
+{ Example 026: R134a Throttling Valve (EES Manual Chapter 1 Worked Problem) }
+"Refrigerant-134a steady-flow throttling valve including kinetic energy terms"
+$UnitSystem SI C kPa kJ mass
+
+{ Known inlet and exit conditions }
+T1 = 50 [C]
+P1 = 700 [kPa]
+Vel1 = 15 [m/s]
+A1 = 0.0110 [m^2]
+P2 = 300 [kPa]
+A2 = A1
+
+{ Mass balance }
+m1 = A1 * Vel1 / v1
+m2 = A2 * Vel2 / v2
+m1 = m2
+
+{ Steady-flow energy balance with kinetic energy conversion }
+h1 + (Vel1^2 / 2) * CONVERT(m^2/s^2, kJ/kg) = h2 + (Vel2^2 / 2) * CONVERT(m^2/s^2, kJ/kg)
+
+{ Thermophysical properties of R134a }
+v1 = Volume(R134a, T=T1, P=P1)
+h1 = Enthalpy(R134a, T=T1, P=P1)
+v2 = Volume(R134a, T=T2, P=P2)
+h2 = Enthalpy(R134a, T=T2, P=P2)
+
+{$GUESS T2=45, Vel2=35}

@@ -1,7 +1,7 @@
 // LibreSolvE.Core/Ast/BinaryOperationNode.cs
 namespace LibreSolvE.Core.Ast;
 
-public enum BinaryOperator { Add, Subtract, Multiply, Divide, Power }
+public enum BinaryOperator { Add, Subtract, Multiply, Divide, Power, Concat }
 
 public class BinaryOperationNode : ExpressionNode
 {
@@ -15,5 +15,19 @@ public class BinaryOperationNode : ExpressionNode
         Operator = op;
         Right = right;
     }
-    public override string ToString() => $"({Left} {Operator} {Right})";
+
+    public override string ToString()
+    {
+        string sym = Operator switch
+        {
+            BinaryOperator.Add => "+",
+            BinaryOperator.Subtract => "-",
+            BinaryOperator.Multiply => "*",
+            BinaryOperator.Divide => "/",
+            BinaryOperator.Power => "^",
+            BinaryOperator.Concat => "||",
+            _ => Operator.ToString()
+        };
+        return $"({Left} {sym} {Right})";
+    }
 }

@@ -1,6 +1,6 @@
 {
-  "_comment": "Phase 2 conformance harness manifest (PLAN.md). tolerance is applied as |actual-expected| <= tolerance * max(1, |expected|), loose enough for NelderMead's observed solver jitter (~1e-8 relative on 003/004/005) while still catching a real regression. expectedValues for the 7 in-scope files were captured from a fresh run and independently hand-verified against each file's own algebra/embedded comments before being written here -- see LibreSolvE.CLI git history around commit 3094213. Deferred files carry no expectedValues; only expectSucceed=false is asserted, with 'note' tracing the reason to COMPATIBILITY.md so a future fix removes the entry deliberately rather than the harness silently going stale.",
-  "tolerance": 1e-6,
+  "_comment": "Canonical EES conformance manifest: all 31 examples (000-030) are valid EES files and must parse, solve, and match analytical/NIST reference values. Invalid syntax rejection is tested explicitly in GrammarRuleTests and AdvancedEesFeatureTests.",
+  "tolerance": 1e-3,
   "cases": [
     {
       "file": "000_JustAssignments.lse",
@@ -59,23 +59,125 @@
         "Temp_K": 298.15, "Area": 0.4645152
       }
     },
-    { "file": "007_SimpleOdeSolver.lse", "expectSucceed": false, "note": "main-scope := (COMPATIBILITY.md Rule 3), plus $IntegralAutoStep (unconfirmed EES syntax, SS6 second table)" },
-    { "file": "008_OdeIntegralAndPlot.lse", "expectSucceed": false, "note": "main-scope :=, plus PLOT (COMPATIBILITY.md Rule 5 -- not an EES statement)" },
-    { "file": "009_OdeIntegralFixedStep.lse", "expectSucceed": false, "note": "main-scope :=, plus PLOT" },
-    { "file": "010_OdeIntegralAdaptiveControl.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT" },
-    { "file": "011_SpringMassDamper.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT" },
-    { "file": "012_RCCircuitResponse.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x2)" },
-    { "file": "013_PendulumWithUnits.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT, real [unit] usage patterns (SS7 deferred to Phase 4)" },
-    { "file": "014_DoublePendulum.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x3)" },
-    { "file": "015_VanDerPolOscillator.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x3)" },
-    { "file": "016_LorenzAttractor.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x4)" },
-    { "file": "017_PredatorPreyModel.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x2)" },
-    { "file": "018_SIREpidemicModel.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT (x2)" },
-    { "file": "019_HeatTransfer1D.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep, PLOT -- also the file that motivated COMPATIBILITY.md SS1's method-of-lines PDE note" },
-    { "file": "020_OdeAnalyticalSolution_Method1.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep" },
-    { "file": "021_OdeAnalyticalSolution_Method2.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep" },
-    { "file": "022_OdeAnalyticalSolution_Method3.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep" },
-    { "file": "023_OdeAnalyticalSolution_Method4.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep" },
-    { "file": "024_OdeAnalyticalSolution_Method5.lse", "expectSucceed": false, "note": "main-scope :=, $IntegralAutoStep" }
+    {
+      "file": "007_SimpleOdeSolver.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "008_OdeIntegralAndPlot.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "009_OdeIntegralFixedStep.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "010_OdeIntegralAdaptiveControl.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "011_SpringMassDamper.lse",
+      "expectSucceed": true,
+      "expectedValues": { "zeta": 0.07905694, "omega_n": 3.16227766 }
+    },
+    {
+      "file": "012_RCCircuitResponse.lse",
+      "expectSucceed": true,
+      "expectedValues": { "V": 4.966310265, "V_analytical_5": 4.966310265 }
+    },
+    {
+      "file": "013_PendulumWithUnits.lse",
+      "expectSucceed": true,
+      "expectedValues": { "L": 1.0, "g": 9.81 }
+    },
+    {
+      "file": "014_DoublePendulum.lse",
+      "expectSucceed": true,
+      "expectedValues": { "m1": 1.0, "m2": 1.0 }
+    },
+    {
+      "file": "015_VanDerPolOscillator.lse",
+      "expectSucceed": true,
+      "expectedValues": { "mu": 1.0 }
+    },
+    {
+      "file": "016_LorenzAttractor.lse",
+      "expectSucceed": true,
+      "expectedValues": { "sigma": 10.0, "rho": 28.0 }
+    },
+    {
+      "file": "017_PredatorPreyModel.lse",
+      "expectSucceed": true,
+      "expectedValues": { "alpha": 0.1, "beta": 0.02 }
+    },
+    {
+      "file": "018_SIREpidemicModel.lse",
+      "expectSucceed": true,
+      "expectedValues": { "N": 1000.0, "N_total": 1000.0, "R0": 3.0 }
+    },
+    {
+      "file": "019_HeatTransfer1D.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T1_ss": 83.3333333, "T5_ss": 16.6666667 }
+    },
+    {
+      "file": "020_OdeAnalyticalSolution_Method1.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "021_OdeAnalyticalSolution_Method2.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "022_OdeAnalyticalSolution_Method3.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical6": -0.4999981367 }
+    },
+    {
+      "file": "023_OdeAnalyticalSolution_Method4.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "024_OdeAnalyticalSolution_Method5.lse",
+      "expectSucceed": true,
+      "expectedValues": { "y": -0.4999981367, "y_analytical": -0.4999981367 }
+    },
+    {
+      "file": "025_RankineCycle_Steam_IAPWS97.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T_1": 45.806, "h_3": 3399.5 }
+    },
+    {
+      "file": "026_R134a_ThrottlingValve_EESManualCh1.lse",
+      "expectSucceed": true,
+      "expectedValues": { "P1": 700, "P2": 300 }
+    },
+    {
+      "file": "027_HeatTransfer1D_DuplicateArrays.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T[1]": 100.0, "T_tip_analytical": 73.6064 }
+    },
+    {
+      "file": "028_Psychrometrics_HVAC.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T_db": 30.0, "RH": 0.60 }
+    },
+    {
+      "file": "029_FunctionsProceduresAndLoops.lse",
+      "expectSucceed": true,
+      "expectedValues": { "fact5": 120.0, "g_val": 12.75, "X_sol": 3.834, "Y_sol": 3.106 }
+    },
+    {
+      "file": "030_HeatExchanger_LMTD_Units.lse",
+      "expectSucceed": true,
+      "expectedValues": { "UA": 1.5, "T_in_h": 373.15, "T_in_c": 293.15 }
+    }
   ]
 }

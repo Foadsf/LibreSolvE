@@ -1,720 +1,863 @@
 // LibreSolvE.Core/Evaluation/StatementExecutor.cs
-using LibreSolvE.Core.Ast;
-using LibreSolvE.Core.Plotting;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
-
-// No local using aliases here to avoid confusion
+using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.Plotting;
+using LibreSolvE.Core.Properties;
+using LibreSolvE.Core.Solver;
+using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.Evaluation;
 
+/// <summary>
+/// Executes a parsed EES/LibreSolvE AST:
+///   1. Registers user FUNCTION / PROCEDURE / SUBPROGRAM / MODULE definitions
+///   2. Processes directives ($UnitSystem, $IntegralAutoStep, $IntegralTable, $VarInfo, $Constant)
+///   3. Expands DUPLICATE loops & array accesses into concrete indexed variables
+///   4. Evaluates explicit/direct assignments & CALL statements
+///   5. Runs coupled multi-ODE/DAE integration (CoupledOdeSolver) if Integral() is present
+///   6. Solves simultaneous algebraic equations via TarjanBlockSolver (SCC + Newton-LM)
+///   7. Generates comment-channel {$PLOT ...} figures & UnitCheckReport
+/// </summary>
 public class StatementExecutor
 {
-    #region Fields
     private readonly VariableStore _variableStore;
     private readonly FunctionRegistry _functionRegistry;
     private readonly SolverSettings _solverSettings;
-    private readonly ExpressionEvaluatorVisitor _expressionEvaluator;
-
-    private readonly List<AssignmentNode> _explicitAssignments = new();
-    private List<EquationNode> _potentialAssignments = new();
-    private readonly List<EquationNode> _algebraicEquations = new();
-    private readonly List<EquationNode> _odeStateEquations = new();
-    private readonly List<AssignmentNode> _integralDefinitions = new();
+    private readonly ExpressionEvaluatorVisitor _evaluator;
 
     private readonly List<DirectiveNode> _directives = new();
     private readonly List<PlotCommandNode> _plotCommands = new();
+    private readonly List<EquationNode> _allExpandedEquations = new();
+    private readonly List<EquationNode> _algebraicEquations = new();
+    private readonly List<EquationNode> _odeHelperEquations = new();
+    private readonly List<CallStatementNode> _callStatements = new();
+    private readonly Dictionary<string, SubprogramDefNode> _subprograms = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly List<(string DepVar, FunctionCallNode IntegralCall, ExpressionNode? InitOffset, int Line)> _integralSpecs = new();
+
+    // $IntegralAutoStep settings
     private bool _varyStepSize = true;
-    private int _minSteps = 100;
-    private int _maxSteps = 1000;
-    private double _reduceThreshold = 0.001;
-    private double _increaseThreshold = 0.00001;
+    private int _minSteps = 50;
+    private int _maxSteps = 5000;
+    private double _reduceThreshold = 1e-4;
+    private double _increaseThreshold = 1e-6;
 
-    private readonly Dictionary<string, List<double>> _integralTable = new(StringComparer.OrdinalIgnoreCase);
-    private string _integralTableIndVarName = string.Empty;
-    private double _integralTableOutputStepSize = 0.0;
+    // $IntegralTable storage
+    private Dictionary<string, List<double>> _integralTable = new(StringComparer.OrdinalIgnoreCase);
+    private string _integralTableIndVar = string.Empty;
+    private double _integralTableOutputStep;
+    private string? _integralTableOutputStepVar;
     private readonly List<string> _integralTableColumns = new();
 
-    private PlottingService _plottingService = new();
-
-    // Tracks statement-evaluation failures that used to be silently dropped:
-    // an assignment whose RHS throws was logged and skipped, the variable
-    // never entered the store, and -- because a solver over zero remaining
-    // unknowns is vacuously "solved" -- the whole file still reported
-    // success. Only the two live, in-scope phases feed this
-    // (ExecuteExplicitAssignments, ExecutePotentialAssignments); the
-    // integral-table secondary-column and plot-command catch blocks are
-    // deliberately NOT wired in here -- see the commit that added this for
-    // why each of the five catch blocks in this file was or wasn't touched.
+    private readonly PlottingService _plottingService = new();
+    private readonly List<PlotData> _createdPlots = new();
     private readonly List<string> _executionErrors = new();
-    #endregion Fields
 
-    #region Events
     public event EventHandler<PlotData>? PlotCreated
     {
-        add { _plottingService.PlotCreated += value; }
-        remove { _plottingService.PlotCreated -= value; }
+        add => _plottingService.PlotCreated += value;
+        remove => _plottingService.PlotCreated -= value;
     }
-    #endregion Events
 
-    #region Constructor
+    public bool HasErrors => _executionErrors.Count > 0;
+    public IReadOnlyList<string> ExecutionErrors => _executionErrors;
+    public SolveReport? LastSolveReport { get; private set; }
+    public UnitCheckReport? LastUnitReport { get; private set; }
+    public IReadOnlyList<PlotData> CreatedPlots => _createdPlots;
+    public LookupTableStore LookupTables
+    {
+        get => _evaluator.LookupTables;
+        set => _evaluator.LookupTables = value;
+    }
+
     public StatementExecutor(VariableStore variableStore, FunctionRegistry functionRegistry, SolverSettings solverSettings)
     {
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
         _solverSettings = solverSettings ?? new SolverSettings();
-        _expressionEvaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false);
+        _evaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false);
+        _plottingService.PlotCreated += (_, pd) => _createdPlots.Add(pd);
     }
-    #endregion Constructor
 
-    #region Public Methods
+    public Dictionary<string, List<double>> GetIntegralTableData() => _integralTable;
 
-    /// <summary>True if any explicit or potential assignment failed to evaluate during
-    /// Execute(). Callers must treat this as overall failure alongside
-    /// SolveRemainingAlgebraicEquations()'s return value -- a file with a failed
-    /// assignment and zero remaining algebraic unknowns would otherwise report success
-    /// (an empty system is vacuously "solved"), which is the defect this exists to close.</summary>
-    public bool HasErrors => _executionErrors.Count > 0;
-
-    public IReadOnlyList<string> ExecutionErrors => _executionErrors;
-
-    /// <param name="commentPlotCommands">PLOT commands extracted from comment text by
-    /// PlotDirectiveParser (COMPATIBILITY.md Rule 5 -- PLOT is not a real EES statement,
-    /// so the grammar no longer parses it at all; this is the only remaining path a plot
-    /// command can reach the executor by).</param>
-    public void Execute(EesFileNode fileNode, IEnumerable<string>? commentPlotCommands = null)
+    public double LookupIntegralValue(double tQuery, string varName)
     {
-        CategorizeStatements(fileNode);
-        if (commentPlotCommands != null)
+        if (string.IsNullOrEmpty(_integralTableIndVar) ||
+            !_integralTable.TryGetValue(_integralTableIndVar, out var tCol) ||
+            !_integralTable.TryGetValue(varName, out var vCol) ||
+            tCol.Count == 0)
         {
-            foreach (var cmd in commentPlotCommands)
+            throw new InvalidOperationException($"Variable '{varName}' is not available in the $IntegralTable.");
+        }
+        if (tQuery <= tCol[0]) return vCol[0];
+        if (tQuery >= tCol[^1]) return vCol[^1];
+        for (int i = 0; i < tCol.Count - 1; i++)
+        {
+            if ((tQuery >= tCol[i] && tQuery <= tCol[i + 1]) || (tQuery <= tCol[i] && tQuery >= tCol[i + 1]))
             {
-                _plotCommands.Add(new PlotCommandNode(cmd));
+                double frac = Math.Abs(tCol[i + 1] - tCol[i]) < 1e-15 ? 0.0 : (tQuery - tCol[i]) / (tCol[i + 1] - tCol[i]);
+                return vCol[i] * (1.0 - frac) + vCol[i + 1] * frac;
             }
         }
+        return vCol[^1];
+    }
+
+    public void Execute(EesFileNode fileNode, IEnumerable<string>? commentPlotCommands = null)
+    {
+        _directives.Clear();
+        _plotCommands.Clear();
+        _allExpandedEquations.Clear();
+        _algebraicEquations.Clear();
+        _odeHelperEquations.Clear();
+        _callStatements.Clear();
+        _integralSpecs.Clear();
+        _integralTable.Clear();
+        _createdPlots.Clear();
+        _executionErrors.Clear();
+
+        if (commentPlotCommands != null)
+            foreach (var cmd in commentPlotCommands)
+                _plotCommands.Add(new PlotCommandNode(cmd));
+
+        // 1. Register user functions, procedures, and subprograms/modules
+        foreach (var fn in fileNode.Functions) _evaluator.UserFunctions[fn.Name] = fn;
+        foreach (var pr in fileNode.Procedures) _evaluator.UserProcedures[pr.Name] = pr;
+        foreach (var sp in fileNode.Subprograms) _subprograms[sp.Name] = sp;
+
+        // 2. Pre-process directives first so $UnitSystem / $Constant / $VarInfo / $IntegralAutoStep are active
+        foreach (var stmt in fileNode.Statements)
+        {
+            if (stmt is DirectiveNode d) _directives.Add(d);
+            else if (stmt is PlotCommandNode p) _plotCommands.Add(p);
+        }
         ProcessDirectives();
-        ExecuteExplicitAssignments();
-        ExecutePotentialAssignments();
-        ExecuteIntegralDefinitions();
-        PrintIntegralTable();
+
+        // 3. Seed simple constant assignments BEFORE expanding DUPLICATE bounds (e.g., `M = 21; duplicate j = 1, M`)
+        SeedConstantScalars(fileNode.Statements);
+
+        // 4. Expand DUPLICATE loops & flatten array accesses into concrete equations
+        var flatStatements = new List<StatementNode>();
+        ExpandStatements(fileNode.Statements, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), flatStatements);
+
+        // 5. Attach inline NumberNode units (`T = 50 [C]`) to VariableStore
+        foreach (var stmt in flatStatements)
+        {
+            if (stmt is EquationNode eq && eq.LeftHandSide is VariableNode lv && eq.RightHandSide is NumberNode rn && !string.IsNullOrWhiteSpace(rn.UnitAnnotation))
+            {
+                _variableStore.SetUnit(lv.Name, rn.UnitAnnotation);
+            }
+            else if (stmt is EquationNode eqNeg && eqNeg.LeftHandSide is VariableNode lv2 &&
+                     eqNeg.RightHandSide is UnaryOperationNode u && u.Operand is NumberNode rn2 && !string.IsNullOrWhiteSpace(rn2.UnitAnnotation))
+            {
+                _variableStore.SetUnit(lv2.Name, rn2.UnitAnnotation);
+            }
+        }
+
+        // 6. Categorize flattened statements into string assigns, CALLs, Integral ODEs, and algebraic equations
+        foreach (var stmt in flatStatements)
+        {
+            switch (stmt)
+            {
+                case CallStatementNode call:
+                    _callStatements.Add(call);
+                    break;
+
+                case EquationNode eq:
+                    // String variable assignment: A$ = 'hello'
+                    if (eq.LeftHandSide is VariableNode sv && sv.Name.EndsWith('$'))
+                    {
+                        try { _variableStore.SetStringVariable(sv.Name, _evaluator.EvaluateString(eq.RightHandSide)); }
+                        catch (Exception ex) { _executionErrors.Add($"Line {eq.Line}: {ex.Message}"); }
+                        break;
+                    }
+
+                    _allExpandedEquations.Add(eq);
+
+                    if (TryExtractIntegralSpec(eq, out var spec))
+                    {
+                        _integralSpecs.Add(spec);
+                    }
+                    else
+                    {
+                        _algebraicEquations.Add(eq);
+                    }
+                    break;
+            }
+        }
+
+        // 7. Static dimensional-homogeneity check (Phase 4)
+        LastUnitReport = UnitChecker.Check(_allExpandedEquations, _variableStore.GetAllUnits());
+
+        // 8. Expand SUBPROGRAM / MODULE calls into equations, and evaluate direct PROCEDURE calls where inputs are known
+        ExpandSubprogramAndProcedureCalls();
+
+        // 9. Run explicit sequential pass for constant / direct equations (before ODEs & simultaneous solve)
+        RunDirectEvaluationPass(_algebraicEquations);
+
+        // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
+        if (_integralSpecs.Count > 0)
+        {
+            ExecuteCoupledOdeIntegration();
+            // Re-run direct evaluation pass for post-ODE derived quantities (e.g., theta_small_angle_deg)
+            RunDirectEvaluationPass(_algebraicEquations);
+        }
+
+        // 11. Build plots from $IntegralTable (with expression evaluation support!)
         ProcessPlotCommands();
-        Console.WriteLine("--- Statement Processing Finished ---");
     }
 
     public bool SolveRemainingAlgebraicEquations()
     {
-        Console.WriteLine("\n--- Attempting to Solve Remaining Algebraic Equations ---");
-        if (_algebraicEquations.Count == 0)
-        {
-            Console.WriteLine("No algebraic equations identified for solver.");
-            return true;
-        }
+        if (HasErrors) return false;
 
-        var algebraicVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Collect remaining unsolved equations & unknowns
+        var unknowns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var eq in _algebraicEquations)
         {
-            CollectVariablesFromExpression(eq.LeftHandSide, algebraicVars);
-            CollectVariablesFromExpression(eq.RightHandSide, algebraicVars);
-        }
-        var unknowns = algebraicVars.Where(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)).ToList();
-
-        Console.WriteLine($"Found {_algebraicEquations.Count} algebraic equations and {unknowns.Count} unknown variables for this block: {string.Join(", ", unknowns)}");
-
-        // CHANGED LOGIC HERE: Handle case with no unknowns
-        if (unknowns.Count == 0)
-        {
-            Console.WriteLine("All variables in equations are already known. Verifying consistency...");
-            // Verify that the equations are consistent with current values
-            bool allConsistent = true;
-            foreach (var eq in _algebraicEquations)
+            foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
             {
-                double lhs = _expressionEvaluator.Evaluate(eq.LeftHandSide);
-                double rhs = _expressionEvaluator.Evaluate(eq.RightHandSide);
-                double diff = Math.Abs(lhs - rhs);
-                if (diff > 1e-6)
-                {
-                    Console.WriteLine($"Inconsistency in equation: {eq}, LHS={lhs}, RHS={rhs}, diff={diff}");
-                    allConsistent = false;
-                }
-            }
-            return allConsistent;
-        }
-
-        if (_algebraicEquations.Count < unknowns.Count)
-        {
-            string errorMessage = $"There are {_algebraicEquations.Count} equations and {unknowns.Count} variables. The problem is underspecified and cannot be solved with the current algebraic set.";
-            Console.Error.WriteLine($"Error: {errorMessage}");
-            throw new InvalidOperationException(errorMessage);
-        }
-
-        var solver = new EquationSolver(_variableStore, _functionRegistry, _algebraicEquations, _solverSettings, unknowns);
-        bool success = solver.Solve();
-
-        if (success) Console.WriteLine("\n--- Algebraic Solver Phase Completed Successfully ---");
-        else Console.Error.WriteLine("\n--- Algebraic Solver FAILED ---");
-        return success;
-    }
-    #endregion Public Methods
-
-    #region Statement Processing Logic
-    private void CategorizeStatements(EesFileNode fileNode)
-    {
-        Console.WriteLine("--- Pre-processing Statements: Categorizing ---");
-        _explicitAssignments.Clear(); _potentialAssignments.Clear(); _algebraicEquations.Clear();
-        _odeStateEquations.Clear(); _integralDefinitions.Clear(); _directives.Clear(); _plotCommands.Clear();
-
-        // First pass: collect all explicit directives, plots, integrals and direct assignments
-        foreach (var statement in fileNode.Statements)
-        {
-            switch (statement)
-            {
-                case DirectiveNode directive:
-                    _directives.Add(directive);
-                    break;
-                case PlotCommandNode plotCmd:
-                    _plotCommands.Add(plotCmd);
-                    break;
-                case AssignmentNode assignNode:
-                    _explicitAssignments.Add(assignNode);
-                    break;
-                case EquationNode eqNode:
-                    if (eqNode.LeftHandSide is VariableNode dvn && eqNode.RightHandSide is FunctionCallNode rfcn &&
-                        string.Equals(rfcn.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
-                    {
-                        _integralDefinitions.Add(new AssignmentNode(dvn, rfcn));
-                    }
-                    else if (IsDydtEquation(eqNode))
-                    {
-                        _odeStateEquations.Add(eqNode);
-                    }
-                    else if (eqNode.LeftHandSide is VariableNode lhsVar)
-                    {
-                        // By default, treat any equation with a variable on the left as a potential assignment
-                        // We'll analyze dependencies later
-                        _potentialAssignments.Add(eqNode);
-                    }
-                    else
-                    {
-                        // Non-assignment equations (complex LHS)
-                        _algebraicEquations.Add(eqNode);
-                    }
-                    break;
+                if (!_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v))
+                    unknowns.Add(v);
             }
         }
 
-        // Second pass: analyze dependencies and reorder potential assignments
-        // This ensures assignments are processed in the correct order
-        ReorderPotentialAssignments();
+        // Also re-check if any equations remain (for consistency verification)
+        if (_algebraicEquations.Count == 0 && unknowns.Count == 0)
+        {
+            LastSolveReport = new SolveReport { Converged = true, TotalEquations = 0, TotalUnknowns = 0 };
+            return true;
+        }
 
-        Console.WriteLine($"Categorized: {_explicitAssignments.Count} explicit assignments, " +
-                         $"{_potentialAssignments.Count} potential assignments, " +
-                         $"{_algebraicEquations.Count} algebraic equations, " +
-                         $"{_odeStateEquations.Count} ODE equations");
+        var solver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
+        LastSolveReport = solver.Solve(_algebraicEquations, unknowns.OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList(), CollectVars);
+
+        if (!LastSolveReport.Converged && !string.IsNullOrEmpty(LastSolveReport.DiagnosticsMessage))
+            _executionErrors.Add(LastSolveReport.DiagnosticsMessage);
+
+        return LastSolveReport.Converged;
     }
 
-    // Add a new method to analyze and reorder assignments based on dependencies
+    // =========================================================================
+    // Helper Phases
+    // =========================================================================
 
-    private void ReorderPotentialAssignments()
+    private void SeedConstantScalars(List<StatementNode> statements)
     {
-        // 1. Identify variables and their dependencies
-        Dictionary<string, HashSet<string>> dependencies = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
-        Dictionary<string, EquationNode> variableDefinitions = new Dictionary<string, EquationNode>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var eqNode in _potentialAssignments)
+        // Multi-pass seeding of simple scalar definitions (e.g., `M = 21`, `n = 5`, `L = 1.0`) so DUPLICATE bounds work
+        for (int pass = 0; pass < 4; pass++)
         {
-            if (eqNode.LeftHandSide is VariableNode lhsVar)
+            bool progress = false;
+            foreach (var stmt in statements)
             {
-                string varName = lhsVar.Name;
-                variableDefinitions[varName] = eqNode;
+                if (stmt is not EquationNode eq) continue;
+                if (eq.LeftHandSide is not VariableNode lv || lv.Name.EndsWith('$')) continue;
+                if (_variableStore.IsUserExplicitlySet(lv.Name)) continue;
+                if (ContainsIntegral(eq.RightHandSide)) continue;
 
-                // Identify dependencies in the RHS
-                if (!dependencies.ContainsKey(varName))
+                var rhsVars = CollectVars(eq.RightHandSide);
+                if (rhsVars.Contains(lv.Name)) continue;
+                if (rhsVars.All(v => _variableStore.IsExplicitlySet(v)))
                 {
-                    dependencies[varName] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                }
-
-                // Collect all variables from the RHS
-                CollectVariablesFromExpression(eqNode.RightHandSide, dependencies[varName]);
-            }
-        }
-
-        // 2. Find cycles and move cyclic dependencies to algebraic equations
-        List<string> processedVars = new List<string>();
-        HashSet<string> varsInCycles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var varName in variableDefinitions.Keys.ToList())
-        {
-            if (!processedVars.Contains(varName))
-            {
-                HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                HashSet<string> recursionStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                if (IsCyclicUtil(varName, visited, recursionStack, dependencies))
-                {
-                    // This variable is part of a cycle
-                    foreach (var cycleVar in recursionStack)
+                    try
                     {
-                        varsInCycles.Add(cycleVar);
-                    }
-                }
-
-                processedVars.AddRange(visited);
-            }
-        }
-
-        // 3. Sort the remaining variables by dependency and reassign assignment lists
-        List<EquationNode> newPotentialAssignments = new List<EquationNode>();
-        List<EquationNode> cyclicDependencyEquations = new List<EquationNode>();
-
-        // Find all root variables (ones with no dependencies or only dependencies on explicit variables)
-        HashSet<string> explicitVars = new HashSet<string>(_variableStore.GetAllVariableNames().Where(
-            name => _variableStore.IsExplicitlySet(name)), StringComparer.OrdinalIgnoreCase);
-
-        // Keep processing until all variables are handled
-        while (variableDefinitions.Count > 0)
-        {
-            bool foundAssignment = false;
-
-            // Find variables that only depend on already known variables
-            foreach (var entry in variableDefinitions.ToList())
-            {
-                string varName = entry.Key;
-                EquationNode eqNode = entry.Value;
-
-                // Skip variables that are part of cycles
-                if (varsInCycles.Contains(varName))
-                {
-                    cyclicDependencyEquations.Add(eqNode);
-                    variableDefinitions.Remove(varName);
-                    foundAssignment = true;
-                    continue;
-                }
-
-                // Check if all dependencies are satisfied
-                bool allDependenciesSatisfied = true;
-                if (dependencies.TryGetValue(varName, out var varDeps))
-                {
-                    foreach (var dep in varDeps)
-                    {
-                        if (!explicitVars.Contains(dep) && !_variableStore.IsExplicitlySet(dep))
+                        _evaluator.ResetEvaluationDependencyFlag();
+                        double val = _evaluator.Evaluate(eq.RightHandSide);
+                        if (!_evaluator.DidEvaluationUseNonExplicitVariable() && double.IsFinite(val))
                         {
-                            allDependenciesSatisfied = false;
-                            break;
+                            _variableStore.SetVariable(lv.Name, val);
+                            progress = true;
                         }
                     }
-                }
-
-                if (allDependenciesSatisfied)
-                {
-                    newPotentialAssignments.Add(eqNode);
-                    explicitVars.Add(varName); // Now this variable is "known"
-                    variableDefinitions.Remove(varName);
-                    foundAssignment = true;
+                    catch { /* Defer real error reporting to the main evaluation pass */ }
                 }
             }
-
-            // If we didn't find any assignments that can be processed, we have a deadlock
-            if (!foundAssignment && variableDefinitions.Count > 0)
-            {
-                // Move all remaining assignments to algebraic equations
-                foreach (var entry in variableDefinitions)
-                {
-                    cyclicDependencyEquations.Add(entry.Value);
-                }
-                break;
-            }
+            if (!progress) break;
         }
-
-        // Update the assignment and equation lists
-        _potentialAssignments = newPotentialAssignments;
-        _algebraicEquations.AddRange(cyclicDependencyEquations);
     }
 
-    // Helper method to detect cycles in the dependency graph
-    private bool IsCyclicUtil(string varName, HashSet<string> visited, HashSet<string> recursionStack,
-                             Dictionary<string, HashSet<string>> dependencies)
+    private void ExpandStatements(
+        List<StatementNode> source,
+        Dictionary<string, int> loopEnv,
+        List<StatementNode> output)
     {
-        visited.Add(varName);
-        recursionStack.Add(varName);
-
-        if (dependencies.TryGetValue(varName, out var deps))
+        foreach (var stmt in source)
         {
-            foreach (var dep in deps)
+            switch (stmt)
             {
-                // Skip explicit variables - they don't cause cycles
-                if (_variableStore.IsExplicitlySet(dep))
-                    continue;
-
-                // If dep is already visited and in recursion stack, we have a cycle
-                if (recursionStack.Contains(dep))
-                    return true;
-
-                // If dep is not visited, explore it
-                if (!visited.Contains(dep) && dependencies.ContainsKey(dep))
+                case DuplicateNode dup:
                 {
-                    if (IsCyclicUtil(dep, visited, recursionStack, dependencies))
-                        return true;
+                    var startNode = SubstituteExpression(dup.Start, loopEnv);
+                    var endNode = SubstituteExpression(dup.End, loopEnv);
+                    int s = (int)Math.Round(_evaluator.Evaluate(startNode));
+                    int e = (int)Math.Round(_evaluator.Evaluate(endNode));
+                    if (e - s > 50_000)
+                        throw new InvalidOperationException($"DUPLICATE loop '{dup.IndexVar}={s},{e}' exceeds safety limit (50,000 iterations).");
+
+                    for (int i = s; i <= e; i++)
+                    {
+                        var childEnv = new Dictionary<string, int>(loopEnv, StringComparer.OrdinalIgnoreCase)
+                        {
+                            [dup.IndexVar] = i
+                        };
+                        ExpandStatements(dup.Body, childEnv, output);
+                    }
+                    break;
+                }
+
+                case EquationNode eq:
+                {
+                    var lhs = SubstituteExpression(eq.LeftHandSide, loopEnv);
+                    var rhs = SubstituteExpression(eq.RightHandSide, loopEnv);
+                    output.Add(new EquationNode(lhs, rhs) { Line = eq.Line });
+                    break;
+                }
+
+                case CallStatementNode call:
+                {
+                    var ins = call.Inputs.Select(a => SubstituteExpression(a, loopEnv)).ToList();
+                    var outs = call.Outputs.Select(a => SubstituteExpression(a, loopEnv)).ToList();
+                    output.Add(new CallStatementNode(call.TargetName, ins, outs) { Line = call.Line });
+                    break;
+                }
+
+                case DirectiveNode or PlotCommandNode:
+                    break; // already processed
+            }
+        }
+    }
+
+    private ExpressionNode SubstituteExpression(ExpressionNode expr, Dictionary<string, int> loopEnv)
+    {
+        switch (expr)
+        {
+            case NumberNode n:
+                return n;
+            case StringLiteralNode sl:
+                return sl;
+            case VariableNode v:
+                if (loopEnv.TryGetValue(v.Name, out int loopVal))
+                    return new NumberNode(loopVal) { Line = v.Line };
+                return v;
+            case ArrayAccessNode arr:
+            {
+                var subIndices = arr.Indices.Select(idx => SubstituteExpression(idx, loopEnv)).ToList();
+                bool canFlatten = subIndices.All(idx => CollectVars(idx).All(v => _variableStore.IsExplicitlySet(v)));
+                if (!canFlatten)
+                    return new ArrayAccessNode(arr.BaseName, subIndices) { Line = arr.Line };
+
+                var idxVals = new List<string>(subIndices.Count);
+                foreach (var subIdx in subIndices)
+                {
+                    int iv = (int)Math.Round(_evaluator.Evaluate(subIdx));
+                    idxVals.Add(iv.ToString(CultureInfo.InvariantCulture));
+                }
+                return new VariableNode($"{arr.BaseName}[{string.Join(",", idxVals)}]") { Line = arr.Line };
+            }
+            case ArrayRangeNode range:
+                return new ArrayRangeNode(
+                    range.BaseName,
+                    SubstituteExpression(range.Start, loopEnv),
+                    SubstituteExpression(range.End, loopEnv))
+                { Line = range.Line };
+            case NamedArgNode na:
+                return new NamedArgNode(na.Name, SubstituteExpression(na.Value, loopEnv)) { Line = na.Line };
+            case UnaryOperationNode u:
+                return new UnaryOperationNode(u.Operator, SubstituteExpression(u.Operand, loopEnv)) { Line = u.Line };
+            case BinaryOperationNode b:
+                return new BinaryOperationNode(
+                    SubstituteExpression(b.Left, loopEnv),
+                    b.Operator,
+                    SubstituteExpression(b.Right, loopEnv))
+                { Line = b.Line };
+            case FunctionCallNode fn:
+                return new FunctionCallNode(
+                    fn.FunctionName,
+                    fn.Arguments.Select(a => SubstituteExpression(a, loopEnv)).ToList())
+                { Line = fn.Line };
+            default:
+                return expr;
+        }
+    }
+
+    private void ExpandSubprogramAndProcedureCalls()
+    {
+        int callSeq = 0;
+        foreach (var call in _callStatements)
+        {
+            callSeq++;
+            if (_subprograms.TryGetValue(call.TargetName, out var sub))
+            {
+                // Inline SUBPROGRAM / MODULE equations with mangled local variable names
+                string prefix = $"__sub{callSeq}_{sub.Name}_";
+                var rename = new Dictionary<string, ExpressionNode>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < Math.Min(sub.Inputs.Count, call.Inputs.Count); i++)
+                    rename[sub.Inputs[i]] = call.Inputs[i];
+                for (int i = 0; i < Math.Min(sub.Outputs.Count, call.Outputs.Count); i++)
+                    rename[sub.Outputs[i]] = call.Outputs[i];
+
+                foreach (var stmt in sub.Body)
+                {
+                    if (stmt is EquationNode subEq)
+                    {
+                        var l = RenameForSubprogram(subEq.LeftHandSide, rename, prefix);
+                        var r = RenameForSubprogram(subEq.RightHandSide, rename, prefix);
+                        var eq = new EquationNode(l, r) { Line = call.Line };
+                        _algebraicEquations.Add(eq);
+                        _allExpandedEquations.Add(eq);
+                    }
+                }
+            }
+            else if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
+            {
+                // Turn each output k of `CALL Proc(in1, in2 : out1, out2)` into an equation:
+                //   out_k = __proc_k(in1, in2)
+                // This supports BOTH forward evaluation AND implicit solving (like EES-manual.pdf p. 145:
+                //   `CALL Solve(X, Y : 0, 0)`!).
+                for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
+                {
+                    int outputIndex = k;
+                    string synthFn = $"__proc_{proc.Name}_{callSeq}_{k}";
+                    _functionRegistry.RegisterFunction(synthFn, proc.Inputs.Count, proc.Inputs.Count, args =>
+                    {
+                        var outs = _evaluator.ExecuteUserProcedure(proc, args);
+                        return outs[outputIndex];
+                    });
+                    var rhsCall = new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line };
+                    var eq = new EquationNode(call.Outputs[k], rhsCall) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "ERROR", StringComparison.OrdinalIgnoreCase))
+            {
+                _executionErrors.Add($"Line {call.Line}: CALL ERROR invoked at top level.");
+            }
+            else
+            {
+                _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'.");
+            }
+        }
+    }
+
+    private ExpressionNode RenameForSubprogram(ExpressionNode node, Dictionary<string, ExpressionNode> map, string prefix)
+    {
+        return node switch
+        {
+            VariableNode v when map.TryGetValue(v.Name, out var mapped) => mapped,
+            VariableNode v when VariableStore.IsBuiltInConstant(v.Name) => v,
+            VariableNode v => new VariableNode(prefix + v.Name) { Line = v.Line },
+            UnaryOperationNode u => new UnaryOperationNode(u.Operator, RenameForSubprogram(u.Operand, map, prefix)) { Line = u.Line },
+            BinaryOperationNode b => new BinaryOperationNode(RenameForSubprogram(b.Left, map, prefix), b.Operator, RenameForSubprogram(b.Right, map, prefix)) { Line = b.Line },
+            NamedArgNode na => new NamedArgNode(na.Name, RenameForSubprogram(na.Value, map, prefix)) { Line = na.Line },
+            FunctionCallNode fn => new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(a => RenameForSubprogram(a, map, prefix)).ToList()) { Line = fn.Line },
+            _ => node
+        };
+    }
+
+    private void RunDirectEvaluationPass(List<EquationNode> equations)
+    {
+        // Identify variables that appear on LHS of MORE than one equation (over-constrained / coupled -> leave to solver)
+        var lhsCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eq in equations)
+            if (eq.LeftHandSide is VariableNode lv)
+                lhsCount[lv.Name] = lhsCount.GetValueOrDefault(lv.Name) + 1;
+
+        // Also skip equations that depend on ODE integration variables until ODE finishes
+        var odeVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sp in _integralSpecs)
+        {
+            odeVars.Add(sp.DepVar);
+            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode iv)
+                odeVars.Add(iv.Name);
+        }
+
+        // Iterative explicit topological evaluation (removes solved explicit equations from algebraic list)
+        bool progress = true;
+        while (progress)
+        {
+            progress = false;
+            for (int i = equations.Count - 1; i >= 0; i--)
+            {
+                var eq = equations[i];
+                if (eq.LeftHandSide is not VariableNode lv) continue;
+                if (lhsCount.GetValueOrDefault(lv.Name) > 1) continue;
+                if (odeVars.Contains(lv.Name) && !_variableStore.IsSolvedSet(lv.Name)) continue;
+
+                var rhsVars = CollectVars(eq.RightHandSide);
+                if (rhsVars.Contains(lv.Name)) continue;
+                if (rhsVars.Any(v => odeVars.Contains(v) && !_variableStore.IsSolvedSet(v))) continue;
+
+                // All RHS variables must already be known (explicitly or solved)
+                if (rhsVars.All(v => _variableStore.IsExplicitlySet(v) || _variableStore.IsSolvedSet(v)))
+                {
+                    try
+                    {
+                        _evaluator.ResetEvaluationDependencyFlag();
+                        double val = _evaluator.Evaluate(eq.RightHandSide);
+                        if (!_evaluator.DidEvaluationUseNonExplicitVariable())
+                        {
+                            if (!double.IsFinite(val))
+                                throw new InvalidOperationException($"Expression evaluated to non-finite value ({val}).");
+                            if (_variableStore.IsSolvedSet(lv.Name))
+                                _variableStore.SetSolvedVariable(lv.Name, val);
+                            else
+                                _variableStore.SetVariable(lv.Name, val);
+                            equations.RemoveAt(i);
+                            progress = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _executionErrors.Add($"Line {eq.Line} ({eq}): {ex.Message}");
+                        equations.RemoveAt(i);
+                    }
+                }
+            }
+        }
+    }
+
+    private void ExecuteCoupledOdeIntegration()
+    {
+        // Build IntegralStateSpecs
+        var stateSpecs = new List<IntegralStateSpec>();
+        var indVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var depVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (depVar, call, initOffset, line) in _integralSpecs)
+        {
+            if (call.Arguments.Count < 4)
+            {
+                _executionErrors.Add($"Line {line}: Integral() requires at least 4 arguments (integrand, var, lower, upper [, step]).");
+                return;
+            }
+            var integrand = call.Arguments[0];
+            string indVar = call.Arguments[1] is VariableNode vn ? vn.Name
+                : throw new InvalidOperationException($"Line {line}: 2nd argument to Integral() must be an integration variable name.");
+            double lower = _evaluator.Evaluate(call.Arguments[2]);
+            double upper = _evaluator.Evaluate(call.Arguments[3]);
+            double step = call.Arguments.Count >= 5 ? _evaluator.Evaluate(call.Arguments[4]) : 0.0;
+
+            indVars.Add(indVar);
+            depVars.Add(depVar);
+            stateSpecs.Add(new IntegralStateSpec(depVar, integrand, indVar, lower, upper, step, initOffset));
+        }
+
+        // Partition _algebraicEquations: any equation referencing t, a state var, or transitively used by an integrand is an ODE helper!
+        var needed = new HashSet<string>(depVars, StringComparer.OrdinalIgnoreCase);
+        needed.UnionWith(indVars);
+        foreach (var st in stateSpecs) needed.UnionWith(CollectVars(st.Integrand));
+        foreach (var col in _integralTableColumns) needed.Add(col);
+
+        bool grew = true;
+        var helperIdx = new HashSet<int>();
+        while (grew)
+        {
+            grew = false;
+            for (int i = 0; i < _algebraicEquations.Count; i++)
+            {
+                if (helperIdx.Contains(i)) continue;
+                var eq = _algebraicEquations[i];
+                var eqVars = CollectVars(eq.LeftHandSide);
+                eqVars.UnionWith(CollectVars(eq.RightHandSide));
+                // Include equation if its LHS variable is needed OR it mentions the independent var or a state var
+                bool touches = (eq.LeftHandSide is VariableNode lv && needed.Contains(lv.Name))
+                            || eqVars.Any(v => indVars.Contains(v) || depVars.Contains(v))
+                            || eqVars.Any(v => stateSpecs.Any(s => CollectVars(s.Integrand).Contains(v)));
+                if (touches)
+                {
+                    helperIdx.Add(i);
+                    foreach (var v in eqVars)
+                        if (!_variableStore.IsExplicitlySet(v) && needed.Add(v))
+                            grew = true;
                 }
             }
         }
 
-        // Remove from recursion stack
-        recursionStack.Remove(varName);
-        return false;
+        var helperEqs = new List<EquationNode>();
+        for (int i = _algebraicEquations.Count - 1; i >= 0; i--)
+        {
+            if (helperIdx.Contains(i))
+            {
+                helperEqs.Insert(0, _algebraicEquations[i]);
+                _algebraicEquations.RemoveAt(i);
+            }
+        }
+        _odeHelperEquations.AddRange(helperEqs);
+
+        var odeSolver = new CoupledOdeSolver(_variableStore, _evaluator, _solverSettings, stateSpecs, helperEqs, CollectVars)
+        {
+            VaryStepSize = _varyStepSize,
+            MinSteps = _minSteps,
+            MaxSteps = _maxSteps,
+            ReduceThreshold = _reduceThreshold,
+            IncreaseThreshold = _increaseThreshold
+        };
+
+        var tracked = new HashSet<string>(_integralTableColumns, StringComparer.OrdinalIgnoreCase);
+        foreach (var st in stateSpecs) tracked.Add(st.DependentVar);
+        foreach (var eq in helperEqs)
+            if (eq.LeftHandSide is VariableNode lv) tracked.Add(lv.Name);
+
+        odeSolver.Solve(tracked.ToList());
+
+        string mainIndVar = string.IsNullOrEmpty(_integralTableIndVar) ? stateSpecs[0].IndependentVar : _integralTableIndVar;
+        double outStep = _integralTableOutputStep;
+        if (outStep <= 0 && !string.IsNullOrEmpty(_integralTableOutputStepVar) && _variableStore.TryGetVariable(_integralTableOutputStepVar, out double varStep))
+            outStep = varStep;
+        _integralTable = odeSolver.BuildIntegralTable(mainIndVar, outStep, _integralTableColumns);
     }
 
-
-    // Helper method to check for cyclic dependencies
-    private bool HasCyclicDependency(string varName, Dictionary<string, HashSet<string>> dependencies,
-                                    HashSet<string>? visited = null)
+    private bool TryExtractIntegralSpec(
+        EquationNode eq,
+        out (string DepVar, FunctionCallNode IntegralCall, ExpressionNode? InitOffset, int Line) spec)
     {
-        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        spec = default;
+        if (eq.LeftHandSide is not VariableNode lv) return false;
 
-        // If we've already visited this variable, we have a cycle
-        if (visited.Contains(varName))
+        // Form 1: y = Integral(...)
+        if (eq.RightHandSide is FunctionCallNode fc && string.Equals(fc.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+        {
+            spec = (lv.Name, fc, null, eq.Line);
             return true;
+        }
 
-        visited.Add(varName);
-
-        // Check dependencies
-        if (dependencies.TryGetValue(varName, out var deps))
+        // Form 2 (canonical EES Appendix G Eq. G-23): y = y_ini + Integral(...)  OR  y = Integral(...) + y_ini
+        if (eq.RightHandSide is BinaryOperationNode bin && bin.Operator == BinaryOperator.Add)
         {
-            foreach (var dep in deps)
+            if (bin.Right is FunctionCallNode fcR && string.Equals(fcR.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
             {
-                // Skip self-dependency
-                if (string.Equals(dep, varName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                // If dependent variable has dependencies, check them recursively
-                if (dependencies.ContainsKey(dep) && HasCyclicDependency(dep, dependencies, visited))
-                    return true;
+                spec = (lv.Name, fcR, bin.Left, eq.Line);
+                return true;
+            }
+            if (bin.Left is FunctionCallNode fcL && string.Equals(fcL.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+            {
+                spec = (lv.Name, fcL, bin.Right, eq.Line);
+                return true;
             }
         }
-
-        visited.Remove(varName);
         return false;
     }
 
-    // Helper method to check if an expression references a variable directly or indirectly
-    private bool HasCircularReference(string varName, ExpressionNode node)
+    private static bool ContainsIntegral(ExpressionNode expr)
     {
-        if (node is VariableNode vn && string.Equals(vn.Name, varName, StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        if (node is BinaryOperationNode binOp)
-            return HasCircularReference(varName, binOp.Left) || HasCircularReference(varName, binOp.Right);
-
-        if (node is FunctionCallNode funcNode)
-            return funcNode.Arguments.Any(arg => HasCircularReference(varName, arg));
-
-        return false;
-    }
-
-    // helper method to determine if an equation should be treated as a simple assignment
-    private bool IsSimpleAssignmentForm(EquationNode eqNode)
-    {
-        // If the left side is a variable and right side doesn't reference it, it's a simple assignment form
-        if (eqNode.LeftHandSide is VariableNode lvn)
+        return expr switch
         {
-            var rhsVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            CollectVariablesFromExpression(eqNode.RightHandSide, rhsVars);
-            return !rhsVars.Contains(lvn.Name);
-        }
-        return false;
+            FunctionCallNode fn when string.Equals(fn.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase) => true,
+            FunctionCallNode fn => fn.Arguments.Any(ContainsIntegral),
+            BinaryOperationNode b => ContainsIntegral(b.Left) || ContainsIntegral(b.Right),
+            UnaryOperationNode u => ContainsIntegral(u.Operand),
+            NamedArgNode na => ContainsIntegral(na.Value),
+            _ => false
+        };
     }
 
     private void ProcessDirectives()
     {
-        Console.WriteLine("--- Processing Directives ---");
-        foreach (var directive in _directives)
+        foreach (var dir in _directives)
         {
-            string text = directive.DirectiveText.Trim();
-            if (text.StartsWith("$IntegralTable", StringComparison.OrdinalIgnoreCase)) ProcessIntegralTableDirective(text);
-            else if (text.StartsWith("$IntegralAutoStep", StringComparison.OrdinalIgnoreCase)) ProcessIntegralAutoStepDirective(text);
-            else Console.WriteLine($"Warning: Unknown directive {text}");
-        }
-    }
-
-    private void ExecuteExplicitAssignments()
-    {
-        Console.WriteLine("--- Executing Explicit Assignments (:=) ---");
-        foreach (var assignNode in _explicitAssignments)
-        {
-            try
+            string text = dir.Text.Trim();
+            if (text.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
             {
-                double value = _expressionEvaluator.Evaluate(assignNode.RightHandSide);
-                _variableStore.SetVariable(assignNode.Variable.Name, value);
+                _functionRegistry.UnitSystem.ApplyDirective(text);
             }
-            catch (Exception ex)
+            else if (text.StartsWith("$IntegralAutoStep", StringComparison.OrdinalIgnoreCase))
             {
-                string msg = $"Error evaluating explicit assignment for '{assignNode.Variable.Name}': {ex.Message}";
-                Console.WriteLine(msg);
-                _executionErrors.Add(msg);
+                ParseIntegralAutoStep(text);
+            }
+            else if (text.StartsWith("$IntegralTable", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseIntegralTable(text);
+            }
+            else if (text.StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseVarInfo(text);
+            }
+            else if (text.StartsWith("$Constant", StringComparison.OrdinalIgnoreCase))
+            {
+                ParseConstantDirective(text);
             }
         }
     }
 
-
-    private void ExecutePotentialAssignments()
+    private void ParseIntegralAutoStep(string text)
     {
-        Console.WriteLine("--- Executing Potential Assignments (Var = ConstExpr) ---");
+        var varyM = Regex.Match(text, @"Vary\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+        if (varyM.Success) _varyStepSize = int.Parse(varyM.Groups[1].Value) != 0;
+        var minM = Regex.Match(text, @"Min\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+        if (minM.Success) _minSteps = int.Parse(minM.Groups[1].Value);
+        var maxM = Regex.Match(text, @"Max\s*=\s*(\d+)", RegexOptions.IgnoreCase);
+        if (maxM.Success) _maxSteps = int.Parse(maxM.Groups[1].Value);
+        var redM = Regex.Match(text, @"Reduce\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        if (redM.Success) _reduceThreshold = double.Parse(redM.Groups[1].Value, CultureInfo.InvariantCulture);
+        var incM = Regex.Match(text, @"Increase\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        if (incM.Success) _increaseThreshold = double.Parse(incM.Groups[1].Value, CultureInfo.InvariantCulture);
+    }
 
-        foreach (var eqNode in _potentialAssignments)
+    private void ParseIntegralTable(string text)
+    {
+        string rest = text["$IntegralTable".Length..].Trim();
+        _integralTableColumns.Clear();
+        _integralTableOutputStep = 0.0;
+        _integralTableOutputStepVar = null;
+
+        // Format: VarName[:Step], v1, v2, ...
+        var parts = rest.Split(new[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return;
+
+        string first = parts[0];
+        if (first.Contains(':'))
         {
-            if (eqNode.LeftHandSide is VariableNode lhsVar)
+            var kv = first.Split(':', 2);
+            _integralTableIndVar = kv[0].Trim();
+            string stepToken = kv[1].Trim();
+            if (double.TryParse(stepToken, NumberStyles.Any, CultureInfo.InvariantCulture, out double step))
+                _integralTableOutputStep = step;
+            else if (!string.IsNullOrEmpty(stepToken))
+                _integralTableOutputStepVar = stepToken;
+        }
+        else
+        {
+            _integralTableIndVar = first;
+            if (_integralTableIndVar.EndsWith(':'))
             {
-                string varName = lhsVar.Name;
-                double value;
-
-                try
+                _integralTableIndVar = _integralTableIndVar.TrimEnd(':');
+                if (parts.Length > 1)
                 {
-                    // Since we've already sorted assignments by dependency,
-                    // we can now evaluate them directly
-                    value = _expressionEvaluator.Evaluate(eqNode.RightHandSide);
-
-                    // Check if redefining a variable
-                    if (_variableStore.IsExplicitlySet(varName))
-                    {
-                        double currentVal = _variableStore.GetVariable(varName);
-                        double relDiff = Math.Abs(value - currentVal) / Math.Max(Math.Abs(currentVal), 1e-9);
-
-                        if (relDiff > 1e-6)
-                        {
-                            // Only throw if this isn't a check variable like "var_check"
-                            if (!varName.EndsWith("_check", StringComparison.OrdinalIgnoreCase) &&
-                                !varName.EndsWith("_error", StringComparison.OrdinalIgnoreCase))
-                            {
-                                throw new InvalidOperationException(
-                                    $"Equation '{eqNode}' attempts to redefine '{varName}'. " +
-                                    $"Current: {currentVal}, New: {value}");
-                            }
-                        }
-                    }
-
-                    // Set the variable
-                    _variableStore.SetVariable(varName, value);
-                    Console.WriteLine($"  Assigned {varName} = {value}");
-                }
-                catch (Exception ex)
-                {
-                    string msg = $"Error evaluating assignment for '{varName}': {ex.Message}";
-                    Console.WriteLine(msg);
-                    _executionErrors.Add(msg);
-                    // Still don't abort -- keep processing other assignments so the
-                    // diagnostic log shows every failure, not just the first. The file
-                    // as a whole is still reported as failed via HasErrors.
+                    if (double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double step))
+                        _integralTableOutputStep = step;
+                    else
+                        _integralTableOutputStepVar = parts[1].Trim();
+                    parts = parts.Skip(1).ToArray();
                 }
             }
         }
-    }
-    #endregion Statement Processing Logic
 
-    #region ODE and Integral Table Logic
-    private void ExecuteIntegralDefinitions()
-    {
-        if (_integralDefinitions.Count == 0 && _odeStateEquations.Any()) Console.WriteLine("Warning: ODE state equations found, but no y = INTEGRAL(...) definition.");
-        List<EquationNode> equationsForOdeSubSolve = new List<EquationNode>(_algebraicEquations);
-        equationsForOdeSubSolve.AddRange(_odeStateEquations.Where(ose => !equationsForOdeSubSolve.Contains(ose)));
-        List<EquationNode> consumedByOde = new List<EquationNode>();
-
-        foreach (var integralAssignNode in _integralDefinitions)
+        _integralTableColumns.Add(_integralTableIndVar);
+        foreach (var p in parts.Skip(1))
         {
-            var dependentVarNode = integralAssignNode.Variable;
-            var integralCallNode = (FunctionCallNode)integralAssignNode.RightHandSide;
-            if (integralCallNode.Arguments.Count < 4 || integralCallNode.Arguments.Count > 5) { Console.Error.WriteLine($"Error: INTEGRAL for '{dependentVarNode.Name}' bad arg count."); continue; }
-            string dydtVarName = ((VariableNode)integralCallNode.Arguments[0]).Name;
-            string indepVarName = ((VariableNode)integralCallNode.Arguments[1]).Name;
-            double lowerLimit = _expressionEvaluator.Evaluate(integralCallNode.Arguments[2]);
-            double upperLimit = _expressionEvaluator.Evaluate(integralCallNode.Arguments[3]);
-            double fixedStepSize = (integralCallNode.Arguments.Count == 5) ? _expressionEvaluator.Evaluate(integralCallNode.Arguments[4]) : 0.0;
-            List<EquationNode> relevantEquationsForDydt = equationsForOdeSubSolve.Where(eq => ExpressionContainsVariable(eq.LeftHandSide, dydtVarName) || ExpressionContainsVariable(eq.RightHandSide, dydtVarName)).ToList();
-            if (!relevantEquationsForDydt.Any()) { Console.Error.WriteLine($"Error: Derivative '{dydtVarName}' for INTEGRAL '{dependentVarNode.Name}' not defined."); continue; }
-            consumedByOde.AddRange(relevantEquationsForDydt.Where(req => !consumedByOde.Contains(req)));
-            double initialValueY = _variableStore.IsExplicitlySet(dependentVarNode.Name) ? _variableStore.GetVariable(dependentVarNode.Name) : _variableStore.GetVariable(dependentVarNode.Name);
-            if (lowerLimit == 0.0 && Math.Abs(initialValueY - _variableStore.GetGuessValue(dependentVarNode.Name, 1.0)) < 1e-9 && !_variableStore.HasGuessValue(dependentVarNode.Name)) { initialValueY = 0.0; _variableStore.SetVariable(dependentVarNode.Name, 0.0); }
-            var odeSolver = new OdeSolver(_variableStore, _functionRegistry, _expressionEvaluator, relevantEquationsForDydt, dydtVarName, dependentVarNode.Name, initialValueY, indepVarName, lowerLimit, upperLimit, fixedStepSize);
-            ConfigureOdeSolver(odeSolver); double finalY = odeSolver.Solve();
-            string? originalUnit = _variableStore.HasUnit(dependentVarNode.Name) ? _variableStore.GetUnit(dependentVarNode.Name) : null;
-            _variableStore.SetSolvedVariable(dependentVarNode.Name, finalY);
-            if (originalUnit != null) _variableStore.SetUnit(dependentVarNode.Name, originalUnit);
-            if (_integralTableColumns.Count > 0 && !string.IsNullOrEmpty(_integralTableIndVarName) && string.Equals(_integralTableIndVarName, indepVarName, StringComparison.OrdinalIgnoreCase))
-            {
-                var (times, values) = odeSolver.GetResults(); UpdateIntegralTable(indepVarName, dependentVarNode.Name, times, values);
-            }
-        }
-        foreach (var eq in consumedByOde) _algebraicEquations.Remove(eq);
-        _odeStateEquations.Clear();
-    }
-
-    private void ProcessIntegralTableDirective(string directiveText)
-    {
-        _integralTable.Clear(); _integralTableColumns.Clear(); _integralTableIndVarName = string.Empty; _integralTableOutputStepSize = 0.0;
-        string specPart = directiveText.Substring("$IntegralTable".Length).Trim();
-        var match = Regex.Match(specPart, @"^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?::\s*([a-zA-Z0-9_\.]+))?\s*(?:,(.*))?$");
-        if (!match.Success) { match = Regex.Match(specPart, @"^\s*([a-zA-Z_][a-zA-Z0-9_]*)(\s*//.*|\s*\{.*\}|\s*"".*"")?$"); if (!match.Success) { Console.Error.WriteLine($"Error: Could not parse $IntegralTable directive: {directiveText}"); return; } }
-        _integralTableIndVarName = match.Groups[1].Value.Trim(); _integralTableColumns.Add(_integralTableIndVarName);
-        if (match.Groups[2].Success && !string.IsNullOrWhiteSpace(match.Groups[2].Value)) { string stepValue = match.Groups[2].Value; if (double.TryParse(stepValue, NumberStyles.Any, CultureInfo.InvariantCulture, out double step)) { _integralTableOutputStepSize = step; } else if (_variableStore.HasVariable(stepValue)) { _integralTableOutputStepSize = _variableStore.GetVariable(stepValue); } else { Console.WriteLine($"Warning: Could not interpret step size '{stepValue}' in $IntegralTable. Using solver steps."); } }
-        string? columnsString = string.Empty; if (match.Groups[3].Success) { columnsString = match.Groups[3].Value; } else if (!match.Groups[2].Success && specPart.Contains(",")) { int firstComma = specPart.IndexOf(','); if (firstComma != -1) { columnsString = specPart.Substring(firstComma + 1); } }
-        if (!string.IsNullOrWhiteSpace(columnsString))
-        {
-            var commentMatch = Regex.Match(columnsString, @"(\s*//.*|\s*\{.*\}|\s*"".*"")\s*$"); if (commentMatch.Success) { columnsString = columnsString.Remove(commentMatch.Index).Trim(); }
-            var cols = columnsString.Split(new[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(c => c.Trim()).Where(c => !string.IsNullOrEmpty(c));
-            foreach (var col in cols)
-            {
-                // Corrected Contains for List<string> with comparer
-                if (!_integralTableColumns.Contains(col, StringComparer.OrdinalIgnoreCase))
-                {
-                    _integralTableColumns.Add(col);
-                }
-            }
-        }
-        foreach (var colName_1 in _integralTableColumns) { _integralTable[colName_1] = new List<double>(); }
-    }
-
-    private void UpdateIntegralTable(string indepVarName, string depVarName, List<double> indepValues, List<double> depValues)
-    {
-        if (_integralTableColumns.Count == 0 || !string.Equals(_integralTableIndVarName, indepVarName, StringComparison.OrdinalIgnoreCase)) return;
-        _integralTable[_integralTableIndVarName].Clear(); if (_integralTable.ContainsKey(depVarName)) _integralTable[depVarName].Clear();
-        foreach (var colName in _integralTableColumns) { if (!string.Equals(colName, indepVarName, StringComparison.OrdinalIgnoreCase) && !string.Equals(colName, depVarName, StringComparison.OrdinalIgnoreCase) && _integralTable.ContainsKey(colName)) { _integralTable[colName].Clear(); } }
-        List<double> outputTimes = new List<double>(); List<double> outputDepValues = new List<double>();
-        if (_integralTableOutputStepSize > 0 && indepValues.Count > 1) { double startTime = indepValues.First(), endTime = indepValues.Last(), currentTime = startTime; int k_idx = 0; while (currentTime <= endTime + 1e-9 * Math.Abs(endTime - startTime)) { while (k_idx + 1 < indepValues.Count && indepValues[k_idx + 1] < currentTime - 1e-9) k_idx++; double t0 = indepValues[k_idx], y0 = depValues[k_idx]; outputTimes.Add(currentTime); if (k_idx + 1 >= indepValues.Count || Math.Abs(currentTime - t0) < 1e-9) outputDepValues.Add(y0); else { double t1 = indepValues[k_idx + 1], y1 = depValues[k_idx + 1]; if (Math.Abs(t1 - t0) < 1e-9) outputDepValues.Add(y0); else outputDepValues.Add(y0 + (currentTime - t0) / (t1 - t0) * (y1 - y0)); } if (Math.Abs(currentTime - endTime) < 1e-9) break; currentTime += _integralTableOutputStepSize; if (currentTime > endTime && Math.Abs(outputTimes.Last() - endTime) > 1e-9) { outputTimes.Add(endTime); int k_end_idx = 0; while (k_end_idx + 1 < indepValues.Count && indepValues[k_end_idx + 1] < endTime - 1e-9) k_end_idx++; double t0_end = indepValues[k_end_idx], y0_end = depValues[k_end_idx]; if (k_end_idx + 1 >= indepValues.Count || Math.Abs(endTime - t0_end) < 1e-9) outputDepValues.Add(y0_end); else { double t1_end = indepValues[k_end_idx + 1], y1_end = depValues[k_end_idx + 1]; if (Math.Abs(t1_end - t0_end) < 1e-9) outputDepValues.Add(y0_end); else outputDepValues.Add(y0_end + (endTime - t0_end) / (t1_end - t0_end) * (y1_end - y0_end)); } break; } if (outputTimes.Count > (_maxSteps > 0 ? _maxSteps * 5 : 10000)) { Console.WriteLine("Warning: Exceeded max output points for integral table."); break; } } } else { outputTimes.AddRange(indepValues); outputDepValues.AddRange(depValues); }
-        if (!outputTimes.Any()) { if (indepValues.Any()) { outputTimes.Add(indepValues.First()); outputDepValues.Add(depValues.First()); } else { return; } }
-        _integralTable[_integralTableIndVarName].AddRange(outputTimes); if (_integralTable.ContainsKey(depVarName)) { _integralTable[depVarName].AddRange(outputDepValues); }
-        for (int timeIdx = 0; timeIdx < outputTimes.Count; timeIdx++)
-        {
-            double tValue = outputTimes[timeIdx], yValue = outputDepValues[timeIdx]; _variableStore.SetVariable(indepVarName, tValue); _variableStore.SetVariable(depVarName, yValue);
-            foreach (string columnName in _integralTableColumns)
-            {
-                if (string.Equals(columnName, indepVarName, StringComparison.OrdinalIgnoreCase) || string.Equals(columnName, depVarName, StringComparison.OrdinalIgnoreCase)) continue;
-                if (!_integralTable.ContainsKey(columnName)) _integralTable[columnName] = new List<double>();
-                try
-                {
-                    EquationNode? defEq = _algebraicEquations.FirstOrDefault(eq => eq.LeftHandSide is Ast.VariableNode lvn && string.Equals(lvn.Name, columnName, StringComparison.OrdinalIgnoreCase)) ??
-                                        _odeStateEquations.FirstOrDefault(eq => eq.LeftHandSide is Ast.VariableNode lvn && string.Equals(lvn.Name, columnName, StringComparison.OrdinalIgnoreCase));
-                    double val;
-                    if (defEq != null) { val = _expressionEvaluator.Evaluate(defEq.RightHandSide); _variableStore.SetVariable(columnName, val); }
-                    else if (_variableStore.HasVariable(columnName)) { val = _variableStore.GetVariable(columnName); }
-                    else { val = double.NaN; }
-                    _integralTable[columnName].Add(val);
-                }
-                catch (Exception ex) { _integralTable[columnName].Add(double.NaN); Console.WriteLine($"Warn: Eval '{columnName}' for table at t={tValue}: {ex.Message}"); }
-            }
+            string clean = p.Trim().TrimEnd(',');
+            if (!string.IsNullOrEmpty(clean) && !double.TryParse(clean, out _))
+                _integralTableColumns.Add(clean);
         }
     }
 
-    private void PrintIntegralTable()
+    private void ParseVarInfo(string text)
     {
-        if (_integralTable.Count == 0 || _integralTableColumns.Count == 0 || !_integralTable.First().Value.Any()) return;
-        Console.WriteLine("\n--- Integral Table ---"); Console.WriteLine(string.Join("\t", _integralTableColumns.Select(c => c.PadRight(12))));
-        int rowCount = _integralTable[_integralTableColumns[0]].Count;
-        for (int i = 0; i < rowCount; i++) { string[] rowValues = new string[_integralTableColumns.Count]; for (int j = 0; j < _integralTableColumns.Count; j++) { string colName = _integralTableColumns[j]; if (i < _integralTable[colName].Count) rowValues[j] = _integralTable[colName][i].ToString("F6", CultureInfo.InvariantCulture).PadRight(12); else rowValues[j] = "N/A".PadRight(12); } Console.WriteLine(string.Join("\t", rowValues)); }
-        Console.WriteLine("----------------------");
+        // $VarInfo VarName guess=1.0 lower=0 upper=100 units='kPa'
+        var parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2) return;
+        string varName = parts[1];
+        var gM = Regex.Match(text, @"guess\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        if (gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double g))
+            _solverSettings.SetGuessValue(varName, g);
+        var lM = Regex.Match(text, @"lower\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        var uM = Regex.Match(text, @"upper\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        double? lo = lM.Success && double.TryParse(lM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) ? lv : null;
+        double? hi = uM.Success && double.TryParse(uM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) ? uv : null;
+        if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
+        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+        if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
     }
 
-    private void ProcessIntegralAutoStepDirective(string directiveText)
+    private void ParseConstantDirective(string text)
     {
-        string settingsPart = directiveText.Substring("$IntegralAutoStep".Length).Trim(); var settings = settingsPart.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var setting in settings) { var parts = setting.Split('='); if (parts.Length != 2) continue; string key = parts[0].Trim().ToLowerInvariant(), valStr = parts[1].Trim(); if (!double.TryParse(valStr, NumberStyles.Any, CultureInfo.InvariantCulture, out double numVal)) { Console.WriteLine($"Warn: Parse val '{valStr}' for $IAS key '{key}'."); continue; } switch (key) { case "vary": _varyStepSize = (int)numVal == 1; break; case "min": _minSteps = (int)numVal; break; case "max": _maxSteps = (int)numVal; break; case "reduce": _reduceThreshold = numVal; break; case "increase": _increaseThreshold = numVal; break; default: Console.WriteLine($"Warn: Unknown $IAS key '{key}'."); break; } }
-    }
-
-    private void ConfigureOdeSolver(OdeSolver solver)
-    {
-        solver.ConfigureAdaptiveStepSize(_varyStepSize, _minSteps, _maxSteps, _reduceThreshold, _increaseThreshold);
+        var m = Regex.Match(text, @"\$Constant\s+([A-Za-z][A-Za-z0-9_#]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        if (m.Success && double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
+            _variableStore.SetVariable(m.Groups[1].Value, v);
     }
 
     private void ProcessPlotCommands()
     {
-        Console.WriteLine("\n--- Processing Plot Commands ---");
-        foreach (var plotCmd in _plotCommands) { try { if (_integralTable.Count == 0 || !_integralTable.First().Value.Any()) { Console.WriteLine($"Warn: No integral table data for plot: {plotCmd.CommandText}."); continue; } var plotData = _plottingService.CreatePlot(plotCmd.CommandText, _integralTable); if (plotData == null) { Console.WriteLine($"Warn: PlotData not generated for: {plotCmd.CommandText}."); continue; } } catch (Exception ex) { Console.WriteLine($"Error plot cmd '{plotCmd.CommandText}': {ex.Message}"); } }
-    }
-    #endregion ODE and Integral Table Logic
+        if (_plotCommands.Count == 0 || _integralTable.Count == 0) return;
 
-    #region Helpers
-    // In LibreSolvE.Core/Evaluation/StatementExecutor.cs
-    // Update the IsConstantValue method with debug output
-
-    private bool IsConstantValue(ExpressionNode node, out double value)
-    {
-        value = 0;
-
-        _expressionEvaluator.ResetEvaluationDependencyFlag(); // Reset flag before this specific evaluation
-
-        try
+        foreach (var cmd in _plotCommands)
         {
-            // Evaluate the expression. The evaluator will set its internal flag
-            // if any variable accessed was not explicitly set or solved.
-            value = _expressionEvaluator.Evaluate(node);
-
-            // After evaluation, check the flag.
-            if (_expressionEvaluator.DidEvaluationUseNonExplicitVariable())
+            try
             {
-                // Add debug output
-                Console.WriteLine($"Debug: Expression '{node}' is not constant (used non-explicit variables)");
-                return false; // Depended on a guess/default, so not "constant" for immediate assignment.
+                _plottingService.CreatePlot(cmd.CommandText, _integralTable);
             }
-
-            return true; // Successfully evaluated AND did not rely on non-explicit variables.
+            catch
+            {
+                // Non-fatal: plot directives never fail numeric solving
+            }
         }
-        catch (Exception ex) // Any evaluation error (DivideByZero, function error, etc.)
+    }
+
+    private HashSet<string> CollectVars(ExpressionNode node)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectVarsInto(node, set);
+        return set;
+    }
+
+    private void CollectVarsInto(AstNode node, HashSet<string> set)
+    {
+        switch (node)
         {
-            // Add debug output
-            Console.WriteLine($"Debug: Expression '{node}' evaluation failed: {ex.Message}");
-            // Errors during evaluation also mean it's not a simple constant value right now.
-            return false;
+            case VariableNode v:
+                if (!v.Name.EndsWith('$') && !VariableStore.IsBuiltInConstant(v.Name))
+                    set.Add(v.Name);
+                break;
+            case ArrayAccessNode a:
+                foreach (var idx in a.Indices) CollectVarsInto(idx, set);
+                break;
+            case ArrayRangeNode r:
+                CollectVarsInto(r.Start, set);
+                CollectVarsInto(r.End, set);
+                try
+                {
+                    if (CollectVars(r.Start).All(v => _variableStore.IsExplicitlySet(v)) &&
+                        CollectVars(r.End).All(v => _variableStore.IsExplicitlySet(v)))
+                    {
+                        int s = (int)Math.Round(_evaluator.Evaluate(r.Start));
+                        int e = (int)Math.Round(_evaluator.Evaluate(r.End));
+                        for (int k = s; k <= e; k++) set.Add($"{r.BaseName}[{k}]");
+                    }
+                }
+                catch { }
+                break;
+            case UnaryOperationNode u:
+                CollectVarsInto(u.Operand, set);
+                break;
+            case BinaryOperationNode b:
+                CollectVarsInto(b.Left, set);
+                CollectVarsInto(b.Right, set);
+                break;
+            case NamedArgNode na:
+                CollectVarsInto(na.Value, set);
+                break;
+            case FunctionCallNode fn:
+                string up = fn.FunctionName.ToUpperInvariant();
+                if (up is "CONVERT" or "UNITSYSTEM") break;
+                if (up == "CONVERTTEMP")
+                {
+                    if (fn.Arguments.Count >= 3) CollectVarsInto(fn.Arguments[2], set);
+                    break;
+                }
+                if (ThermophysicalProperties.IsPropertyFunction(fn.FunctionName))
+                {
+                    // Skip argument 0 (fluid name), collect variables from named args
+                    for (int i = 1; i < fn.Arguments.Count; i++) CollectVarsInto(fn.Arguments[i], set);
+                    break;
+                }
+                if ((up == "SUM" || up == "PRODUCT") && fn.Arguments.Count == 3 && fn.Arguments[1] is NamedArgNode seriesStart)
+                {
+                    var inner = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    CollectVarsInto(fn.Arguments[0], inner);
+                    inner.Remove(seriesStart.Name);
+                    set.UnionWith(inner);
+                    CollectVarsInto(seriesStart.Value, set);
+                    CollectVarsInto(fn.Arguments[2], set);
+                    break;
+                }
+                foreach (var a in fn.Arguments) CollectVarsInto(a, set);
+                break;
         }
     }
-
-    private bool IsDydtEquation(EquationNode eqNode)
-    {
-        if (eqNode == null || (eqNode.LeftHandSide == null && eqNode.RightHandSide == null))
-            return false;
-
-        // Specifically look for state variables that contain 'd' followed by other letters, then 'dt'
-        // This is more precise than the previous broad check
-        if (eqNode.LeftHandSide is VariableNode vn)
-        {
-            string name = vn.Name.ToLowerInvariant();
-            // Look for standalone 'd<var>/dt' or 'd<var>dt' patterns, not just any 'd' and 'dt' in the name
-            if (name.StartsWith("d") && name.EndsWith("dt") && name.Length > 3)
-                return true;
-
-            // Classic 'dydt' pattern
-            if (name == "dydt" || name == "dxdt")
-                return true;
-        }
-
-        // Look for equations explicitly formed like: d<var>/dt = ... or d<var>dt = ...
-        return false;
-    }
-
-    private bool ContainsDerivativeTerms(ExpressionNode node)
-    {
-        switch (node) { case VariableNode vn: return vn.Name.ToLowerInvariant().Contains("dydt") || (vn.Name.ToLowerInvariant().Contains("d") && vn.Name.ToLowerInvariant().Contains("dt")); case BinaryOperationNode bon: return ContainsDerivativeTerms(bon.Left) || ContainsDerivativeTerms(bon.Right); case FunctionCallNode fcn: return fcn.Arguments.Any(arg => ContainsDerivativeTerms(arg)); default: return false; }
-    }
-
-    private void CollectVariablesFromExpression(ExpressionNode? node, HashSet<string> variables)
-    {
-        if (node == null) return; switch (node) { case VariableNode vn: variables.Add(vn.Name); break; case BinaryOperationNode bon: CollectVariablesFromExpression(bon.Left, variables); CollectVariablesFromExpression(bon.Right, variables); break; case FunctionCallNode fcn: foreach (var arg in fcn.Arguments) CollectVariablesFromExpression(arg, variables); break; }
-    }
-
-    public Dictionary<string, List<double>> GetIntegralTableData() => new Dictionary<string, List<double>>(_integralTable);
-    public List<string> GetIntegralTableColumnOrder() => new List<string>(_integralTableColumns);
-    public string GetIntegralTableIndependentVariable() => _integralTableIndVarName;
-
-    private bool ExpressionContainsVariable(ExpressionNode? node, string varName)
-    {
-        if (node == null) return false;
-        if (node is VariableNode vn && string.Equals(vn.Name, varName, StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (node is BinaryOperationNode bon)
-            return ExpressionContainsVariable(bon.Left, varName) || ExpressionContainsVariable(bon.Right, varName);
-        if (node is FunctionCallNode fcn)
-            return fcn.Arguments.Any(arg => ExpressionContainsVariable(arg, varName));
-        return false;
-    }
-    #endregion Helpers
 }

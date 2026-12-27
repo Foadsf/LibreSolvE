@@ -1,0 +1,28 @@
+{ Example 030: Counter-Flow Heat Exchanger LMTD (Migrated from EngineeringSuite 08_HeatExchangerLMTD.ris) }
+"Canonical EES version of EngineeringSuite's counter-flow heat exchanger with inline units"
+$UnitSystem SI K kPa kJ mass
+
+{ Hot fluid properties }
+m_dot_h = 0.5 [kg/s]
+Cp_h = 2.0 [kJ/kg-K]
+T_in_h = 373.15 [K]
+
+{ Cold fluid properties }
+m_dot_c = 0.8 [kg/s]
+Cp_c = 4.18 [kJ/kg-K]
+T_in_c = 293.15 [K]
+
+{ Heat exchanger conductance }
+UA = 1.5 [kW/K]
+
+{ Energy balances }
+Q = m_dot_h * Cp_h * (T_in_h - T_out_h)
+Q = m_dot_c * Cp_c * (T_out_c - T_in_c)
+
+{ Counter-flow LMTD }
+DeltaT1 = T_in_h - T_out_c
+DeltaT2 = T_out_h - T_in_c
+LMTD = (DeltaT1 - DeltaT2) / LN(DeltaT1 / DeltaT2)
+Q = UA * LMTD
+
+{$GUESS T_out_h=330, T_out_c=306, Q=40, DeltaT1=67, DeltaT2=37, LMTD=50}

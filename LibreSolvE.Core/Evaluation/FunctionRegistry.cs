@@ -1,213 +1,227 @@
 // LibreSolvE.Core/Evaluation/FunctionRegistry.cs
 using System;
 using System.Collections.Generic;
-using System.Linq; // Required for Min/Max on arrays
-using UnitsNet; // For unit conversion
-using UnitsNet.Units; // For specific unit enums if needed
+using System.Linq;
+using LibreSolvE.Core.Units;
+using MathNet.Numerics;
 
 namespace LibreSolvE.Core.Evaluation;
 
 /// <summary>
-/// Manages built-in and potentially user-defined functions available for evaluation.
+/// Manages built-in mathematical, statistical, and engineering functions with
+/// full EES Chapter 4 compatibility (including $UnitSystem Deg/Rad trig support).
 /// </summary>
 public class FunctionRegistry
 {
-    // Delegate type defining the signature for function implementations.
-    // Takes an array of evaluated argument values, returns the function result.
     public delegate double FunctionDelegate(double[] args);
 
-    // Dictionary storing registered functions. Uses case-insensitive keys for function names.
     private readonly Dictionary<string, FunctionInfo> _functions =
-        new Dictionary<string, FunctionInfo>(StringComparer.OrdinalIgnoreCase);
+        new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Initializes a new instance of the FunctionRegistry and registers built-in functions.
-    /// </summary>
+    public UnitSystemConfig UnitSystem { get; set; } = new();
+
+    private readonly Random _rng = new(42);
+
     public FunctionRegistry()
     {
         RegisterBuiltInFunctions();
     }
 
-    /// <summary>
-    /// Stores metadata about a registered function.
-    /// </summary>
     public class FunctionInfo
     {
         public string Name { get; }
         public int MinArgs { get; }
-        // MaxArgs = -1 indicates a variable number of arguments (like MIN, MAX).
         public int MaxArgs { get; }
+        public string Category { get; }
+        public string Signature { get; }
         public FunctionDelegate Implementation { get; }
 
-        public FunctionInfo(string name, int minArgs, int maxArgs, FunctionDelegate implementation)
+        public FunctionInfo(string name, int minArgs, int maxArgs, FunctionDelegate implementation,
+            string category = "Math", string signature = "")
         {
             Name = name;
             MinArgs = minArgs;
             MaxArgs = maxArgs;
+            Category = category;
+            Signature = string.IsNullOrEmpty(signature) ? $"{name}(...)" : signature;
             Implementation = implementation ?? throw new ArgumentNullException(nameof(implementation));
         }
     }
 
-    /// <summary>
-    /// Registers a function implementation with the registry.
-    /// </summary>
-    /// <param name="name">The case-insensitive name of the function (e.g., "SIN").</param>
-    /// <param name="minArgs">The minimum number of arguments required.</param>
-    /// <param name="maxArgs">The maximum number of arguments allowed (-1 for variable).</param>
-    /// <param name="implementation">The delegate pointing to the function's C# implementation.</param>
-    public void RegisterFunction(string name, int minArgs, int maxArgs, FunctionDelegate implementation)
+    public void RegisterFunction(string name, int minArgs, int maxArgs, FunctionDelegate implementation,
+        string category = "Math", string signature = "")
     {
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Function name cannot be empty.", nameof(name));
-        if (minArgs < 0) throw new ArgumentOutOfRangeException(nameof(minArgs), "Minimum arguments cannot be negative.");
-        if (maxArgs != -1 && maxArgs < minArgs) throw new ArgumentOutOfRangeException(nameof(maxArgs), "Maximum arguments cannot be less than minimum arguments.");
-
-        _functions[name] = new FunctionInfo(name, minArgs, maxArgs, implementation);
-        Console.WriteLine($"Debug: Registered function '{name}'");
+        _functions[name] = new FunctionInfo(name, minArgs, maxArgs, implementation, category, signature);
     }
 
-    /// <summary>
-    /// Checks if a function with the given name is registered.
-    /// </summary>
-    /// <param name="name">The case-insensitive function name.</param>
-    /// <returns>True if the function exists, false otherwise.</returns>
-    public bool HasFunction(string name)
-    {
-        return _functions.ContainsKey(name);
-    }
+    public bool HasFunction(string name) => _functions.ContainsKey(name);
 
-    /// <summary>
-    /// Retrieves the metadata for a registered function.
-    /// </summary>
-    /// <param name="name">The case-insensitive function name.</param>
-    /// <returns>The FunctionInfo object.</returns>
-    /// <exception cref="KeyNotFoundException">Thrown if the function is not registered.</exception>
+    public IReadOnlyCollection<FunctionInfo> GetAllFunctions() => _functions.Values;
+
     public FunctionInfo GetFunctionInfo(string name)
     {
-        if (_functions.TryGetValue(name, out var info))
-        {
-            return info;
-        }
+        if (_functions.TryGetValue(name, out var info)) return info;
         throw new KeyNotFoundException($"Function '{name}' is not registered.");
     }
 
-    /// <summary>
-    /// Evaluates a registered function with the provided arguments.
-    /// Includes argument count validation and exception wrapping.
-    /// </summary>
-    /// <param name="name">The case-insensitive function name.</param>
-    /// <param name="args">An array of evaluated argument values.</param>
-    /// <returns>The result of the function execution.</returns>
-    /// <exception cref="KeyNotFoundException">Thrown if the function is not registered.</exception>
-    /// <exception cref="ArgumentException">Thrown if the argument count is invalid.</exception>
-    /// <exception cref="InvalidOperationException">Wraps errors occurring during function execution.</exception>
     public double EvaluateFunction(string name, double[] args)
     {
-        var info = GetFunctionInfo(name); // Throws KeyNotFoundException if not found
-
-        // Validate argument count
+        var info = GetFunctionInfo(name);
         int argCount = args?.Length ?? 0;
         if (argCount < info.MinArgs)
-        {
-            throw new ArgumentException($"Function '{name}' requires at least {info.MinArgs} arguments, but only {argCount} were provided.");
-        }
+            throw new ArgumentException($"Function '{name}' requires at least {info.MinArgs} argument(s), got {argCount}.");
         if (info.MaxArgs >= 0 && argCount > info.MaxArgs)
-        {
-            throw new ArgumentException($"Function '{name}' accepts at most {info.MaxArgs} arguments, but {argCount} were provided.");
-        }
+            throw new ArgumentException($"Function '{name}' accepts at most {info.MaxArgs} argument(s), got {argCount}.");
 
-        // Execute the implementation
         try
         {
             return info.Implementation(args ?? Array.Empty<double>());
         }
-        catch (UnitsNet.UnitNotFoundException unitEx) // Catch specific UnitsNet errors from CONVERT
+        catch (UnitsNet.UnitNotFoundException unitEx)
         {
-            // Re-throw as ArgumentException for better context for the user
-            throw new ArgumentException($"Unit error evaluating function '{name}': {unitEx.Message}", unitEx);
+            throw new ArgumentException($"Unit error evaluating '{name}': {unitEx.Message}", unitEx);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not ArgumentException)
         {
-            // Wrap other exceptions for context
             throw new InvalidOperationException($"Error evaluating function '{name}': {ex.Message}", ex);
         }
     }
 
-    /// <summary>
-    /// Registers the standard built-in mathematical functions.
-    /// </summary>
+    private double ToRad(double angle) => UnitSystem.TrigInDegrees ? angle * Math.PI / 180.0 : angle;
+    private double FromRad(double rad) => UnitSystem.TrigInDegrees ? rad * 180.0 / Math.PI : rad;
+
     private void RegisterBuiltInFunctions()
     {
-        Console.WriteLine("Debug: Registering built-in functions...");
+        // --- Trigonometric (respecting $UnitSystem Deg/Rad) ---
+        RegisterFunction("SIN", 1, 1, a => Math.Sin(ToRad(a[0])), "Trig", "SIN(x)");
+        RegisterFunction("COS", 1, 1, a => Math.Cos(ToRad(a[0])), "Trig", "COS(x)");
+        RegisterFunction("TAN", 1, 1, a => Math.Tan(ToRad(a[0])), "Trig", "TAN(x)");
+        RegisterFunction("SEC", 1, 1, a => 1.0 / Math.Cos(ToRad(a[0])), "Trig", "SEC(x)");
+        RegisterFunction("CSC", 1, 1, a => 1.0 / Math.Sin(ToRad(a[0])), "Trig", "CSC(x)");
+        RegisterFunction("COT", 1, 1, a => 1.0 / Math.Tan(ToRad(a[0])), "Trig", "COT(x)");
+        RegisterFunction("ASIN", 1, 1, a => FromRad(Math.Asin(a[0])), "Trig", "ASIN(x)");
+        RegisterFunction("ARCSIN", 1, 1, a => FromRad(Math.Asin(a[0])), "Trig", "ARCSIN(x)");
+        RegisterFunction("ACOS", 1, 1, a => FromRad(Math.Acos(a[0])), "Trig", "ACOS(x)");
+        RegisterFunction("ARCCOS", 1, 1, a => FromRad(Math.Acos(a[0])), "Trig", "ARCCOS(x)");
+        RegisterFunction("ATAN", 1, 1, a => FromRad(Math.Atan(a[0])), "Trig", "ATAN(x)");
+        RegisterFunction("ARCTAN", 1, 1, a => FromRad(Math.Atan(a[0])), "Trig", "ARCTAN(x)");
+        RegisterFunction("ATAN2", 2, 2, a => FromRad(Math.Atan2(a[0], a[1])), "Trig", "ATAN2(y, x)");
+        RegisterFunction("ARCTAN2", 2, 2, a => FromRad(Math.Atan2(a[0], a[1])), "Trig", "ARCTAN2(y, x)");
 
-        // Constants (handled as variables usually, but could be functions)
-        // RegisterFunction("PI", 0, 0, args => Math.PI);
+        // Always-degree trig helpers
+        RegisterFunction("SIND", 1, 1, a => Math.Sin(a[0] * Math.PI / 180.0), "Trig", "SIND(deg)");
+        RegisterFunction("COSD", 1, 1, a => Math.Cos(a[0] * Math.PI / 180.0), "Trig", "COSD(deg)");
+        RegisterFunction("TAND", 1, 1, a => Math.Tan(a[0] * Math.PI / 180.0), "Trig", "TAND(deg)");
 
-        // Trigonometric (assuming radians for now, unit handling needed later)
-        RegisterFunction("SIN", 1, 1, args => Math.Sin(args[0]));
-        RegisterFunction("COS", 1, 1, args => Math.Cos(args[0]));
-        RegisterFunction("TAN", 1, 1, args => Math.Tan(args[0]));
-        RegisterFunction("ASIN", 1, 1, args => Math.Asin(args[0]));
-        RegisterFunction("ACOS", 1, 1, args => Math.Acos(args[0]));
-        RegisterFunction("ATAN", 1, 1, args => Math.Atan(args[0]));
-        RegisterFunction("ATAN2", 2, 2, args => Math.Atan2(args[0], args[1])); // Note argument order: y, x
+        // --- Hyperbolic ---
+        RegisterFunction("SINH", 1, 1, a => Math.Sinh(a[0]), "Hyperbolic", "SINH(x)");
+        RegisterFunction("COSH", 1, 1, a => Math.Cosh(a[0]), "Hyperbolic", "COSH(x)");
+        RegisterFunction("TANH", 1, 1, a => Math.Tanh(a[0]), "Hyperbolic", "TANH(x)");
+        RegisterFunction("ASINH", 1, 1, a => Math.Asinh(a[0]), "Hyperbolic", "ASINH(x)");
+        RegisterFunction("ARCSINH", 1, 1, a => Math.Asinh(a[0]), "Hyperbolic", "ARCSINH(x)");
+        RegisterFunction("ACOSH", 1, 1, a => Math.Acosh(a[0]), "Hyperbolic", "ACOSH(x)");
+        RegisterFunction("ARCCOSH", 1, 1, a => Math.Acosh(a[0]), "Hyperbolic", "ARCCOSH(x)");
+        RegisterFunction("ATANH", 1, 1, a => Math.Atanh(a[0]), "Hyperbolic", "ATANH(x)");
+        RegisterFunction("ARCTANH", 1, 1, a => Math.Atanh(a[0]), "Hyperbolic", "ARCTANH(x)");
 
-        // Hyperbolic
-        RegisterFunction("SINH", 1, 1, args => Math.Sinh(args[0]));
-        RegisterFunction("COSH", 1, 1, args => Math.Cosh(args[0]));
-        RegisterFunction("TANH", 1, 1, args => Math.Tanh(args[0]));
-
-        // Exponential and Logarithmic
-        RegisterFunction("EXP", 1, 1, args => Math.Exp(args[0]));
-        RegisterFunction("LOG", 1, 1, args => Math.Log(args[0]));      // Natural log (base e)
-        RegisterFunction("LOG10", 1, 1, args => Math.Log10(args[0]));  // Base 10 log
-        RegisterFunction("LN", 1, 1, args => Math.Log(args[0]));       // Alias for LOG
-
-        // Power and Root
-        RegisterFunction("SQRT", 1, 1, args =>
+        // --- Exponential & Logarithmic ---
+        RegisterFunction("EXP", 1, 1, a => Math.Exp(a[0]), "Math", "EXP(x)");
+        RegisterFunction("LN", 1, 1, a =>
         {
-            if (args[0] < 0) throw new ArgumentOutOfRangeException(nameof(args), "SQRT argument cannot be negative.");
-            return Math.Sqrt(args[0]);
-        });
-        RegisterFunction("POW", 2, 2, args => Math.Pow(args[0], args[1])); // Base, Exponent
-
-        // Rounding and Absolute Value
-        RegisterFunction("ABS", 1, 1, args => Math.Abs(args[0]));
-        RegisterFunction("CEIL", 1, 1, args => Math.Ceiling(args[0])); // Smallest integer >= arg
-        RegisterFunction("FLOOR", 1, 1, args => Math.Floor(args[0]));   // Largest integer <= arg
-        RegisterFunction("ROUND", 1, 2, args => // ROUND(value, [digits])
-            args.Length > 1
-                ? Math.Round(args[0], (int)args[1], MidpointRounding.AwayFromZero) // Specify rounding mode
-                : Math.Round(args[0], MidpointRounding.AwayFromZero));
-        RegisterFunction("TRUNC", 1, 1, args => Math.Truncate(args[0])); // Integer part towards zero
-
-        // Min/Max (Variable arguments)
-        RegisterFunction("MIN", 2, -1, args => args.Min()); // Use LINQ Min
-        RegisterFunction("MAX", 2, -1, args => args.Max()); // Use LINQ Max
-
-        // Conditional (Basic version)
-        RegisterFunction("IF", 3, 3, args => args[0] != 0 ? args[1] : args[2]); // IF(cond, true_val, false_val)
-
-        // Unit Conversion (for string arguments)
-        RegisterFunction("CONVERT", 2, 2, args =>
+            if (a[0] <= 0) throw new ArgumentOutOfRangeException(nameof(a), "LN argument must be positive.");
+            return Math.Log(a[0]);
+        }, "Math", "LN(x)");
+        RegisterFunction("LOG", 1, 1, a =>
         {
-            // Special handling required - the actual implementation will be in ExpressionEvaluator
-            throw new NotImplementedException("CONVERT function requires string arguments - evaluator needs modification.");
-        });
-
-        // Temperature Conversion (needs special handling)
-        RegisterFunction("CONVERTTEMP", 3, 3, args =>
+            if (a[0] <= 0) throw new ArgumentOutOfRangeException(nameof(a), "LOG argument must be positive.");
+            return Math.Log(a[0]);
+        }, "Math", "LOG(x)");
+        RegisterFunction("LOG10", 1, 1, a =>
         {
-            // Special handling required
-            throw new NotImplementedException("CONVERTTEMP function requires string arguments - evaluator needs modification.");
-        });
-
-        // Integral function for ODE solving (needs special handling)
-        RegisterFunction("INTEGRAL", 3, 5, args =>
+            if (a[0] <= 0) throw new ArgumentOutOfRangeException(nameof(a), "LOG10 argument must be positive.");
+            return Math.Log10(a[0]);
+        }, "Math", "LOG10(x)");
+        RegisterFunction("LOG2", 1, 1, a =>
         {
-            // Special handling required
-            throw new NotImplementedException("INTEGRAL function requires special handling in the evaluator.");
-        });
+            if (a[0] <= 0) throw new ArgumentOutOfRangeException(nameof(a), "LOG2 argument must be positive.");
+            return Math.Log2(a[0]);
+        }, "Math", "LOG2(x)");
 
-        Console.WriteLine($"Debug: Finished registering {_functions.Count} built-in functions.");
+        // --- Power & Roots ---
+        RegisterFunction("SQRT", 1, 1, a =>
+        {
+            if (a[0] < 0) throw new ArgumentOutOfRangeException(nameof(a), "SQRT argument cannot be negative.");
+            return Math.Sqrt(a[0]);
+        }, "Math", "SQRT(x)");
+        RegisterFunction("CBRT", 1, 1, a => Math.Cbrt(a[0]), "Math", "CBRT(x)");
+        RegisterFunction("POW", 2, 2, a => Math.Pow(a[0], a[1]), "Math", "POW(base, exp)");
+
+        // --- Special Engineering Functions (Bessel, Error, Gamma) ---
+        RegisterFunction("ERF", 1, 1, a => SpecialFunctions.Erf(a[0]), "Special", "ERF(x)");
+        RegisterFunction("ERFC", 1, 1, a => SpecialFunctions.Erfc(a[0]), "Special", "ERFC(x)");
+        RegisterFunction("GAMMA", 1, 1, a => SpecialFunctions.Gamma(a[0]), "Special", "GAMMA(x)");
+        RegisterFunction("GAMMALN", 1, 1, a => SpecialFunctions.GammaLn(a[0]), "Special", "GAMMALN(x)");
+        RegisterFunction("FACTORIAL", 1, 1, a => SpecialFunctions.Factorial((int)Math.Round(a[0])), "Special", "FACTORIAL(n)");
+        RegisterFunction("BESSELJ", 2, 2, a => SpecialFunctions.BesselJ(a[0], a[1]), "Special", "BESSELJ(n, x)");
+        RegisterFunction("BESSELY", 2, 2, a => SpecialFunctions.BesselY(a[0], a[1]), "Special", "BESSELY(n, x)");
+        RegisterFunction("BESSELI", 2, 2, a => SpecialFunctions.BesselI(a[0], a[1]), "Special", "BESSELI(n, x)");
+        RegisterFunction("BESSELK", 2, 2, a => SpecialFunctions.BesselK(a[0], a[1]), "Special", "BESSELK(n, x)");
+        RegisterFunction("BESSEL_J0", 1, 1, a => SpecialFunctions.BesselJ(0, a[0]), "Special", "BESSEL_J0(x)");
+        RegisterFunction("BESSEL_J1", 1, 1, a => SpecialFunctions.BesselJ(1, a[0]), "Special", "BESSEL_J1(x)");
+        RegisterFunction("BESSEL_Y0", 1, 1, a => SpecialFunctions.BesselY(0, a[0]), "Special", "BESSEL_Y0(x)");
+        RegisterFunction("BESSEL_Y1", 1, 1, a => SpecialFunctions.BesselY(1, a[0]), "Special", "BESSEL_Y1(x)");
+        RegisterFunction("BESSEL_I0", 1, 1, a => SpecialFunctions.BesselI(0, a[0]), "Special", "BESSEL_I0(x)");
+        RegisterFunction("BESSEL_I1", 1, 1, a => SpecialFunctions.BesselI(1, a[0]), "Special", "BESSEL_I1(x)");
+        RegisterFunction("BESSEL_K0", 1, 1, a => SpecialFunctions.BesselK(0, a[0]), "Special", "BESSEL_K0(x)");
+        RegisterFunction("BESSEL_K1", 1, 1, a => SpecialFunctions.BesselK(1, a[0]), "Special", "BESSEL_K1(x)");
+
+        // --- Rounding, Sign, Modulo, Step ---
+        RegisterFunction("ABS", 1, 1, a => Math.Abs(a[0]), "Math", "ABS(x)");
+        RegisterFunction("SIGN", 1, 1, a => Math.Sign(a[0]), "Math", "SIGN(x)");
+        RegisterFunction("MOD", 2, 2, a => a[0] % a[1], "Math", "MOD(x, y)");
+        RegisterFunction("CEIL", 1, 1, a => Math.Ceiling(a[0]), "Math", "CEIL(x)");
+        RegisterFunction("FLOOR", 1, 1, a => Math.Floor(a[0]), "Math", "FLOOR(x)");
+        RegisterFunction("ROUND", 1, 2, a => a.Length > 1
+            ? Math.Round(a[0], (int)a[1], MidpointRounding.AwayFromZero)
+            : Math.Round(a[0], MidpointRounding.AwayFromZero), "Math", "ROUND(x [, digits])");
+        RegisterFunction("TRUNC", 1, 1, a => Math.Truncate(a[0]), "Math", "TRUNC(x)");
+        RegisterFunction("STEP", 1, 1, a => a[0] >= 0.0 ? 1.0 : 0.0, "Logic", "STEP(x)");
+
+        // --- Statistical & Aggregates ---
+        RegisterFunction("MIN", 1, -1, a => a.Min(), "Statistics", "MIN(x1, x2, ...)");
+        RegisterFunction("MAX", 1, -1, a => a.Max(), "Statistics", "MAX(x1, x2, ...)");
+        RegisterFunction("AVERAGE", 1, -1, a => a.Average(), "Statistics", "AVERAGE(x1, x2, ...)");
+        RegisterFunction("SUM", 1, -1, a => a.Sum(), "Statistics", "SUM(x1, x2, ...) | SUM(expr, i=1, N)");
+        RegisterFunction("PRODUCT", 1, -1, a => a.Aggregate(1.0, (acc, v) => acc * v), "Statistics", "PRODUCT(x1, ...) | PRODUCT(expr, i=1, N)");
+        RegisterFunction("STDDEV", 2, -1, a =>
+        {
+            double mean = a.Average();
+            double sumSq = a.Sum(v => (v - mean) * (v - mean));
+            return Math.Sqrt(sumSq / (a.Length - 1));
+        }, "Statistics", "STDDEV(x1, x2, ...)");
+
+        // --- Conditional IF (supports BOTH canonical EES 5-arg IF(A,B,X,Y,Z) and 3-arg IF(cond,t,f)) ---
+        RegisterFunction("IF", 3, 5, a =>
+        {
+            if (a.Length == 5)
+            {
+                if (a[0] < a[1]) return a[2];
+                if (Math.Abs(a[0] - a[1]) <= 1e-15 * Math.Max(1.0, Math.Abs(a[1]))) return a[3];
+                return a[4];
+            }
+            if (a.Length == 3)
+                return a[0] != 0.0 ? a[1] : a[2];
+            throw new ArgumentException("IF expects either 5 arguments IF(A,B,X,Y,Z) (canonical EES) or 3 arguments IF(cond,trueVal,falseVal).");
+        }, "Logic", "IF(A, B, X, Y, Z) | IF(cond, trueVal, falseVal)");
+
+        RegisterFunction("RANDOM", 2, 2, a => a[0] + _rng.NextDouble() * (a[1] - a[0]), "Math", "RANDOM(low, high)");
+
+        // Placeholders for special evaluator-dispatched functions
+        RegisterFunction("CONVERT", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "CONVERT('from', 'to')");
+        RegisterFunction("CONVERTTEMP", 3, 3, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "CONVERTTEMP('from', 'to', val)");
+        RegisterFunction("UNITSYSTEM", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "UNITSYSTEM('SI')");
+        RegisterFunction("INTEGRAL", 2, 5, _ => throw new NotImplementedException("Dispatched by ODE engine."), "Calculus", "INTEGRAL(integrand, var, low, high [, step])");
+        RegisterFunction("INTEGRALVALUE", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."), "Calculus", "INTEGRALVALUE(t, 'Var')");
     }
 }

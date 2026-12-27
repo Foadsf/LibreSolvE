@@ -1,439 +1,755 @@
-﻿// File: LibreSolvE.GUI/ViewModels/MainWindowViewModel.cs
+﻿// LibreSolvE.GUI/ViewModels/MainWindowViewModel.cs
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
-using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using LibreSolvE.Core.Ast;
+using LibreSolvE.Core;
+using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
-using LibreSolvE.Core.Parsing;
 using LibreSolvE.Core.Plotting;
-using LibreSolvE.GUI.AOP;
-using Serilog;
+using LibreSolvE.Core.Properties;
+using LibreSolvE.Core.Solver;
+using LibreSolvE.Core.Units;
 using ScottPlot;
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Collections.Generic; // For List and Dictionary
-using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Input;
-using Antlr4.Runtime;
 
-namespace LibreSolvE.GUI.ViewModels
+namespace LibreSolvE.GUI.ViewModels;
+
+public class ScottPlotViewModel : ViewModelBase
 {
-    public class ScottPlotViewModel : ViewModelBase
-    {
-        private Plot _plot = new();
-        public Plot Plot
-        {
-            get => _plot;
-            set => SetProperty(ref _plot, value);
-        }
+    private Plot _plot = new();
+    public Plot Plot { get => _plot; set => SetProperty(ref _plot, value); }
 
-        private string _title = "Plot";
-        public string Title
+    private string _title = "Plot";
+    public string Title { get => _title; set => SetProperty(ref _title, value); }
+}
+
+public sealed record ExampleItem(string Name, string Category, string? FilePath, string? EmbeddedCode);
+
+public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables);
+public sealed record ResidualRowItem(int Line, string Residual, string Equation);
+public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
+
+public partial class MainWindowViewModel : ViewModelBase
+{
+    private Window? _window;
+    private string _filePath = "";
+    private bool _isDarkTheme = true;
+    private LseExecutionResult? _lastResult;
+
+    private string _statusText = "Ready — LibreSolvE Studio v1.0.0";
+    public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+
+    private string _kpiSummary = "Ready to solve";
+    public string KpiSummary { get => _kpiSummary; set => SetProperty(ref _kpiSummary, value); }
+
+    private string _unitSystemSummary = "SI mass C kPa kJ Rad";
+    public string UnitSystemSummary { get => _unitSystemSummary; set => SetProperty(ref _unitSystemSummary, value); }
+
+    private string _errorBanner = "";
+    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value); OnPropertyChanged(nameof(HasErrorBanner)); } }
+    public bool HasErrorBanner => !string.IsNullOrWhiteSpace(_errorBanner);
+
+    private string _formattedEquationsText = "";
+    public string FormattedEquationsText { get => _formattedEquationsText; set => SetProperty(ref _formattedEquationsText, value); }
+
+    private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep' to populate the Parametric Table and Plot.";
+    public string ParametricSummaryText { get => _parametricSummaryText; set => SetProperty(ref _parametricSummaryText, value); }
+
+    private string _analysisOutputText = "Configure Optimization or Uncertainty Propagation parameters above and click Run.";
+    public string AnalysisOutputText { get => _analysisOutputText; set => SetProperty(ref _analysisOutputText, value); }
+
+    private string _outputText = "";
+    public string OutputText { get => _outputText; set => SetProperty(ref _outputText, value); }
+
+    private string _themeButtonLabel = "☀ Light";
+    public string ThemeButtonLabel { get => _themeButtonLabel; set => SetProperty(ref _themeButtonLabel, value); }
+
+    // Solver Selection
+    public ObservableCollection<string> AvailableSolvers { get; } = new() { "Hybrid Newton", "Levenberg-Marquardt", "Nelder-Mead" };
+    private string _selectedSolver = "Hybrid Newton";
+    public string SelectedSolver { get => _selectedSolver; set => SetProperty(ref _selectedSolver, value); }
+
+    // Parametric Sweep Inputs
+    private string _sweepVariable = "P_boiler";
+    public string SweepVariable { get => _sweepVariable; set => SetProperty(ref _sweepVariable, value); }
+    private string _sweepStart = "2000";
+    public string SweepStart { get => _sweepStart; set => SetProperty(ref _sweepStart, value); }
+    private string _sweepEnd = "14000";
+    public string SweepEnd { get => _sweepEnd; set => SetProperty(ref _sweepEnd, value); }
+    private string _sweepSteps = "13";
+    public string SweepSteps { get => _sweepSteps; set => SetProperty(ref _sweepSteps, value); }
+    private string _sweepPlotY = "eta_thermal";
+    public string SweepPlotY { get => _sweepPlotY; set => SetProperty(ref _sweepPlotY, value); }
+
+    // Optimization & Uncertainty Inputs
+    private string _optObjective = "eta_thermal";
+    public string OptObjective { get => _optObjective; set => SetProperty(ref _optObjective, value); }
+    private string _optDecision = "P_boiler";
+    public string OptDecision { get => _optDecision; set => SetProperty(ref _optDecision, value); }
+    private string _optLower = "1000";
+    public string OptLower { get => _optLower; set => SetProperty(ref _optLower, value); }
+    private string _optUpper = "15000";
+    public string OptUpper { get => _optUpper; set => SetProperty(ref _optUpper, value); }
+    private bool _optMaximize = true;
+    public bool OptMaximize { get => _optMaximize; set => SetProperty(ref _optMaximize, value); }
+
+    private string _uncTarget = "eta_thermal";
+    public string UncTarget { get => _uncTarget; set => SetProperty(ref _uncTarget, value); }
+    private string _uncInputs = "eta_turb=0.02, T_boiler=5";
+    public string UncInputs { get => _uncInputs; set => SetProperty(ref _uncInputs, value); }
+
+    // Child ViewModels & Collections
+    public EquationsViewModel EquationsVM { get; } = new();
+    public SolutionViewModel SolutionVM { get; } = new();
+    public IntegralTableViewModel IntegralTableVM { get; } = new();
+    public DebugLogViewModel DebugLogVM { get; } = new();
+    public ObservableCollection<ScottPlotViewModel> PlotViewModels { get; } = new();
+    public ObservableCollection<ExampleItem> Examples { get; } = new();
+    public ObservableCollection<BlockRowItem> BlockRows { get; } = new();
+    public ObservableCollection<ResidualRowItem> ResidualRows { get; } = new();
+    public ObservableCollection<UnitIssueRowItem> UnitIssueRows { get; } = new();
+    public ObservableCollection<string> QuickSnippets { get; } = new()
+    {
+        "Enthalpy(Water, T=500, P=8000)",
+        "Entropy(Water, P=10, x=0)",
+        "Volume(R134a, T=50, P=700)",
+        "HumRat(AirH2O, T=25, P=101.325, R=0.5)",
+        "CONVERT(ft^2/s^2, Btu/lbm)",
+        "CONVERTTEMP(C, K, 25)",
+        "DUPLICATE i = 1, 10\n  X[i] = i^2\nEND",
+        "$UnitSystem SI C kPa kJ mass"
+    };
+
+    private ExampleItem? _selectedExample;
+    public ExampleItem? SelectedExample
+    {
+        get => _selectedExample;
+        set
         {
-            get => _title;
-            set => SetProperty(ref _title, value);
+            if (SetProperty(ref _selectedExample, value) && value != null)
+                LoadExample(value);
         }
     }
 
-    public partial class MainWindowViewModel : ViewModelBase
+    // Commands
+    public ICommand NewCommand { get; }
+    public ICommand OpenCommand { get; }
+    public ICommand SaveCommand { get; }
+    public ICommand SaveAsCommand { get; }
+    public ICommand ImportRisCommand { get; }
+    public ICommand RunCommand { get; }
+    public ICommand CheckUnitsCommand { get; }
+    public ICommand ToggleThemeCommand { get; }
+    public ICommand RunParametricCommand { get; }
+    public ICommand RunOptimizeCommand { get; }
+    public ICommand RunUncertaintyCommand { get; }
+    public ICommand CopySolutionCsvCommand { get; }
+    public ICommand InsertSnippetCommand { get; }
+    public ICommand ExitCommand { get; }
+
+    public MainWindowViewModel()
     {
-        #region Fields
-        private string _fileContent = "";
-        private string _outputText = "";
-        private string _filePath = "";
-        private string _statusText = "Ready";
-        private Avalonia.Controls.Window? _window;
-
-        private EquationsViewModel _equationsVM;
-        private SolutionViewModel _solutionVM;
-        private ObservableCollection<ScottPlotViewModel> _plotViewModels;
-        private IntegralTableViewModel _integralTableVM;
-        private DebugLogViewModel _debugLogVM;
-        #endregion Fields
-
-        #region Properties
-        public string FileContent
+        NewCommand = new RelayCommand(NewFile);
+        OpenCommand = new AsyncRelayCommand(OpenFileAsync);
+        SaveCommand = new AsyncRelayCommand(SaveFileAsync);
+        SaveAsCommand = new AsyncRelayCommand(SaveFileAsAsync);
+        ImportRisCommand = new AsyncRelayCommand(ImportRisAsync);
+        RunCommand = new RelayCommand(RunFile);
+        CheckUnitsCommand = new RelayCommand(CheckUnits);
+        ToggleThemeCommand = new RelayCommand(ToggleTheme);
+        RunParametricCommand = new RelayCommand(RunParametric);
+        RunOptimizeCommand = new RelayCommand(RunOptimize);
+        RunUncertaintyCommand = new RelayCommand(RunUncertainty);
+        CopySolutionCsvCommand = new AsyncRelayCommand(CopySolutionCsvAsync);
+        InsertSnippetCommand = new RelayCommand<string>(InsertSnippet);
+        ExitCommand = new RelayCommand(() =>
         {
-            get => _fileContent;
-            set
+            if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
+                d.Shutdown();
+        });
+
+        PopulateExamples();
+
+        if (!string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
+        {
+            _filePath = Program.InitialFilePath;
+            string txt = File.ReadAllText(_filePath);
+            if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+                txt = RisConverter.ConvertToEes(txt);
+            EquationsVM.EquationText = txt;
+            RunFile();
+        }
+        else if (Examples.Count > 0)
+        {
+            SelectedExample = Examples[0];
+        }
+    }
+
+    public void SetWindow(Window window) => _window = window;
+
+    private void PopulateExamples()
+    {
+        // Always include embedded flagship models so portable single-file exe works standalone anywhere
+        Examples.Add(new ExampleItem("Steam Rankine Cycle (IAPWS-97)", "Thermo", null, RankineCode));
+        Examples.Add(new ExampleItem("R134a Throttling Valve (EES Ch.1)", "Thermo", null, R134aCode));
+        Examples.Add(new ExampleItem("1D Fin PDE (DUPLICATE Arrays)", "PDE / Arrays", null, FinPdeCode));
+        Examples.Add(new ExampleItem("Lorenz Chaotic Attractor (RK45)", "Coupled ODE", null, LorenzCode));
+        Examples.Add(new ExampleItem("Psychrometrics HVAC Coil", "AirH2O", null, PsychroCode));
+        Examples.Add(new ExampleItem("Heat Exchanger LMTD", "Heat Transfer", null, HxCode));
+
+        // Also scan local examples/ folder if present
+        string[] candidateDirs =
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "examples"),
+            Path.Combine(AppContext.BaseDirectory, "examples")
+        };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in candidateDirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            foreach (var f in Directory.GetFiles(dir, "*.lse").OrderBy(Path.GetFileName))
             {
-                if (SetProperty(ref _fileContent, value))
-                {
-                    if (EquationsVM != null && EquationsVM.EquationText != value)
-                    {
-                        EquationsVM.EquationText = value;
-                    }
-                }
+                string fn = Path.GetFileName(f);
+                if (seen.Add(fn))
+                    Examples.Add(new ExampleItem(Path.GetFileNameWithoutExtension(f), "Disk Example", f, null));
             }
         }
+    }
 
-        public string OutputText
+    private void LoadExample(ExampleItem ex)
+    {
+        if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
-            get => _outputText;
-            set => SetProperty(ref _outputText, value);
+            _filePath = ex.FilePath;
+            EquationsVM.EquationText = File.ReadAllText(ex.FilePath);
         }
-
-        public string StatusText
+        else if (ex.EmbeddedCode != null)
         {
-            get => _statusText;
-            set => SetProperty(ref _statusText, value);
+            _filePath = "";
+            EquationsVM.EquationText = ex.EmbeddedCode.Trim();
         }
+        StatusText = $"Loaded: {ex.Name}";
+        RunFile();
+    }
 
-        public EquationsViewModel EquationsVM
+    private void NewFile()
+    {
+        _filePath = "";
+        EquationsVM.EquationText = "{ New LibreSolvE / EES Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
+        ErrorBanner = "";
+        StatusText = "New model";
+    }
+
+    private void InsertSnippet(string? snippet)
+    {
+        if (string.IsNullOrEmpty(snippet)) return;
+        EquationsVM.EquationText = (EquationsVM.EquationText ?? "").TrimEnd() + Environment.NewLine + snippet + Environment.NewLine;
+    }
+
+    private void ToggleTheme()
+    {
+        _isDarkTheme = !_isDarkTheme;
+        if (Application.Current != null)
+            Application.Current.RequestedThemeVariant = _isDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
+        ThemeButtonLabel = _isDarkTheme ? "☀ Light" : "🌙 Dark";
+        if (_lastResult != null) RebuildPlots(_lastResult, null);
+    }
+
+    private SolverType GetSelectedSolverType() => SelectedSolver switch
+    {
+        "Levenberg-Marquardt" => SolverType.LevenbergMarquardt,
+        "Nelder-Mead" => SolverType.NelderMead,
+        _ => SolverType.HybridNewton
+    };
+
+    private void RunFile()
+    {
+        string source = EquationsVM.EquationText ?? "";
+        if (string.IsNullOrWhiteSpace(source))
         {
-            get => _equationsVM;
-            set => SetProperty(ref _equationsVM, value);
+            StatusText = "No equations to solve.";
+            return;
         }
+        StatusText = "Solving...";
+        ErrorBanner = "";
 
-        public SolutionViewModel SolutionVM
+        var opts = new LseRunOptions
         {
-            get => _solutionVM;
-            set => SetProperty(ref _solutionVM, value);
-        }
+            SolverSettings = new SolverSettings { SolverType = GetSelectedSolverType() },
+            BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath)
+        };
 
-        public ObservableCollection<ScottPlotViewModel> PlotViewModels
+        Task.Run(() =>
         {
-            get => _plotViewModels;
-            set => SetProperty(ref _plotViewModels, value);
-        }
+            var res = LseEngine.Run(source, opts);
+            _lastResult = res;
 
-        public IntegralTableViewModel IntegralTableVM
-        {
-            get => _integralTableVM;
-            set => SetProperty(ref _integralTableVM, value);
-        }
-
-        public DebugLogViewModel DebugLogVM
-        {
-            get => _debugLogVM;
-            set => SetProperty(ref _debugLogVM, value);
-        }
-        #endregion Properties
-
-        #region Commands
-        public ICommand OpenCommand { get; }
-        public ICommand SaveCommand { get; }
-        public ICommand SaveAsCommand { get; }
-        public ICommand RunCommand { get; }
-        public ICommand ExitCommand { get; }
-        #endregion Commands
-
-        #region Constructor
-        [Log]
-        public MainWindowViewModel()
-        {
-            _equationsVM = new EquationsViewModel();
-            _solutionVM = new SolutionViewModel();
-            _plotViewModels = new ObservableCollection<ScottPlotViewModel>();
-            _integralTableVM = new IntegralTableViewModel();
-            _debugLogVM = new DebugLogViewModel();
-
-            OpenCommand = new AsyncRelayCommand(OpenFileAsync);
-            SaveCommand = new AsyncRelayCommand(SaveFileAsync);
-            SaveAsCommand = new AsyncRelayCommand(SaveFileAsAsync);
-            RunCommand = new RelayCommand(RunFile);
-            ExitCommand = new RelayCommand(() =>
+            Dispatcher.UIThread.Post(() =>
             {
-                if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktopApp)
+                UnitSystemSummary = res.UnitSystem.ToString();
+                FormattedEquationsText = res.FormattedEquations.Count > 0
+                    ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
+                    : "(No equations parsed)";
+
+                UnitIssueRows.Clear();
+                if (res.UnitReport != null)
                 {
-                    desktopApp.Shutdown();
+                    foreach (var iss in res.UnitReport.Issues)
+                        UnitIssueRows.Add(new UnitIssueRowItem(iss.Line, iss.Message, iss.Equation));
                 }
-                else { Environment.Exit(0); }
+
+                BlockRows.Clear();
+                ResidualRows.Clear();
+                if (res.SolveReport != null)
+                {
+                    foreach (var b in res.SolveReport.Blocks)
+                        BlockRows.Add(new BlockRowItem(b.BlockIndex, b.Size, b.Method, b.Iterations, b.MaxResidual.ToString("E2"), string.Join(", ", b.Variables.Take(10))));
+                    foreach (var er in res.SolveReport.Residuals)
+                        ResidualRows.Add(new ResidualRowItem(er.Line, er.Residual.ToString("E2"), er.Equation));
+                }
+
+                SolutionVM.UpdateResults(res.Store);
+                IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
+                RebuildPlots(res, null);
+
+                if (res.Succeeded)
+                {
+                    ErrorBanner = "";
+                    int blk = res.SolveReport?.BlockCount ?? 0;
+                    double maxR = res.SolveReport?.MaxResidual ?? 0.0;
+                    string uStr = res.UnitReport?.IsConsistent == false ? $" • ⚠ {res.UnitReport.Issues.Count} unit issue(s)" : " • Units OK";
+                    KpiSummary = $"✓ Solved in {res.ElapsedMs:F2} ms • {blk} block(s) • Res {maxR:E2}{uStr}";
+                    StatusText = KpiSummary;
+                    OutputText = $"[SOLVED in {res.ElapsedMs:F2} ms]\nUnit System: {res.UnitSystem}\nVariables: {res.Store?.GetAllVariableNames().Count() ?? 0}\nTarjan Blocks: {blk}\nMax Residual: {maxR:E3}\nIntegral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}";
+                }
+                else
+                {
+                    ErrorBanner = res.FailureMessage ?? "Execution failed.";
+                    KpiSummary = $"✗ {(res.ParseSucceeded ? "Solve Failed" : "Syntax Error")} ({res.ElapsedMs:F1} ms)";
+                    StatusText = KpiSummary;
+                    OutputText = $"[ERROR]\n{res.FailureMessage}";
+                }
             });
+        });
+    }
 
-            this.PropertyChanged += (s, e) =>
-            {
-                if (e.PropertyName == nameof(FileContent) && EquationsVM != null)
-                {
-                    if (EquationsVM.EquationText != FileContent)
-                        EquationsVM.EquationText = FileContent;
-                }
-            };
+    private void CheckUnits()
+    {
+        RunFile();
+    }
 
-            EquationsVM.PropertyChanged += (s, e) =>
-            {
-                if (e.PropertyName == nameof(EquationsViewModel.EquationText))
-                {
-                    if (FileContent != EquationsVM.EquationText)
-                        FileContent = EquationsVM.EquationText;
-                }
-            };
-            Log.Debug("[MainWindowVM] Constructor finished.");
-        }
-        #endregion Constructor
-
-        #region Public Methods
-        public void SetWindow(Avalonia.Controls.Window window)
+    private void RunParametric()
+    {
+        if (!double.TryParse(SweepStart, NumberStyles.Any, CultureInfo.InvariantCulture, out double s) ||
+            !double.TryParse(SweepEnd, NumberStyles.Any, CultureInfo.InvariantCulture, out double e) ||
+            !int.TryParse(SweepSteps, out int steps))
         {
-            _window = window;
-            StatusText = _window != null ? "Ready - Window reference set" : "Error: Window reference is null";
-            Log.Debug("[MainWindowVM] SetWindow called. Window is {Status}", _window != null ? "set" : "null");
+            ErrorBanner = "Invalid parametric range numbers.";
+            return;
         }
+        string source = EquationsVM.EquationText ?? "";
+        string varName = SweepVariable.Trim();
+        string yCol = SweepPlotY.Trim();
 
-        [Log]
-        public void DebugSolutionTab()
+        StatusText = $"Running {steps}-point parametric sweep on {varName}...";
+        Task.Run(() =>
         {
-            Log.Debug("[MainWindowVM.DebugSolutionTab] SolutionVM has {Count} variables", SolutionVM?.Variables?.Count ?? 0);
-        }
-        #endregion Public Methods
+            var sw = LseEngine.RunParametricSweep(source, new ParametricSweepSpec(varName, s, e, Math.Max(2, steps)));
+            var sb = new StringBuilder();
+            sb.AppendLine($"Parametric Sweep: {sw.SweepVariable} ({sw.ConvergedRuns}/{sw.TotalRuns} runs converged)");
+            sb.AppendLine();
+            var cols = sw.Columns.Take(8).ToList();
+            sb.AppendLine(string.Join("  ", cols.Select(c => $"{c,14}")));
+            sb.AppendLine(new string('─', cols.Count * 16));
+            foreach (var row in sw.Rows)
+                sb.AppendLine(string.Join("  ", cols.Select(c => row.TryGetValue(c, out double v) ? $"{v,14:G6}" : $"{"-",14}")));
 
-        #region File Operations
-        [Log]
-        private async Task OpenFileAsync()
-        {
-            if (_window == null) { StatusText = "Error: Window for file dialog not set."; return; }
-            var storageProvider = _window.StorageProvider;
-            if (!storageProvider.CanOpen) { StatusText = "Error: File open not supported."; return; }
-
-            var lseFileType = new FilePickerFileType("LibreSolvE Files (*.lse)") { Patterns = new[] { "*.lse" } };
-            var result = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            Dispatcher.UIThread.Post(() =>
             {
-                Title = "Open LibreSolvE File",
-                AllowMultiple = false,
-                FileTypeFilter = new[] { lseFileType, FilePickerFileTypes.All }
+                ParametricSummaryText = sb.ToString();
+                RebuildPlots(_lastResult, (sw, yCol));
+                StatusText = $"Parametric sweep complete ({sw.ConvergedRuns}/{sw.TotalRuns} converged). Check Plots tab!";
             });
+        });
+    }
 
-            if (result?.Count > 0)
+    private void RunOptimize()
+    {
+        if (!double.TryParse(OptLower, NumberStyles.Any, CultureInfo.InvariantCulture, out double lo) ||
+            !double.TryParse(OptUpper, NumberStyles.Any, CultureInfo.InvariantCulture, out double hi))
+        {
+            ErrorBanner = "Invalid optimization bounds.";
+            return;
+        }
+        string source = EquationsVM.EquationText ?? "";
+        string obj = OptObjective.Trim(), dec = OptDecision.Trim();
+        bool max = OptMaximize;
+
+        StatusText = $"Optimizing {obj} over {dec} ∈ [{lo}, {hi}]...";
+        Task.Run(() =>
+        {
+            var opt = LseEngine.RunOptimization1D(source, obj, dec, lo, hi, max);
+            string decStr = string.Join(", ", opt.OptimalDecisionVariables.Select(k => $"{k.Key} = {k.Value:G8}"));
+            string report = $"=== 1D {(opt.IsMaximize ? "Maximization" : "Minimization")} ===\n" +
+                            $"Converged : {opt.Converged} ({opt.Evaluations} solver evaluations)\n" +
+                            $"Objective : {opt.ObjectiveVariable} = {opt.OptimalObjective:G10}\n" +
+                            $"Optimum at: {decStr}\n";
+            Dispatcher.UIThread.Post(() =>
             {
-                var file = result[0];
-                _filePath = file.TryGetLocalPath() ?? file.Name;
-                try
-                {
-                    using var stream = await file.OpenReadAsync();
-                    using var reader = new StreamReader(stream);
-                    FileContent = await reader.ReadToEndAsync();
-                    StatusText = $"Opened: {Path.GetFileName(_filePath)}";
-                }
-                catch (Exception ex) { StatusText = $"Error opening '{file.Name}': {ex.Message}"; OutputText = $"Error: {ex}"; Log.Error(ex, "Error opening file"); }
-            }
+                AnalysisOutputText = report;
+                StatusText = $"Optimization complete: {opt.ObjectiveVariable} = {opt.OptimalObjective:G6}";
+            });
+        });
+    }
+
+    private void RunUncertainty()
+    {
+        string source = EquationsVM.EquationText ?? "";
+        string target = UncTarget.Trim();
+        var map = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in UncInputs.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var kv = part.Split('=', 2);
+            if (kv.Length == 2 && double.TryParse(kv[1].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double u))
+                map[kv[0].Trim()] = u;
+        }
+        if (map.Count == 0)
+        {
+            ErrorBanner = "Enter uncertainties as 'var1=0.1, var2=0.5'.";
+            return;
         }
 
-        [Log]
-        private async Task SaveFileAsync()
+        StatusText = $"Computing RSS uncertainty propagation for {target}...";
+        Task.Run(() =>
         {
-            if (string.IsNullOrEmpty(_filePath)) { await SaveFileAsAsync(); return; }
             try
             {
-                await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
-                StatusText = $"Saved: {Path.GetFileName(_filePath)}";
+                var uRes = LseEngine.RunUncertaintyAnalysis(source, target, map);
+                var sb = new StringBuilder();
+                sb.AppendLine($"=== RSS Uncertainty Propagation ===");
+                sb.AppendLine($"{uRes.TargetVariable} = {uRes.NominalValue:G8} ± {uRes.TotalUncertainty:G6}\n");
+                sb.AppendLine($"{"Input",-16} {"Nominal",12} {"±u",10} {"∂y/∂x",12} {"Share %",10}");
+                sb.AppendLine(new string('─', 64));
+                foreach (var c in uRes.Contributions.OrderByDescending(x => x.PercentContribution))
+                    sb.AppendLine($"{c.InputVariable,-16} {c.NominalValue,12:G6} {c.Uncertainty,10:G4} {c.Sensitivity,12:G5} {c.PercentContribution,9:F1}%");
+                Dispatcher.UIThread.Post(() =>
+                {
+                    AnalysisOutputText = sb.ToString();
+                    StatusText = $"Uncertainty: {uRes.TargetVariable} = {uRes.NominalValue:G6} ± {uRes.TotalUncertainty:G4}";
+                });
             }
-            catch (Exception ex) { StatusText = $"Error saving '{_filePath}': {ex.Message}"; OutputText = $"Error: {ex}"; Log.Error(ex, "Error saving file"); }
-        }
-
-        [Log]
-        private async Task SaveFileAsAsync()
-        {
-            if (_window == null) { StatusText = "Error: Window for file dialog not set."; return; }
-            var storageProvider = _window.StorageProvider;
-            if (!storageProvider.CanSave) { StatusText = "Error: File save not supported."; return; }
-
-            var lseFileType = new FilePickerFileType("LibreSolvE Files (*.lse)") { Patterns = new[] { "*.lse" } };
-            var file = await storageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            catch (Exception ex)
             {
-                Title = "Save LibreSolvE File As",
-                SuggestedFileName = Path.GetFileName(_filePath) ?? "untitled.lse",
-                DefaultExtension = ".lse",
-                FileTypeChoices = new[] { lseFileType }
-            });
-
-            if (file != null)
-            {
-                _filePath = file.TryGetLocalPath() ?? file.Name;
-                try
-                {
-                    // Corrected: Get stream before writer, and ensure writer is disposed
-                    await using var stream = await file.OpenWriteAsync(); // ensures stream is disposed
-                    using var writer = new StreamWriter(stream); // ensures writer is disposed
-                    await writer.WriteAsync(EquationsVM.EquationText);
-                    StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
-                }
-                catch (Exception ex) { StatusText = $"Error saving as '{file.Name}': {ex.Message}"; OutputText = $"Error: {ex}"; Log.Error(ex, "Error saving file as"); }
+                Dispatcher.UIThread.Post(() => ErrorBanner = ex.Message);
             }
-        }
-        #endregion File Operations
-
-        #region Execution Logic
-        [Log]
-        private void RunFile()
-        {
-            StatusText = "Executing...";
-            OutputText = "";
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                SolutionVM.Variables.Clear();
-                PlotViewModels.Clear();
-                IntegralTableVM.UpdateFromIntegralTable(new Dictionary<string, List<double>>());
-            }, DispatcherPriority.Normal);
-
-            string currentInputText = EquationsVM.EquationText;
-            if (string.IsNullOrWhiteSpace(currentInputText))
-            {
-                StatusText = "No equations to execute.";
-                return;
-            }
-
-            Task.Run(() =>
-            {
-                var outputBuilder = new StringBuilder();
-                TextWriter originalConsoleOut = Console.Out;
-                StringWriter capturedConsoleWriter = new StringWriter();
-                StatementExecutor? executor = null;
-                VariableStore? variableStore = null;
-                bool solveSuccess = false;
-
-                try
-                {
-                    Console.SetOut(capturedConsoleWriter);
-
-                    variableStore = new VariableStore();
-                    var functionRegistry = new FunctionRegistry();
-                    var solverSettings = new SolverSettings();
-
-                    var unitsDictionary = UnitParser.ExtractUnitsFromSource(currentInputText);
-                    UnitParser.ApplyUnitsToVariableStore(variableStore, unitsDictionary);
-
-                    AntlrInputStream inputStream = new AntlrInputStream(currentInputText);
-                    EesLexer lexer = new EesLexer(inputStream);
-                    CommonTokenStream commonTokenStream = new CommonTokenStream(lexer);
-                    EesParser parser = new EesParser(commonTokenStream);
-                    var errorListener = new BetterErrorListener();
-                    parser.RemoveErrorListeners(); lexer.RemoveErrorListeners();
-                    parser.AddErrorListener(errorListener); lexer.AddErrorListener(errorListener);
-
-                    EesParser.EesFileContext parseTreeContext = parser.eesFile();
-                    var astBuilder = new AstBuilderVisitor();
-                    AstNode rootAstNode = astBuilder.VisitEesFile(parseTreeContext);
-
-                    if (rootAstNode is EesFileNode fileNode)
-                    {
-                        executor = new StatementExecutor(variableStore, functionRegistry, solverSettings);
-                        executor.PlotCreated += OnPlotCreated;
-                        executor.Execute(fileNode);
-                        solveSuccess = executor.SolveRemainingAlgebraicEquations();
-                        // StatusText updated in finally block on UI thread
-                    }
-                    else
-                    {
-                        outputBuilder.AppendLine("AST Build Error: Root node is not EesFileNode.");
-                        // StatusText updated in finally block
-                        solveSuccess = false; // Mark as not successful
-                    }
-                }
-                catch (ParsingException pEx)
-                {
-                    outputBuilder.AppendLine($"\n--- PARSING FAILED ---\n{pEx.Message}");
-                    Log.Error(pEx, "Parsing failed in RunFile");
-                    solveSuccess = false;
-                }
-                catch (InvalidOperationException coreEx)
-                {
-                    outputBuilder.AppendLine($"\n--- CORE EXECUTION ERROR ---\n{coreEx.Message}");
-                    Log.Error(coreEx, "Core execution error in RunFile (InvalidOperationException)");
-                    solveSuccess = false;
-                }
-                catch (Exception ex)
-                {
-                    outputBuilder.AppendLine($"\n--- UNEXPECTED ERROR ---\n{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
-                    Log.Error(ex, "Unexpected error in RunFile");
-                    solveSuccess = false;
-                }
-                finally
-                {
-                    Console.SetOut(originalConsoleOut);
-                    outputBuilder.Insert(0, capturedConsoleWriter.ToString());
-
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        OutputText = outputBuilder.ToString();
-                        if (variableStore != null)
-                        {
-                            SolutionVM.UpdateResults(variableStore);
-                        }
-
-                        if (executor != null)
-                        {
-                            var integralTableData = executor.GetIntegralTableData(); // CORRECTED
-                            if (integralTableData != null && integralTableData.Count > 0 && integralTableData.Values.Any(v => v != null && v.Count > 0)) // CORRECTED
-                            {
-                                Log.Debug("[MainWindowVM.RunFile.Finally] Updating IntegralTableVM from executor.");
-                                IntegralTableVM.UpdateFromIntegralTable(integralTableData);
-                            }
-                            else
-                            {
-                                Log.Debug("[MainWindowVM.RunFile.Finally] No significant integral table data from executor.");
-                                IntegralTableVM.UpdateFromIntegralTable(new Dictionary<string, List<double>>());
-                            }
-                            executor.PlotCreated -= OnPlotCreated;
-                        }
-                        StatusText = solveSuccess ? "Execution complete. Results updated." : (StatusText.EndsWith("Error") || StatusText.EndsWith("Failed") || StatusText.Contains("ERROR") ? StatusText : "Execution finished with issues.");
-                    }, DispatcherPriority.Normal);
-                }
-            });
-        }
-
-        [Log]
-        private void OnPlotCreated(object? sender, PlotData plotData)
-        {
-            Log.Debug("[MainWindowVM.OnPlotCreated] Received PlotData: Title='{PlotTitle}'", plotData?.Settings?.Title ?? "N/A");
-            if (plotData == null) return;
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                try
-                {
-                    var scottPlotModel = new ScottPlot.Plot();
-                    scottPlotModel.Title(plotData.Settings.Title ?? "Plot");
-                    scottPlotModel.XLabel(plotData.Settings.XLabel ?? "X-Axis");
-                    scottPlotModel.YLabel(plotData.Settings.YLabel ?? "Y-Axis");
-                    if (plotData.Settings.ShowLegend) scottPlotModel.ShowLegend(Alignment.UpperRight);
-
-                    if (plotData.Series?.Any() == true)
-                    {
-                        foreach (var seriesData in plotData.Series)
-                        {
-                            if (seriesData?.XValues?.Any() == true && seriesData.YValues?.Any() == true)
-                            {
-                                var validPoints = seriesData.XValues
-                                    .Zip(seriesData.YValues, (x, y) => new { X = x, Y = y })
-                                    .Where(pt => double.IsFinite(pt.X) && double.IsFinite(pt.Y))
-                                    .ToList();
-                                if (validPoints.Any())
-                                {
-                                    var scatter = scottPlotModel.Add.Scatter(
-                                        validPoints.Select(p => p.X).ToArray(),
-                                        validPoints.Select(p => p.Y).ToArray()
-                                    );
-                                    // CORRECTED: Use Count() method
-                                    scatter.LegendText = seriesData.Name ?? $"Series {scottPlotModel.GetPlottables().Count()}";
-                                    Log.Debug("Added Scatter plot for series '{SeriesName}' with {PointCount} valid points to ScottPlot '{PlotTitle}'", scatter.LegendText, validPoints.Count, plotData.Settings.Title ?? "Plot");
-                                }
-                            }
-                        }
-                    }
-                    else
-                    {
-                        scottPlotModel.Add.Annotation("No data series in plot.", Alignment.MiddleCenter);
-                    }
-                    scottPlotModel.Axes.AutoScale();
-
-                    var plotVM = new ScottPlotViewModel { Plot = scottPlotModel, Title = plotData.Settings.Title ?? "Plot" };
-                    PlotViewModels.Add(plotVM);
-                    Log.Debug("[MainWindowVM.OnPlotCreated] ScottPlotViewModel added to collection on UI thread.");
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "[MainWindowVM.OnPlotCreated] Error creating ScottPlot on UI thread for plot '{PlotTitle}'", plotData.Settings.Title ?? "Plot");
-                    StatusText = "Error displaying plot.";
-                }
-            }, DispatcherPriority.Normal);
-        }
-        #endregion Execution Logic
+        });
     }
+
+    private void RebuildPlots(LseExecutionResult? res, (ParametricTableResult Sweep, string YCol)? sweepPlot)
+    {
+        PlotViewModels.Clear();
+        var palette = new[]
+        {
+            ScottPlot.Color.FromHex("#38BDF8"),
+            ScottPlot.Color.FromHex("#34D399"),
+            ScottPlot.Color.FromHex("#F59E0B"),
+            ScottPlot.Color.FromHex("#F472B6"),
+            ScottPlot.Color.FromHex("#A78BFA")
+        };
+
+        void StylePlot(Plot plt, string title, string xLbl, string yLbl)
+        {
+            plt.Title(title);
+            plt.XLabel(xLbl);
+            plt.YLabel(yLbl);
+            plt.ShowLegend(Alignment.UpperRight);
+            if (_isDarkTheme)
+            {
+                plt.FigureBackground.Color = ScottPlot.Color.FromHex("#0F172A");
+                plt.DataBackground.Color = ScottPlot.Color.FromHex("#1E293B");
+                plt.Axes.Color(ScottPlot.Color.FromHex("#CBD5E1"));
+                plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#334155");
+                plt.Legend.BackgroundColor = ScottPlot.Color.FromHex("#1E293B");
+                plt.Legend.FontColor = ScottPlot.Color.FromHex("#F8FAFC");
+                plt.Legend.OutlineColor = ScottPlot.Color.FromHex("#475569");
+            }
+            else
+            {
+                plt.FigureBackground.Color = ScottPlot.Color.FromHex("#FFFFFF");
+                plt.DataBackground.Color = ScottPlot.Color.FromHex("#F8FAFC");
+                plt.Axes.Color(ScottPlot.Color.FromHex("#1E293B"));
+                plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#E2E8F0");
+            }
+        }
+
+        if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
+        {
+            var sw = sweepPlot.Value.Sweep;
+            string xCol = sw.SweepVariable;
+            string yCol = sw.Columns.Contains(sweepPlot.Value.YCol, StringComparer.OrdinalIgnoreCase)
+                ? sw.Columns.First(c => string.Equals(c, sweepPlot.Value.YCol, StringComparison.OrdinalIgnoreCase))
+                : sw.Columns.FirstOrDefault(c => !string.Equals(c, xCol, StringComparison.OrdinalIgnoreCase)) ?? xCol;
+
+            var xs = sw.Rows.Select(r => r.GetValueOrDefault(xCol, double.NaN)).ToArray();
+            var ys = sw.Rows.Select(r => r.GetValueOrDefault(yCol, double.NaN)).ToArray();
+            var plt = new Plot();
+            var sc = plt.Add.Scatter(xs, ys);
+            sc.LegendText = yCol;
+            sc.Color = palette[0];
+            sc.LineWidth = 2.5f;
+            sc.MarkerSize = 6f;
+            StylePlot(plt, $"Parametric Sweep: {yCol} vs {xCol}", xCol, yCol);
+            plt.Axes.AutoScale();
+            PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"Parametric: {yCol} vs {xCol}" });
+        }
+
+        if (res != null && res.Plots.Count > 0)
+        {
+            foreach (var pd in res.Plots)
+            {
+                var plt = new Plot();
+                int idx = 0;
+                foreach (var s in pd.Series)
+                {
+                    var pts = s.XValues.Zip(s.YValues, (x, y) => (x, y))
+                        .Where(p => double.IsFinite(p.x) && double.IsFinite(p.y)).ToList();
+                    if (pts.Count == 0) continue;
+                    var sc = plt.Add.Scatter(pts.Select(p => p.x).ToArray(), pts.Select(p => p.y).ToArray());
+                    sc.LegendText = s.Name;
+                    sc.Color = palette[idx++ % palette.Length];
+                    sc.LineWidth = 2.2f;
+                    sc.MarkerSize = 0f;
+                }
+                StylePlot(plt, pd.Settings.Title, pd.Settings.XLabel, pd.Settings.YLabel);
+                plt.Axes.AutoScale();
+                PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = pd.Settings.Title });
+            }
+        }
+        else if (res != null && res.IntegralTable.Count >= 2)
+        {
+            var keys = res.IntegralTable.Keys.ToList();
+            var xs = res.IntegralTable[keys[0]].ToArray();
+            var plt = new Plot();
+            int idx = 0;
+            foreach (var col in keys.Skip(1).Take(4))
+            {
+                var sc = plt.Add.Scatter(xs, res.IntegralTable[col].ToArray());
+                sc.LegendText = col;
+                sc.Color = palette[idx++ % palette.Length];
+                sc.LineWidth = 2.2f;
+                sc.MarkerSize = 0f;
+            }
+            StylePlot(plt, $"ODE Trajectory vs {keys[0]}", keys[0], string.Join(", ", keys.Skip(1).Take(4)));
+            plt.Axes.AutoScale();
+            PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "ODE Trajectory" });
+        }
+    }
+
+    private async Task OpenFileAsync()
+    {
+        if (_window == null) return;
+        var res = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Open EES / LibreSolvE / EngineeringSuite File",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Equation Models (*.lse, *.ees, *.ris)") { Patterns = new[] { "*.lse", "*.ees", "*.ris" } },
+                FilePickerFileTypes.All
+            }
+        });
+        if (res?.Count > 0)
+        {
+            _filePath = res[0].TryGetLocalPath() ?? res[0].Name;
+            await using var stream = await res[0].OpenReadAsync();
+            using var reader = new StreamReader(stream);
+            string text = await reader.ReadToEndAsync();
+            if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+                text = RisConverter.ConvertToEes(text);
+            EquationsVM.EquationText = text;
+            RunFile();
+        }
+    }
+
+    private async Task ImportRisAsync() => await OpenFileAsync();
+
+    private async Task SaveFileAsync()
+    {
+        if (string.IsNullOrEmpty(_filePath)) { await SaveFileAsAsync(); return; }
+        await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
+        StatusText = $"Saved: {Path.GetFileName(_filePath)}";
+    }
+
+    private async Task SaveFileAsAsync()
+    {
+        if (_window == null) return;
+        var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save LibreSolvE Model",
+            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? "model.lse" : Path.GetFileName(_filePath),
+            DefaultExtension = ".lse"
+        });
+        if (file != null)
+        {
+            _filePath = file.TryGetLocalPath() ?? file.Name;
+            await using var s = await file.OpenWriteAsync();
+            using var w = new StreamWriter(s);
+            await w.WriteAsync(EquationsVM.EquationText);
+            StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
+        }
+    }
+
+    private async Task CopySolutionCsvAsync()
+    {
+        if (_window?.Clipboard != null)
+        {
+            await _window.Clipboard.SetTextAsync(SolutionVM.ExportCsv());
+            StatusText = "Copied Solution CSV to clipboard.";
+        }
+    }
+
+    private const string RankineCode = @"
+{ Steam Rankine Power Cycle (IAPWS-IF97 Water/Steam) }
+$UnitSystem SI C kPa kJ mass
+
+P_boiler = 8000 [kPa]      ""Boiler pressure""
+T_boiler = 500 [C]         ""Turbine inlet temperature""
+P_cond = 10 [kPa]          ""Condenser pressure""
+eta_turb = 0.88            ""Turbine isentropic efficiency""
+eta_pump = 0.85            ""Pump isentropic efficiency""
+m_dot = 15 [kg/s]          ""Steam mass flow rate""
+
+{ Condenser exit (sat liquid) }
+T_1 = Temperature(Water, P=P_cond, x=0)
+h_1 = Enthalpy(Water, P=P_cond, x=0)
+v_1 = Volume(Water, P=P_cond, x=0)
+
+{ Pump exit }
+w_pump = v_1 * (P_boiler - P_cond) / eta_pump
+h_2 = h_1 + w_pump
+
+{ Turbine inlet (superheated) }
+h_3 = Enthalpy(Water, T=T_boiler, P=P_boiler)
+s_3 = Entropy(Water, T=T_boiler, P=P_boiler)
+
+{ Turbine exit }
+h_4s = Enthalpy(Water, P=P_cond, s=s_3)
+w_turb = eta_turb * (h_3 - h_4s)
+h_4 = h_3 - w_turb
+x_4 = Quality(Water, P=P_cond, h=h_4)
+
+{ Cycle performance }
+q_in = h_3 - h_2
+w_net = w_turb - w_pump
+eta_thermal = w_net / q_in
+W_dot_net = m_dot * w_net
+";
+
+    private const string R134aCode = @"
+{ EES Manual Chapter 1: R134a Throttling Valve with Kinetic Energy }
+$UnitSystem SI C kPa kJ mass
+
+T1 = 50 [C]; P1 = 700 [kPa]; Vel1 = 15 [m/s]; A1 = 0.0110 [m^2]
+P2 = 300 [kPa]; A2 = A1
+
+m1 = A1 * Vel1 / v1
+m2 = A2 * Vel2 / v2
+m1 = m2
+
+h1 + (Vel1^2 / 2) * CONVERT(m^2/s^2, kJ/kg) = h2 + (Vel2^2 / 2) * CONVERT(m^2/s^2, kJ/kg)
+
+v1 = Volume(R134a, T=T1, P=P1)
+h1 = Enthalpy(R134a, T=T1, P=P1)
+v2 = Volume(R134a, T=T2, P=P2)
+h2 = Enthalpy(R134a, T=T2, P=P2)
+
+{$GUESS T2=45, Vel2=35}
+";
+
+    private const string FinPdeCode = @"
+{ 1D Fin Heat Conduction PDE via Pure EES DUPLICATE & Arrays }
+$UnitSystem SI C kPa kJ mass
+
+L = 0.10 [m]; k = 200 [W/m-K]; h_c = 50 [W/m^2-K]
+P_p = 0.04 [m]; A_c = 0.0001 [m^2]
+T_base = 100 [C]; T_inf = 25 [C]
+
+N = 10; dx = L / (N - 1); m2 = h_c * P_p / (k * A_c)
+T[1] = T_base
+(T[N] - T[N-1]) / dx = 0
+
+DUPLICATE i = 2, N-1
+    (T[i-1] - 2*T[i] + T[i+1]) / dx^2 - m2 * (T[i] - T_inf) = 0
+END
+
+T_tip_analytical = T_inf + (T_base - T_inf) / COSH(SQRT(m2) * L)
+T_avg = SUM(T[1..N]) / N
+";
+
+    private const string LorenzCode = @"
+{ Lorenz Chaotic Attractor — Coupled Adaptive RK45 ODE }
+$IntegralAutoStep Vary=1 Min=100 Max=8000 Reduce=1e-5 Increase=1e-7
+
+sigma = 10; rho = 28; beta = 8/3
+dx_dt = sigma * (y - x)
+dy_dt = x * (rho - z) - y
+dz_dt = x * y - beta * z
+
+x = 1 + Integral(dx_dt, t, 0, 25)
+y = 1 + Integral(dy_dt, t, 0, 25)
+z = 1 + Integral(dz_dt, t, 0, 25)
+
+$IntegralTable t, x, y, z
+{$PLOT x, z WITH TITLE ""Lorenz Chaotic Attractor (X-Z Phase Portrait)"" XLABEL ""X"" YLABEL ""Z""}
+{$PLOT t, x, y, z WITH TITLE ""Lorenz Time Series"" XLABEL ""Time (t)"" YLABEL ""State""}
+";
+
+    private const string PsychroCode = @"
+{ HVAC Cooling & Dehumidification Coil (AirH2O Psychrometrics) }
+$UnitSystem SI C kPa kJ mass
+
+P_atm = 101.325 [kPa]
+T_db = 30 [C]; RH = 0.60
+w_in = HumRat(AirH2O, T=T_db, P=P_atm, R=RH)
+T_dp = DewPoint(AirH2O, T=T_db, P=P_atm, R=RH)
+T_wb = WetBulb(AirH2O, T=T_db, P=P_atm, R=RH)
+h_in = Enthalpy(AirH2O, T=T_db, P=P_atm, R=RH)
+
+T_out = 14 [C]; RH_out = 1.0
+w_out = HumRat(AirH2O, T=T_out, P=P_atm, R=RH_out)
+h_out = Enthalpy(AirH2O, T=T_out, P=P_atm, R=RH_out)
+
+m_dot = 2.0 [kg/s]
+Q_dot_cool = m_dot * (h_in - h_out)
+m_dot_cond = m_dot * (w_in - w_out)
+";
+
+    private const string HxCode = @"
+{ Counter-Flow Heat Exchanger LMTD (Migrated from EngineeringSuite) }
+$UnitSystem SI K kPa kJ mass
+
+m_dot_h = 0.5 [kg/s]; Cp_h = 2.0 [kJ/kg-K]; T_in_h = 373.15 [K]
+m_dot_c = 0.8 [kg/s]; Cp_c = 4.18 [kJ/kg-K]; T_in_c = 293.15 [K]
+UA = 1.5 [kW/K]
+
+Q = m_dot_h * Cp_h * (T_in_h - T_out_h)
+Q = m_dot_c * Cp_c * (T_out_c - T_in_c)
+DeltaT1 = T_in_h - T_out_c
+DeltaT2 = T_out_h - T_in_c
+LMTD = (DeltaT1 - DeltaT2) / LN(DeltaT1 / DeltaT2)
+Q = UA * LMTD
+
+{$GUESS T_out_h=330, T_out_c=306, Q=40, DeltaT1=67, DeltaT2=37, LMTD=50}
+";
 }

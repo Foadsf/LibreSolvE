@@ -1,207 +1,358 @@
 <Window xmlns="https://github.com/avaloniaui"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:vm="using:LibreSolvE.GUI.ViewModels"
-    xmlns:views="clr-namespace:LibreSolvE.GUI.Views"
-    xmlns:local="using:LibreSolvE.GUI"
-    xmlns:sp="clr-namespace:ScottPlot.Avalonia;assembly=ScottPlot.Avalonia"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="d"
-    d:DesignWidth="1024" d:DesignHeight="768" x:Class="LibreSolvE.GUI.Views.MainWindow"
-    x:DataType="vm:MainWindowViewModel" Icon="/Assets/avalonia-logo.ico" Title="LibreSolvE">
-    <Window.Resources>
-        <local:EmptyStringToGrayConverter x:Key="EmptyStringToGrayConverter" />
-    </Window.Resources>
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:LibreSolvE.GUI.ViewModels"
+        xmlns:views="clr-namespace:LibreSolvE.GUI.Views"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        d:DesignWidth="1220" d:DesignHeight="680"
+        Width="1220" Height="680"
+        MinWidth="900" MinHeight="560"
+        x:Class="LibreSolvE.GUI.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Icon="/Assets/avalonia-logo.ico"
+        Title="LibreSolvE Studio v1.0.0 — Engineering Equation Solver">
 
-    <Design.DataContext>
-        <!-- This DataContext is only used for Design Time -->
-        <vm:MainWindowViewModel />
-    </Design.DataContext>
+    <Window.KeyBindings>
+        <KeyBinding Gesture="F2" Command="{Binding RunCommand}" />
+        <KeyBinding Gesture="F5" Command="{Binding CheckUnitsCommand}" />
+        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
+        <KeyBinding Gesture="Ctrl+O" Command="{Binding OpenCommand}" />
+    </Window.KeyBindings>
+
+    <Window.Styles>
+        <Style Selector="TabItem">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="9,5" />
+            <Setter Property="MinHeight" Value="30" />
+        </Style>
+    </Window.Styles>
 
     <DockPanel>
-        <!-- Menu -->
-        <Menu DockPanel.Dock="Top">
-            <MenuItem Header="_File">
-                <MenuItem Header="_Open..." Command="{Binding OpenCommand}" />
-                <MenuItem Header="_Save" Command="{Binding SaveCommand}" />
-                <MenuItem Header="_Save As..." Command="{Binding SaveAsCommand}" />
-                <Separator />
-                <MenuItem Header="_Exit" Command="{Binding ExitCommand}" />
-            </MenuItem>
-            <MenuItem Header="_Run">
-                <MenuItem Header="_Execute" Command="{Binding RunCommand}" />
-            </MenuItem>
-        </Menu>
+        <!-- Top Branded Engineering Toolbar -->
+        <Border DockPanel.Dock="Top" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,7">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Border Background="#0EA5E9" CornerRadius="6" Padding="8,4" Margin="0,0,4,0">
+                        <TextBlock Text="LibreSolvE" FontWeight="Bold" Foreground="White" FontSize="13" />
+                    </Border>
+                    <Button Classes="toolbar" Padding="8,5" Content="New" Command="{Binding NewCommand}" />
+                    <Button Classes="toolbar" Padding="8,5" Content="Open" Command="{Binding OpenCommand}" />
+                    <Button Classes="toolbar" Padding="8,5" Content="Save" Command="{Binding SaveCommand}" />
+                    <Button Classes="toolbar" Padding="8,5" Content="Import .ris" Command="{Binding ImportRisCommand}" />
+                    <Border Width="1" Background="#334155" Margin="2,2" />
+                    <Button Classes="accent" Padding="12,5" Content="▶ Solve (F2)" Command="{Binding RunCommand}" />
+                    <Button Classes="toolbar" Padding="8,5" Content="✓ Units (F5)" Command="{Binding CheckUnitsCommand}" />
+                    <ComboBox ItemsSource="{Binding AvailableSolvers}"
+                              SelectedItem="{Binding SelectedSolver}"
+                              Width="155" FontSize="12" VerticalAlignment="Center" />
+                </StackPanel>
 
-        <!-- Status Bar -->
-        <Border DockPanel.Dock="Bottom" Background="#EEE" Padding="5">
-            <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Border Background="#1E293B" CornerRadius="12" Padding="9,4" BorderBrush="#334155" BorderThickness="1">
+                        <TextBlock Text="{Binding UnitSystemSummary}" Foreground="#38BDF8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </Border>
+                    <Button Classes="toolbar" Padding="8,5" Content="{Binding ThemeButtonLabel}" Command="{Binding ToggleThemeCommand}" />
+                </StackPanel>
+
+                <Border />
+            </DockPanel>
         </Border>
 
-        <!-- Toolbar (Placeholder) -->
-        <Border DockPanel.Dock="Top" Background="#DDD" Padding="5" MinHeight="30">
-            <TextBlock Text="Toolbar Placeholder" VerticalAlignment="Center" />
+        <!-- Error Banner -->
+        <Border DockPanel.Dock="Top" IsVisible="{Binding HasErrorBanner}" Background="#7F1D1D" Padding="12,7" BorderBrush="#DC2626" BorderThickness="0,0,0,1">
+            <TextBlock Text="{Binding ErrorBanner}" Foreground="#FEE2E2" TextWrapping="Wrap" FontWeight="SemiBold" FontSize="12" />
         </Border>
 
-        <!-- Main Content Area -->
-        <!-- Using a Grid to simulate EES layout: Equations on left, Results/Plots on right -->
-        <Grid> <!-- This is the Grid starting around line 51 -->
+        <!-- Bottom Status & KPI Bar -->
+        <Border DockPanel.Dock="Bottom" Background="#0F172A" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="12,5">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left" Text="{Binding KpiSummary}" Foreground="#34D399" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="EES-Compatible Superset • Tarjan SCC + Newton-LM • IAPWS-IF97" Foreground="#64748B" FontSize="11" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
+        <!-- Main 3-Column Studio Workspace -->
+        <Grid Margin="8">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="300" /> <!-- Equations -->
-                <ColumnDefinition Width="Auto" /> <!-- GridSplitter -->
-                <ColumnDefinition Width="2*" MinWidth="400" /> <!-- Results and Plots -->
+                <ColumnDefinition Width="210" MinWidth="170" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.0*" MinWidth="280" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="1.42*" MinWidth="420" />
             </Grid.ColumnDefinitions>
 
-            <!-- Equations Panel -->
-            <DockPanel Grid.Column="0">
-                <TextBlock DockPanel.Dock="Top" Text="Equations" Margin="5" FontWeight="Bold" />
-                <TextBox Text="{Binding EquationsVM.EquationText}"
-                    AcceptsReturn="True"
-                    TextWrapping="NoWrap"
-                    ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                    ScrollViewer.VerticalScrollBarVisibility="Auto"
-                    FontFamily="Consolas,Monospace"
-                    Margin="5" />
-            </DockPanel>
+            <!-- Column 0: Example Gallery & Quick Snippets -->
+            <Border Grid.Column="0" CornerRadius="8" BorderBrush="#334155" BorderThickness="1" Padding="7">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="MODELS &amp; EXAMPLES" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" Margin="4,1,4,5" />
+                    <Border DockPanel.Dock="Bottom" MaxHeight="165" Margin="0,6,0,0" Padding="0,6,0,0" BorderBrush="#334155" BorderThickness="0,1,0,0">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="QUICK INSERT (EES)" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" Margin="2,0,0,4" />
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding QuickSnippets}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Classes="chip" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="0,1.5"
+                                                    Content="{Binding}"
+                                                    Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).InsertSnippetCommand}"
+                                                    CommandParameter="{Binding}" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                    <ListBox ItemsSource="{Binding Examples}" SelectedItem="{Binding SelectedExample}" Background="Transparent">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ExampleItem">
+                                <StackPanel Margin="2,2">
+                                    <TextBlock Text="{Binding Name}" FontSize="11.5" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding Category}" FontSize="10" Foreground="#64748B" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
 
-            <GridSplitter Grid.Column="1" Width="5" Background="LightGray"
-                HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+            <GridSplitter Grid.Column="1" Background="Transparent" />
 
-            <!-- Right Panel: Results and Plots (Tabbed or Stacked) -->
-            <TabControl Grid.Column="2" Margin="5" SelectionChanged="TabControl_SelectionChanged">
+            <!-- Column 2: Equations Editor -->
+            <Border Grid.Column="2" CornerRadius="8" BorderBrush="#334155" BorderThickness="1" Padding="8">
+                <DockPanel>
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Left" Text="EQUATIONS (EES / LIBRESOLVE)" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" VerticalAlignment="Center" />
+                        <TextBlock DockPanel.Dock="Right" Text="F2 Solve" FontSize="10.5" Foreground="#64748B" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <TextBox Text="{Binding EquationsVM.EquationText}"
+                             AcceptsReturn="True"
+                             AcceptsTab="True"
+                             TextWrapping="NoWrap"
+                             FontFamily="Cascadia Code,JetBrains Mono,Consolas,Monospace"
+                             FontSize="12.5"
+                             Padding="8"
+                             CornerRadius="6"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                </DockPanel>
+            </Border>
 
-                <TabItem Header="Solution">
-                    <DockPanel>
-                        <TextBlock DockPanel.Dock="Top"
-                            Text="{Binding SolutionVM.Variables.Count, StringFormat='Variables found: {0}'}"
-                            Margin="5"
-                            FontWeight="Bold" />
+            <GridSplitter Grid.Column="3" Background="Transparent" />
 
-                        <!-- Headers for the columns -->
-                        <Grid DockPanel.Dock="Top" Margin="5,10,5,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="Name" FontWeight="Bold" />
-                            <TextBlock Grid.Column="1" Text="Value" FontWeight="Bold" />
-                            <TextBlock Grid.Column="2" Text="Units" FontWeight="Bold" />
-                            <TextBlock Grid.Column="3" Text="Source" FontWeight="Bold" />
-                        </Grid>
-                        <Rectangle DockPanel.Dock="Top" Height="1" Fill="Gray" Margin="5,2,5,5" />
+            <!-- Column 4: Multi-Tab Engineering Workbench -->
+            <Border Grid.Column="4" CornerRadius="8" BorderBrush="#334155" BorderThickness="1" Padding="6">
+                <TabControl>
+                    <!-- Tab 1: Solution -->
+                    <TabItem Header="Solution">
+                        <DockPanel Margin="4,6,4,2">
+                            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                                <TextBox DockPanel.Dock="Left" Width="210" Watermark="Filter variables or units..." Text="{Binding SolutionVM.FilterText}" FontSize="11.5" />
+                                <Button DockPanel.Dock="Right" Classes="toolbar" Padding="8,4" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
+                            </DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="4,2,4,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="1.15*" />
+                                    <ColumnDefinition Width="0.9*" />
+                                    <ColumnDefinition Width="1.15*" />
+                                    <ColumnDefinition Width="0.7*" />
+                                    <ColumnDefinition Width="0.65*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="VARIABLE" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                <TextBlock Grid.Column="1" Text="SYMBOL" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                <TextBlock Grid.Column="2" Text="VALUE" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                <TextBlock Grid.Column="3" Text="UNITS" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                <TextBlock Grid.Column="4" Text="SOURCE" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                            </Grid>
+                            <Border DockPanel.Dock="Top" Height="1" Background="#334155" Margin="0,0,0,3" />
+                            <ScrollViewer>
+                                <ItemsControl ItemsSource="{Binding SolutionVM.Variables}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:VariableResultItem">
+                                            <Border CornerRadius="4" Padding="4,3" Margin="0,0.5">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="1.15*" />
+                                                        <ColumnDefinition Width="0.9*" />
+                                                        <ColumnDefinition Width="1.15*" />
+                                                        <ColumnDefinition Width="0.7*" />
+                                                        <ColumnDefinition Width="0.65*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Name}" FontFamily="Consolas,Monospace" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding FormattedSymbol}" FontSize="12" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding ValueFormatted}" FontFamily="Consolas,Monospace" FontSize="12" Foreground="#34D399" />
+                                                    <TextBlock Grid.Column="3" Text="{Binding Units}" FontSize="11.5" Foreground="#38BDF8" />
+                                                    <TextBlock Grid.Column="4" Text="{Binding Source}" FontSize="11" Foreground="#94A3B8" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </TabItem>
 
-                        <!-- Warning message -->
-                        <TextBlock DockPanel.Dock="Bottom"
-                            Text="If you're seeing this but no data in the grid, there may be a display issue"
-                            Margin="5"
-                            Foreground="Red"
-                            IsVisible="{Binding !SolutionVM.Variables.Count}" />
+                    <!-- Tab 2: Formatted Equations -->
+                    <TabItem Header="Math">
+                        <TextBox Text="{Binding FormattedEquationsText}" IsReadOnly="True" AcceptsReturn="True"
+                                 FontFamily="Cambria Math,Segoe UI Symbol,DejaVu Sans,Sans-Serif" FontSize="14"
+                                 Padding="10" Margin="4,6,4,2" CornerRadius="6"
+                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                    </TabItem>
 
-                        <!-- Solution data -->
-                        <ScrollViewer>
-                            <ItemsControl ItemsSource="{Binding SolutionVM.Variables}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Grid Margin="0,2">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="{Binding Name}"
-                                                Margin="5,0" />
-                                            <TextBlock Grid.Column="1"
-                                                Text="{Binding Value, StringFormat=F6}" Margin="5,0" />
-                                            <TextBlock Grid.Column="2" Text="{Binding Units}"
-                                                Foreground="{Binding Units, Converter={StaticResource EmptyStringToGrayConverter}}"
-                                                Margin="5,0" />
-                                            <TextBlock Grid.Column="3" Text="{Binding Source}"
-                                                Margin="5,0" />
-                                        </Grid>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                    <!-- Tab 3: Interactive Plots -->
+                    <TabItem Header="Plots">
+                        <ScrollViewer Margin="4,6,4,2">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="No plots yet. Run an ODE model (e.g. Lorenz Attractor) or a Parametric Sweep."
+                                           Foreground="#94A3B8" IsVisible="{Binding !PlotViewModels.Count}" Margin="8" />
+                                <ItemsControl ItemsSource="{Binding PlotViewModels}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ScottPlotViewModel">
+                                            <Border CornerRadius="8" BorderBrush="#334155" BorderThickness="1" Padding="4" Margin="0,0,0,6">
+                                                <views:ScottPlotView PlotSource="{Binding Plot}" Height="380" />
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
                         </ScrollViewer>
-                    </DockPanel>
-                </TabItem>
+                    </TabItem>
 
-                <TabItem Header="Plots">
-                    <DockPanel>
-                        <TextBlock DockPanel.Dock="Top"
-                            Text="{Binding PlotViewModels.Count, StringFormat='Plots found: {0}'}"
-                            Margin="5"
-                            FontWeight="Bold" />
+                    <!-- Tab 4: Parametric Table -->
+                    <TabItem Header="Sweep">
+                        <DockPanel Margin="4,6,4,2">
+                            <WrapPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,6">
+                                <StackPanel Margin="0,0,6,4"><TextBlock Text="Sweep Var" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding SweepVariable}" Width="95" /></StackPanel>
+                                <StackPanel Margin="0,0,6,4"><TextBlock Text="Start" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding SweepStart}" Width="65" /></StackPanel>
+                                <StackPanel Margin="0,0,6,4"><TextBlock Text="End" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding SweepEnd}" Width="65" /></StackPanel>
+                                <StackPanel Margin="0,0,6,4"><TextBlock Text="Steps" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding SweepSteps}" Width="52" /></StackPanel>
+                                <StackPanel Margin="0,0,6,4"><TextBlock Text="Plot Y" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding SweepPlotY}" Width="95" /></StackPanel>
+                                <Button Classes="accent" Padding="10,5" Content="▶ Sweep" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                            </WrapPanel>
+                            <TextBox Text="{Binding ParametricSummaryText}" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" CornerRadius="6"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                        </DockPanel>
+                    </TabItem>
 
-                        <TextBlock DockPanel.Dock="Bottom"
-                            Text="No plots available. Run a file with PLOT commands."
-                            Margin="5"
-                            IsVisible="{Binding !PlotViewModels.Count}" />
+                    <!-- Tab 5: Integral Table -->
+                    <TabItem Header="Integral">
+                        <views:IntegralTableView DataContext="{Binding IntegralTableVM}" Margin="4,6,4,2" />
+                    </TabItem>
 
-                        <!-- Display plots using ItemsControl with our wrapper -->
-                        <ItemsControl ItemsSource="{Binding PlotViewModels}" Margin="5">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:ScottPlotViewModel">
-                                    <!-- Use our new ScottPlotView wrapper -->
-                                    <views:ScottPlotView PlotSource="{Binding Plot}" Height="450"
-                                        Margin="0,5" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                    <!-- Tab 6: Tarjan Blocks & Residuals -->
+                    <TabItem Header="Blocks">
+                        <ScrollViewer Margin="4,6,4,2">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="TARJAN SCC BLOCK DECOMPOSITION" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                <ItemsControl ItemsSource="{Binding BlockRows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:BlockRowItem">
+                                            <Border Background="#1E293B" CornerRadius="6" Padding="7,5" Margin="0,2">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="50" />
+                                                        <ColumnDefinition Width="58" />
+                                                        <ColumnDefinition Width="95" />
+                                                        <ColumnDefinition Width="65" />
+                                                        <ColumnDefinition Width="85" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Index, StringFormat='Blk #{0}'}" FontWeight="Bold" Foreground="#38BDF8" FontSize="11.5" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Size, StringFormat='Size {0}'}" FontSize="11.5" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding Method}" Foreground="#34D399" FontSize="11.5" />
+                                                    <TextBlock Grid.Column="3" Text="{Binding Iterations, StringFormat='{}{0} iter'}" Foreground="#94A3B8" FontSize="11.5" />
+                                                    <TextBlock Grid.Column="4" Text="{Binding MaxResidual}" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                    <TextBlock Grid.Column="5" Text="{Binding Variables}" TextTrimming="CharacterEllipsis" Foreground="#CBD5E1" FontSize="11.5" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
 
-                    </DockPanel>
-                </TabItem>
-
-                <TabItem Header="Raw Output">
-                    <TextBox Text="{Binding OutputText}" IsReadOnly="True" Margin="5"
-                        AcceptsReturn="True" TextWrapping="Wrap"
-                        ScrollViewer.VerticalScrollBarVisibility="Auto"
-                        FontFamily="Consolas,Monospace" />
-                </TabItem>
-
-                <TabItem Header="Integral Table">
-                    <!-- Place IntegralTableView DIRECTLY as content -->
-                    <!-- ADD Height and VerticalAlignment -->
-                    <views:IntegralTableView
-                        DataContext="{Binding IntegralTableVM}"
-                        Margin="5"
-                        VerticalAlignment="Stretch"
-                        Height="600" /> <!-- Or another reasonable fixed height -->
-                </TabItem>
-
-                <TabItem Header="Debug Log">
-                    <DockPanel>
-                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8"
-                            Margin="5">
-                            <Button Content="Copy All to Clipboard"
-                                Command="{Binding DebugLogVM.CopyToClipboardCommand}" />
-                            <Button Content="Export to File..."
-                                Command="{Binding DebugLogVM.ExportToFileCommand}" />
-                            <Button Content="Clear Log"
-                                Command="{Binding DebugLogVM.ClearLogCommand}" />
-                        </StackPanel>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto"
-                            HorizontalScrollBarVisibility="Auto">
-                            <ItemsControl ItemsSource="{Binding DebugLogVM.Logs}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="2" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                                <TextBlock Text="EQUATION RESIDUALS" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" Margin="0,6,0,0" />
+                                <ItemsControl ItemsSource="{Binding ResidualRows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:ResidualRowItem">
+                                            <Grid Margin="4,1">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="44" />
+                                                    <ColumnDefinition Width="86" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding Line, StringFormat='L{0}'}" Foreground="#64748B" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Residual}" Foreground="#34D399" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                <TextBlock Grid.Column="2" Text="{Binding Equation}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
                         </ScrollViewer>
-                    </DockPanel>
-                </TabItem>
+                    </TabItem>
 
-            </TabControl> <!--
-            This closes the TabControl -->
+                    <!-- Tab 7: Units & Diagnostics -->
+                    <TabItem Header="Units">
+                        <DockPanel Margin="4,6,4,2">
+                            <TextBlock DockPanel.Dock="Top" Text="✓ All equations passed static dimensional homogeneity check."
+                                       Foreground="#34D399" FontWeight="SemiBold" Margin="4,2,4,6"
+                                       IsVisible="{Binding !UnitIssueRows.Count}" />
+                            <ScrollViewer DockPanel.Dock="Top" MaxHeight="220" IsVisible="{Binding UnitIssueRows.Count}">
+                                <ItemsControl ItemsSource="{Binding UnitIssueRows}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:UnitIssueRowItem">
+                                            <Border Background="#451A03" BorderBrush="#D97706" BorderThickness="1" CornerRadius="6" Padding="7" Margin="0,2">
+                                                <StackPanel Spacing="2">
+                                                    <TextBlock Text="{Binding Line, StringFormat='Line {0}'}" Foreground="#FBBF24" FontWeight="Bold" FontSize="11" />
+                                                    <TextBlock Text="{Binding Message}" Foreground="#FEF3C7" TextWrapping="Wrap" FontSize="11.5" />
+                                                    <TextBlock Text="{Binding Equation}" FontFamily="Consolas,Monospace" Foreground="#FDE68A" FontSize="11" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <TextBox Text="{Binding OutputText}" IsReadOnly="True" AcceptsReturn="True" Margin="0,6,0,0"
+                                     FontFamily="Consolas,Monospace" FontSize="11.5" CornerRadius="6" />
+                        </DockPanel>
+                    </TabItem>
 
-        </Grid> <!--
-        This closes the main content Grid -->
+                    <!-- Tab 8: Optimize & Uncertainty -->
+                    <TabItem Header="Opt/Unc">
+                        <DockPanel Margin="4,6,4,2">
+                            <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,8">
+                                <Border CornerRadius="6" BorderBrush="#334155" BorderThickness="1" Padding="7">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="1D MIN / MAX OPTIMIZATION" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                        <WrapPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Objective" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding OptObjective}" Width="95" /></StackPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Decision" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding OptDecision}" Width="85" /></StackPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Min" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding OptLower}" Width="62" /></StackPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Max" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding OptUpper}" Width="62" /></StackPanel>
+                                            <CheckBox Content="Max" IsChecked="{Binding OptMaximize}" VerticalAlignment="Bottom" Margin="0,0,6,6" />
+                                            <Button Classes="accent" Padding="10,5" Content="Optimize" Command="{Binding RunOptimizeCommand}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
 
-    </DockPanel> <!--
-    This closes the root DockPanel -->
-
-</Window> <!--
-This closes the Window -->
+                                <Border CornerRadius="6" BorderBrush="#334155" BorderThickness="1" Padding="7">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="RSS UNCERTAINTY PROPAGATION" FontSize="10.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                        <WrapPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Target" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding UncTarget}" Width="95" /></StackPanel>
+                                            <StackPanel Margin="0,0,6,4"><TextBlock Text="Uncertainties (var=u, ...)" FontSize="10" Foreground="#94A3B8" /><TextBox Text="{Binding UncInputs}" Width="210" /></StackPanel>
+                                            <Button Classes="accent" Padding="10,5" Content="Propagate" Command="{Binding RunUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="6" />
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

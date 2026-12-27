@@ -1,0 +1,45 @@
+{ Example 025: Ideal Regenerative Steam Rankine Cycle (IAPWS-IF97) }
+"Steam Rankine Power Cycle using pure-managed IAPWS-IF97 Water/Steam properties"
+$UnitSystem SI C kPa kJ mass
+
+{ Cycle operating conditions }
+P_boiler = 8000 [kPa]      "Boiler pressure"
+T_boiler = 500 [C]         "Turbine inlet temperature"
+P_cond = 10 [kPa]          "Condenser pressure"
+eta_turb = 0.88            "Turbine isentropic efficiency"
+eta_pump = 0.85            "Pump isentropic efficiency"
+m_dot = 15 [kg/s]          "Steam mass flow rate"
+
+{ State 1: Saturated liquid leaving condenser }
+P_1 = P_cond
+x_1 = 0
+T_1 = Temperature(Water, P=P_1, x=x_1)
+h_1 = Enthalpy(Water, P=P_1, x=x_1)
+s_1 = Entropy(Water, P=P_1, x=x_1)
+v_1 = Volume(Water, P=P_1, x=x_1)
+
+{ State 2: Compressed liquid leaving feedwater pump }
+P_2 = P_boiler
+w_pump_s = v_1 * (P_2 - P_1)
+w_pump = w_pump_s / eta_pump
+h_2 = h_1 + w_pump
+
+{ State 3: Superheated steam entering turbine }
+P_3 = P_boiler
+T_3 = T_boiler
+h_3 = Enthalpy(Water, T=T_3, P=P_3)
+s_3 = Entropy(Water, T=T_3, P=P_3)
+
+{ State 4: Steam leaving turbine }
+P_4 = P_cond
+h_4s = Enthalpy(Water, P=P_4, s=s_3)
+w_turb = eta_turb * (h_3 - h_4s)
+h_4 = h_3 - w_turb
+x_4 = Quality(Water, P=P_4, h=h_4)
+
+{ Cycle performance }
+q_in = h_3 - h_2
+w_net = w_turb - w_pump
+eta_thermal = w_net / q_in
+W_dot_net = m_dot * w_net
+Q_dot_in = m_dot * q_in

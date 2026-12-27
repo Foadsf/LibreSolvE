@@ -1,88 +1,106 @@
 // Grammar/EesLexer.g4
+// Canonical ANTLR4 Lexer for LibreSolvE (strict superset of F-Chart EES)
+// Specification: GRAMMAR.ebnf & COMPATIBILITY.md
 lexer grammar EesLexer;
 
-// --- Channels ---
-// We'll put comments and whitespace on a hidden channel so the parser ignores them by default
-// HIDDEN is a predefined channel, no need to declare it
+@lexer::members {
+    private int _lastNonHiddenType = -1;
 
-// --- Keywords (Reserved words, potentially more later) ---
-// None defined yet
+    public override Antlr4.Runtime.IToken Emit()
+    {
+        var token = base.Emit();
+        if (token.Channel == Antlr4.Runtime.TokenConstants.DefaultChannel)
+        {
+            _lastNonHiddenType = token.Type;
+        }
+        return token;
+    }
+}
 
-// --- Operators ---
-PLUS    : '+';
-MINUS   : '-';
-MUL     : '*';
-DIV     : '/';
-POW     : '^' | '**'; // Allow both ^ and ** for power
-EQ      : '=';        // Equation operator
-ASSIGN  : ':=';       // Assignment operator
-LPAREN  : '(';
-RPAREN  : ')';
-LBRACK  : '[';
-RBRACK  : ']';
-COMMA   : ',';
-SEMI    : ';';  // Add semicolon token
-// More operators later (e.g., <, >, <=, >=, <>)
+// --- Case-insensitive EES Reserved Keywords ---
+FUNCTION   : F U N C T I O N ;
+PROCEDURE  : P R O C E D U R E ;
+SUBPROGRAM : S U B P R O G R A M ;
+MODULE     : M O D U L E ;
+DUPLICATE  : D U P L I C A T E ;
+CALL       : C A L L ;
+ENDIF      : E N D I F ;
+END        : E N D ;
+IF         : I F ;
+THEN       : T H E N ;
+ELSE       : E L S E ;
+REPEAT     : R E P E A T ;
+UNTIL      : U N T I L ;
+GOTO       : G O T O ;
+RETURN     : R E T U R N ;
+AND        : A N D ;
+OR         : O R ;
+NOT        : N O T ;
+
+// --- Multi-char Operators (must precede single-char tokens) ---
+POW        : '^' | '**' ;
+ASSIGN     : ':=' ;
+LE         : '<=' ;
+GE         : '>=' ;
+NEQ        : '<>' ;
+CONCAT     : '||' ;
+DOTDOT     : '..' ;
+
+// --- Inline Units vs Array Subscripts ---
+// Real EES inline units (`T = 50 [C]`, `U = 60 [W/m^2-K]`) follow a NUMBER
+// literal (ignoring whitespace). Array subscripts (`X[5]`, `err[1..M]`)
+// follow an ID. Tracking _lastNonHiddenType disambiguates both with zero
+// conflict and delivers the unit string directly to NumberNode in the AST.
+UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER}? '[' ~[\r\n\]]+ ']' ;
+
+// --- Single-char Operators & Delimiters ---
+PLUS       : '+' ;
+MINUS      : '-' ;
+MUL        : '*' ;
+DIV        : '/' ;
+EQ         : '=' ;
+LT         : '<' ;
+GT         : '>' ;
+COLON      : ':' ;
+LPAREN     : '(' ;
+RPAREN     : ')' ;
+LBRACK     : '[' ;
+RBRACK     : ']' ;
+COMMA      : ',' ;
+SEMI       : ';' ;
 
 // --- Literals ---
-NUMBER  : INT | FLOAT; // Combine integer and float logic
-STRING_LITERAL: '\'' ( '\'\'' | ~['] )* '\'' ; // String literals with single quotes
+// Require digits after '.' in FLOAT so `1..M` lexes cleanly as NUMBER DOTDOT ID.
+NUMBER         : FLOAT | INT ;
+STRING_LITERAL : '\'' ( '\'\'' | ~'\'' )* '\'' ;
+
+// --- Directives ($UnitSystem, $IntegralTable, $IntegralAutoStep, $Include, ...) ---
+DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 
 // --- Identifiers ---
-// The trailing LBRACK option (for future array indices) was dropped: it
-// was dead -- EesParser.g4 never references LBRACK/RBRACK anywhere, so an
-// ID that had swallowed a literal '[' into its own text could never
-// actually be consumed by any parser rule. Real array support (PLAN.md
-// Phase 5) needs to design this properly rather than inherit a stray
-// artifact from before UNIT_ANNOTATION existed below.
-ID      : [a-zA-Z] [a-zA-Z0-9_]* '$'? ; // Basic ID, '$' suffix for string variables
+// Standard EES variable names: start with letter, followed by letters, digits,
+// underscores, optional trailing '$' (string variable) or '#' (built-in constant).
+ID : [a-zA-Z] [a-zA-Z0-9_]* ('$' | '#')? ;
 
-// Directives
-DIRECTIVE : '$' [a-zA-Z]+ (~[\r\n])* ;
-
-// --- Comments ---
-// EES curly brace comments { ... } - can be nested, but ANTLR simple version doesn't handle nesting easily without modes
-// Let's start with non-nested for simplicity
-COMMENT_BRACE : '{' ~[{}]+ '}' -> channel(HIDDEN); // Matches { followed by any chars except {} until }
-
-// EES double quote comments " ... "
-COMMENT_QUOTE : '"' ('""'|~'"')*? '"' -> channel(HIDDEN); // Matches ", allows escaped "" inside, non-greedy until "
-
-// '//' is NOT valid EES (COMPATIBILITY.md Rule 2: only { } and " " are
-// comment forms -- manual, general rules, item 3). Deliberately no
-// COMMENT_SLASH rule: a bare '//' now lexes as two DIV tokens, which the
-// parser grammar rejects, so it surfaces as a real syntax error instead of
-// silently being swallowed as a comment.
-
-// Real EES inline units: `T=50 [C]`, unquoted, immediately after a value
-// (COMPATIBILITY.md SS4, confirmed on two independent modern EES sources --
-// the 2000 manual predates this and only documents the GUI route).
-// Hidden from the parser exactly like a comment: EES treats the unit as a
-// display/dimensional-checking annotation, never as part of the arithmetic
-// (COMPATIBILITY.md's own commitment: "do not carry units into the numeric
-// solve"), and this token being HIDDEN is what makes that true here too --
-// UnitParser.ExtractUnitsFromSource already regex-scans raw source text for
-// `[...]` generically (it never distinguished quoted from bare brackets),
-// so no other code needed to change for bare units to work.
-//
-// KNOWN TENSION, not silently punted: this will also swallow `X[5]`-style
-// array indices once Phase 5 implements them, because an ANTLR lexer rule
-// cannot look back to ask "did a NUMBER or an ID just precede this
-// bracket?". Phase 5 needs to actually solve that disambiguation (e.g. a
-// lexer mode entered only after NUMBER), not inherit this token unchanged.
-UNIT_ANNOTATION : '[' ~[\r\n\]]+ ']' -> channel(HIDDEN);
+// --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
+// Brace comments support arbitrary nesting: { outer { inner } }.
+// '//' and '/* */' are deliberately NOT lexed as comments (strict EES compliance).
+COMMENT_BRACE : '{' BRACE_CONTENT* '}' -> channel(HIDDEN) ;
+COMMENT_QUOTE : '"' ( '""' | ~'"' )* '"' -> channel(HIDDEN) ;
 
 // --- Whitespace ---
-WS      : [ \t\r\n]+ -> channel(HIDDEN); // Match one or more whitespace characters
+WS : [ \t\r\n]+ -> channel(HIDDEN) ;
 
-// PLOT_CMD deliberately removed (COMPATIBILITY.md Rule 5: PLOT is not a
-// real EES statement). 'PLOT' at top level now lexes as a plain ID, which
-// the parser's statement rule rejects unless it happens to start a valid
-// assignment/equation -- a real syntax error, matching real EES. The
-// LibreSolvE-only {$PLOT ...} form is extracted from comment text by
-// PlotDirectiveParser, entirely outside this grammar.
+// --- Fragments ---
+fragment BRACE_CONTENT : ~[{}] | '{' BRACE_CONTENT* '}' ;
+fragment INT           : [0-9]+ ;
+fragment FLOAT         : INT '.' [0-9]+ EXP? | '.' [0-9]+ EXP? | INT EXP ;
+fragment EXP           : [eE] [+\-]? INT ;
 
-// --- Fragments (Helper rules, not tokens themselves) ---
-fragment INT   : [0-9]+ ;
-fragment FLOAT : INT '.' INT? EXP? | '.' INT EXP? | INT EXP ; // Handle various float formats
-fragment EXP   : [eE] [+\-]? INT ; // Scientific notation exponent
+fragment A : [aA] ; fragment B : [bB] ; fragment C : [cC] ; fragment D : [dD] ;
+fragment E : [eE] ; fragment F : [fF] ; fragment G : [gG] ; fragment H : [hH] ;
+fragment I : [iI] ; fragment J : [jJ] ; fragment K : [kK] ; fragment L : [lL] ;
+fragment M : [mM] ; fragment N : [nN] ; fragment O : [oO] ; fragment P : [pP] ;
+fragment Q : [qQ] ; fragment R : [rR] ; fragment S : [sS] ; fragment T : [tT] ;
+fragment U : [uU] ; fragment V : [vV] ; fragment W : [wW] ; fragment X : [xX] ;
+fragment Y : [yY] ; fragment Z : [zZ] ;

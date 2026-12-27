@@ -1,34 +1,26 @@
 <UserControl xmlns="https://github.com/avaloniaui"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-    xmlns:vm="using:LibreSolvE.GUI.ViewModels"
-    x:DataType="vm:IntegralTableViewModel"
-    mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
-    x:Class="LibreSolvE.GUI.Views.IntegralTableView">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="using:LibreSolvE.GUI.ViewModels"
+             x:DataType="vm:IntegralTableViewModel"
+             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
+             x:Class="LibreSolvE.GUI.Views.IntegralTableView">
 
-    <!-- Use a Grid instead of DockPanel -->
-    <Grid RowDefinitions="Auto, *" Background="White">
-        <!-- Row 0: Header -->
-        <TextBlock Grid.Row="0"
-            Text="{Binding RowCount, StringFormat='Integral Table: {0} rows'}"
-            Margin="5"
-            FontWeight="Bold"
-            FontSize="14" />
+    <DockPanel>
+        <TextBlock DockPanel.Dock="Top"
+                   Text="{Binding RowCount, StringFormat='INTEGRAL TABLE ({0} POINTS)'}"
+                   FontSize="11" FontWeight="Bold" Foreground="#38BDF8"
+                   Margin="4,0,4,8" />
 
-        <!-- Row 1: DataGrid (Takes remaining space) -->
-        <DataGrid Grid.Row="1"
-            Name="IntegralTableGrid"
-            AutoGenerateColumns="False"
-            IsReadOnly="True"
-            VerticalScrollBarVisibility="Auto"
-            HorizontalScrollBarVisibility="Auto"
-            GridLinesVisibility="All"
-            BorderThickness="1"
-            BorderBrush="Gray"
-            Margin="5" />
-        <!-- Removed Width/Height, let Grid handle it -->
-
-    </Grid>
-
+        <TextBox Text="{Binding FormattedTable}"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="NoWrap"
+                 FontFamily="Cascadia Code,JetBrains Mono,Consolas,Monospace"
+                 FontSize="12.5"
+                 CornerRadius="6"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+    </DockPanel>
 </UserControl>

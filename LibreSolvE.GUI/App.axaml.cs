@@ -23,15 +23,10 @@ public partial class App : Application
 
     public override void Initialize()
     {
-        // --- Serilog Configuration ---
         Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Debug() // Log everything from Debug level up
-            .WriteTo.Debug()      // Write to Visual Studio Debug output
-            .WriteTo.File("logs/gui_debug_.log", // Log to a rolling file
-                          rollingInterval: RollingInterval.Day,
-                          retainedFileCountLimit: 7,
-                          outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] {Message:lj}{NewLine}{Exception}")
-            .WriteTo.CustomSubject(Serilog.Events.LogEventLevel.Debug) // Send logs to our custom observable sink
+            .MinimumLevel.Information()
+            .WriteTo.Debug()
+            .WriteTo.CustomSubject(Serilog.Events.LogEventLevel.Information)
             .CreateLogger();
 
         Log.Information("--- Application Starting ---");
