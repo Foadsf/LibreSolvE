@@ -599,9 +599,19 @@ internal sealed class RealFluid
     private ThermophysicalProperties.FluidState Single(in Point q)
     {
         double quality = q.T < Tc ? (q.Rho >= RhoC ? -100 : 100) : 100;
-        var (mu, k) = Transport.At(q);
         return new(q.T, q.P, 1 / (q.Rho * MolarMass), q.H / MolarMass, q.U / MolarMass, q.S / MolarMass,
-            q.Cp / MolarMass, q.Cv / MolarMass, quality, q.W, mu, k);
+            q.Cp / MolarMass, q.Cv / MolarMass, quality, q.W);
+    }
+
+    /// <summary>Viscosity and conductivity; two-phase states are weighted by quality, as the other intensive properties are.</summary>
+    public (double Viscosity, double Conductivity) TransportOf(in ThermophysicalProperties.FluidState st)
+    {
+        if (st.Quality is < 0 or > 1) return Transport.At(At(st.T, 1 / (st.V * MolarMass)));
+        var sat = Saturate(st.T);
+        var l = Transport.At(At(sat.T, sat.RhoLiquid));
+        var v = Transport.At(At(sat.T, sat.RhoVapor));
+        return st.Quality <= 0 ? l : st.Quality >= 1 ? v
+            : (l.Viscosity + st.Quality * (v.Viscosity - l.Viscosity), l.Conductivity + st.Quality * (v.Conductivity - l.Conductivity));
     }
 
     private ThermophysicalProperties.FluidState Mixture(Saturation sat, double x)
@@ -612,6 +622,6 @@ internal sealed class RealFluid
         x = Math.Clamp(x, 0, 1);
         double Mix(double a, double b) => x == 0 ? a : x == 1 ? b : a + x * (b - a);
         return new(Mix(l.T, v.T), Mix(l.P, v.P), Mix(l.V, v.V), Mix(l.H, v.H), Mix(l.U, v.U), Mix(l.S, v.S),
-            Mix(l.Cp, v.Cp), Mix(l.Cv, v.Cv), x, Mix(l.SoundSpeed, v.SoundSpeed), Mix(l.Viscosity, v.Viscosity), Mix(l.Conductivity, v.Conductivity));
+            Mix(l.Cp, v.Cp), Mix(l.Cv, v.Cv), x, Mix(l.SoundSpeed, v.SoundSpeed));
     }
 }

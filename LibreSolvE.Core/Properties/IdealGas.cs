@@ -74,18 +74,17 @@ internal sealed class IdealGas
     {
         var (cp, h, s) = Caloric(t);
         double cv = Math.Max(cp - R, 1e-3 * R);
-        var (mu, k) = Transport(t, cp);
-        return new(t, p, R * t / p, h, h - R * t, s - R * Math.Log(p / 1e5), cp, cv, 100, Math.Sqrt(cp / cv * R * t), mu, k);
+        return new(t, p, R * t / p, h, h - R * t, s - R * Math.Log(p / 1e5), cp, cv, 100, Math.Sqrt(cp / cv * R * t));
     }
 
-    private (double Mu, double K) Transport(double t, double cp)
+    public (double Viscosity, double Conductivity) TransportAt(double t)
     {
         if (RealCounterpart != null) return RealCounterpart.DiluteTransport(t);
         if (Measured.TryGetValue(Name, out var m))
             return (m.Mu * Math.Pow(t / 300, 1.5) * (300 + m.Sutherland) / (t + m.Sutherland), m.K * Math.Pow(t / 300, 0.85));
         // No data: scale air by molar mass and use Eucken's relation.
         double mu = 1.75e-5 * Math.Sqrt(MolarMass / 28.97) * Math.Pow(Math.Max(50, t) / 300, 0.72);
-        return (mu, mu * (cp + 1.25 * R));
+        return (mu, mu * (Caloric(t).Cp + 1.25 * R));
     }
 
     /// <summary>

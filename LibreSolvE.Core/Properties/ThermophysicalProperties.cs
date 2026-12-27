@@ -195,7 +195,8 @@ public static class ThermophysicalProperties
         double rhoSt = 1.0 / st.V;
         double z = st.P * st.V / Math.Max(1e-12, R * st.T);
         double gamma = st.Cp / Math.Max(1e-9, st.Cv);
-        double prSt = st.Cp * st.Viscosity / Math.Max(1e-12, st.Conductivity);
+        var (muSt, kSt) = TransportOf(fluid, st);
+        double prSt = st.Cp * muSt / kSt;
         bool isReal = RealFluidLibrary.TryGet(fluid, out var real);
         double sigma = isReal && real.HasSurfaceTension ? real.SurfaceTension(st.T) : 0;
         var (beta, _, muJt) = Derivatives(fluid, st);
@@ -208,7 +209,7 @@ public static class ThermophysicalProperties
             FromJPerKg(st.H, units, mm), FromJPerKg(st.U, units, mm),
             FromJPerKgK(st.S, units, mm), FromJPerKgK(st.Cp, units, mm), FromJPerKgK(st.Cv, units, mm),
             st.Quality, st.SoundSpeed, z, gamma,
-            st.Viscosity, st.Viscosity / rhoSt, st.Conductivity, st.Conductivity / (rhoSt * st.Cp),
+            muSt, muSt / rhoSt, kSt, kSt / (rhoSt * st.Cp),
             prSt, sigma, beta, muJt);
     }
 
@@ -347,11 +348,11 @@ public static class ThermophysicalProperties
             "SOUNDSPEED" => state.SoundSpeed,
             "COMPRESSIBILITYFACTOR" => state.P * state.V / Math.Max(1e-12, R * state.T),
             "ISENTROPICEXPONENT" => state.Cp / Math.Max(1e-9, state.Cv),
-            "VISCOSITY" => state.Viscosity,
-            "KINEMATICVISCOSITY" => state.Viscosity / rho,
-            "CONDUCTIVITY" => state.Conductivity,
-            "THERMALDIFFUSIVITY" => state.Conductivity / Math.Max(1e-12, rho * state.Cp),
-            "PRANDTL" => state.Cp * state.Viscosity / Math.Max(1e-12, state.Conductivity),
+            "VISCOSITY" => TransportOf(fluid, state).Viscosity,
+            "KINEMATICVISCOSITY" => TransportOf(fluid, state).Viscosity / rho,
+            "CONDUCTIVITY" => TransportOf(fluid, state).Conductivity,
+            "THERMALDIFFUSIVITY" => TransportOf(fluid, state).Conductivity / (rho * state.Cp),
+            "PRANDTL" => TransportOf(fluid, state) is var (mu, k) ? state.Cp * mu / k : double.NaN,
             "VOLEXPCOEF" => Derivatives(fluid, state).Beta,
             "ISOTHERMALCOMPRESS" => Derivatives(fluid, state).Kappa,
             "JOULETHOMSON" => Derivatives(fluid, state).JouleThomson,
@@ -365,8 +366,12 @@ public static class ThermophysicalProperties
     // --- State representation (SI: K, Pa, J/kg, J/kg-K, m^3/kg) ---
     internal readonly record struct FluidState(
         double T, double P, double V, double H, double U, double S,
-        double Cp, double Cv, double Quality, double SoundSpeed,
-        double Viscosity, double Conductivity);
+        double Cp, double Cv, double Quality, double SoundSpeed);
+
+    /// <summary>Viscosity (Pa·s) and thermal conductivity (W/m-K) of a state.</summary>
+    private static (double Viscosity, double Conductivity) TransportOf(string fluid, in FluidState st)
+        => RealFluidLibrary.TryGet(fluid, out var real) ? real.TransportOf(st)
+            : IdealGas.TryGet(fluid, out var gas) ? gas.TransportAt(st.T) : throw UnknownFluid(fluid);
 
     /// <summary>
     /// Solves for the state with h, u and s counted from the reference state that a $Reference directive selected for the fluid,
