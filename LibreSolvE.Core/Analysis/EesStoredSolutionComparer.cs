@@ -87,6 +87,8 @@ public static class EesStoredSolutionComparer
             other.SolvedFrom = name;
             if (other.Agreement != EesAgreement.NotSolved && (result.Agreement == EesAgreement.NotSolved || other.Deviations.Count < result.Deviations.Count)) (result, run) = (other, otherRun);
         }
+        // Every solution of a model that draws random numbers is another one.
+        if (result.Agreement == EesAgreement.Mismatch && Regex.IsMatch(doc.EquationsText, @"\bRand(om|G)\s*\(", RegexOptions.IgnoreCase)) result.Agreement = EesAgreement.NoReference;
         if (result.Agreement is EesAgreement.Mismatch or EesAgreement.NotSolved && run.Executor != null) Explain(doc, run, result, relTol);
         foreach (var table in doc.ParametricTables) result.Tables.Add(CompareTable(doc, path, table, relTol, Budget()));
         return result;

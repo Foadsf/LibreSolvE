@@ -104,6 +104,11 @@ public sealed class EesDocument
     public Analysis.LookupTableStore EmbeddedLookupTables { get; } = new();
     public List<EesParametricTable> ParametricTables { get; } = new();
     public Dictionary<string, string> DiagramStringDefaults { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The entries of drop-down lists on the Diagram window.</summary>
+    public List<string> DiagramTextOptions { get; } = new();
+    /// <summary>Texts in <see cref="DiagramStringDefaults"/> that were found by matching the saved solution.</summary>
+    public HashSet<string> InferredDiagramTexts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal bool DiagramTextsChecked { get; set; }
 
     /// <summary>
     /// Lossless preservation of original binary trailer sections (pre-variable metadata,
@@ -469,7 +474,7 @@ public static class EesBinaryCodec
                     doc.RawPostVarTrailer = new byte[postLen];
                     Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
                     TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
-                    TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults);
+                    TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults, doc.DiagramTextOptions);
                 }
             }
         }
@@ -1179,7 +1184,8 @@ public static class EesBinaryCodec
     private static void TryExtractDiagramStringDefaults(
         byte[] tail,
         List<EesVariableInfo> vars,
-        Dictionary<string, string> defaults)
+        Dictionary<string, string> defaults,
+        List<string> options)
     {
         try
         {
@@ -1193,31 +1199,13 @@ public static class EesBinaryCodec
                     defaults[varName] = val;
             }
 
-            // Fallback for Diagram radio/dropdown fluid selector string inputs (e.g. G$ in gas spring.EES)
-            var fixedStrVars = vars.Where(v => v.IsFixedInput && v.IsStringVariable && !defaults.ContainsKey(v.Name)).ToList();
-            if (fixedStrVars.Count > 0)
+            // The options of drop-down lists: uint16 length + 1, then a ShortString.
+            for (int i = 0; i + 3 < tail.Length; i++)
             {
-                string[] knownFluids = { "Air", "Helium", "Argon", "CO2", "Nitrogen", "Oxygen", "Hydrogen", "Methane", "Water", "Steam", "R134a", "Ammonia" };
-                // Look for radio/dropdown option strings near the end of the Diagram trailer (0x76 00 ... <len><FluidName>)
-                string? detectedFluid = null;
-                int lastIdx = -1;
-                foreach (string fl in knownFluids)
-                {
-                    byte[] needle = new byte[1 + fl.Length];
-                    needle[0] = (byte)fl.Length;
-                    Encoding.ASCII.GetBytes(fl, 0, fl.Length, needle, 1);
-                    int idx = tail.AsSpan().LastIndexOf(needle);
-                    if (idx > lastIdx && idx > tail.Length / 2)
-                    {
-                        lastIdx = idx;
-                        detectedFluid = fl;
-                    }
-                }
-                if (detectedFluid != null)
-                {
-                    foreach (var sv in fixedStrVars)
-                        defaults[sv.Name] = detectedFluid;
-                }
+                int len = tail[i + 2];
+                if (len is < 2 or > 40 || tail[i] != len + 1 || tail[i + 1] != 0 || i + 3 + len > tail.Length) continue;
+                string text = latin.Substring(i + 3, len);
+                if (Regex.IsMatch(text, @"^[A-Za-z][A-Za-z0-9_\-]*$") && !options.Contains(text, StringComparer.OrdinalIgnoreCase)) options.Add(text);
             }
         }
         catch { }

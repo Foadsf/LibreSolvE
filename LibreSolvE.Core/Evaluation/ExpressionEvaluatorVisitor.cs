@@ -621,7 +621,7 @@ public class ExpressionEvaluatorVisitor
     }
 
     private string ExtractColumnRef(ExpressionNode arg)
-        => arg is StringLiteralNode sl ? sl.Value : ((int)Math.Round(Evaluate(arg))).ToString(CultureInfo.InvariantCulture);
+        => IsStringExpr(arg) ? EvaluateString(arg) : ((int)Math.Round(Evaluate(arg))).ToString(CultureInfo.InvariantCulture);
 
     private string ExtractIdentifierOrString(ExpressionNode arg)
     {

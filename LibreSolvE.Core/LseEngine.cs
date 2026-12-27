@@ -187,6 +187,7 @@ public static class LseEngine
         };
         if (doc.IsBinarySource)
         {
+            Analysis.DiagramTextInference.Apply(doc, path);
             doc.ApplyToOptions(opts);
             if (doc.DiagramStringDefaults.Count > 0)
             {
@@ -211,7 +212,7 @@ public static class LseEngine
         var assigned = new HashSet<string>(ast.Statements.OfType<EquationNode>().Select(e => e.LeftHandSide).OfType<VariableNode>().Select(v => v.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var (name, text) in doc.DiagramStringDefaults)
             if (!assigned.Contains(name) && store.GetStringVariable(name) == text && Regex.IsMatch(doc.EquationsText, @"(?<![A-Za-z0-9_])" + Regex.Escape(name), RegexOptions.IgnoreCase))
-                yield return new InputBinding(name, double.NaN, "Diagram window text saved in the .EES file") { Text = text };
+                yield return new InputBinding(name, double.NaN, doc.InferredDiagramTexts.Contains(name) ? "Diagram window choice, inferred from the solution saved in the .EES file" : "Diagram window text saved in the .EES file") { Text = text };
     }
 
     public static LseExecutionResult Run(string sourceText, LseRunOptions? options = null)
