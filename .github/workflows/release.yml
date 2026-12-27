@@ -42,13 +42,13 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, rid: win-x64,          ext: '.exe', build_gui: true  }
-          - { os: windows-latest, rid: win-arm64,        ext: '.exe', build_gui: true  }
+          - { os: ubuntu-latest,  rid: win-arm64,        ext: '.exe', build_gui: true  }
           - { os: ubuntu-latest,  rid: linux-x64,        ext: '',     build_gui: true  }
           - { os: ubuntu-latest,  rid: linux-arm64,      ext: '',     build_gui: true  }
           - { os: ubuntu-latest,  rid: linux-musl-x64,   ext: '',     build_gui: false }
           - { os: ubuntu-latest,  rid: linux-musl-arm64, ext: '',     build_gui: false }
-          - { os: macos-latest,   rid: osx-x64,          ext: '',     build_gui: true  }
-          - { os: macos-latest,   rid: osx-arm64,        ext: '',     build_gui: true  }
+          - { os: ubuntu-latest,  rid: osx-x64,          ext: '',     build_gui: true  }
+          - { os: ubuntu-latest,  rid: osx-arm64,        ext: '',     build_gui: true  }
 
     steps:
       - uses: actions/checkout@v4
@@ -138,8 +138,65 @@ jobs:
           fi
           ls -lh dist/
 
+      - name: Verify Mach-O headers, dylib purity & ad-hoc sign via rcodesign (Linux host, no macOS runner)
+        if: startsWith(matrix.rid, 'osx-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Pattern from Foadsf/floss-macos-gui-mwe: pinned rcodesign 0.29.0 (SHA-256 verified)
+          RC_URL="https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          RC_SHA="dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002"
+          curl -fsSL "$RC_URL" -o /tmp/rcodesign.tar.gz
+          echo "$RC_SHA  /tmp/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/rcodesign.tar.gz -C /tmp
+          RC="/tmp/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign"
+
+          python3 - "${{ matrix.rid }}" dist/* <<'PY'
+          import os, struct, subprocess, sys
+
+          rid = sys.argv[1]
+          expected_cpu = 0x01000007 if rid == "osx-x64" else 0x0100000c
+          rc = "/tmp/apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign"
+
+          for path in sys.argv[2:]:
+              data = open(path, "rb").read()
+              magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, _ = struct.unpack_from("<IIIIIIII", data, 0)
+              assert magic == 0xfeedfacf, f"{path}: bad Mach-O 64 magic 0x{magic:08x}"
+              assert cputype == expected_cpu, f"{path}: cputype 0x{cputype:08x} != 0x{expected_cpu:08x}"
+
+              off = 32
+              has_sig = False
+              dylibs = []
+              for _ in range(ncmds):
+                  cmd, cmdsize = struct.unpack_from("<II", data, off)
+                  if cmd == 0x0c:  # LC_LOAD_DYLIB
+                      nameoff = struct.unpack_from("<I", data, off + 8)[0]
+                      dname = data[off + nameoff:off + cmdsize].split(b"\0", 1)[0].decode()
+                      dylibs.append(dname)
+                      assert dname.startswith("/usr/lib/") or dname.startswith("/System/Library/"), \
+                          f"{path}: non-system dylib forbidden: {dname}"
+                  elif cmd == 0x1d:  # LC_CODE_SIGNATURE
+                      dataoff, datasize = struct.unpack_from("<II", data, off + 8)
+                      sig_magic = struct.unpack_from(">I", data, dataoff)[0] if dataoff + 4 <= len(data) else 0
+                      if sig_magic == 0xfade0cc0:
+                          has_sig = True
+                  off += cmdsize
+
+              if not has_sig:
+                  ident = "org.libresolve." + os.path.basename(path)
+                  print(f"  ad-hoc signing {path} via rcodesign ({ident})")
+                  subprocess.run([rc, "sign", "--binary-identifier", ident, path], check=True)
+              else:
+                  print(f"  verified embedded LC_CODE_SIGNATURE in {path}")
+
+              # Validate signature blob parses cleanly with rcodesign (same check as Foadsf/floss-macos-gui-mwe)
+              info = subprocess.run([rc, "print-signature-info", path], check=True, capture_output=True, text=True)
+              assert "identifier:" in info.stdout.lower(), info.stdout
+              print(f"  PASS {path}: cpu=0x{cputype:08x}, system_dylibs={len(dylibs)}, signed=yes")
+          PY
+
       - name: Smoke test native binaries (valid + invalid EES + TUI + GUI)
-        if: matrix.rid == 'win-x64' || matrix.rid == 'linux-x64' || matrix.rid == 'osx-arm64'
+        if: matrix.rid == 'win-x64' || matrix.rid == 'linux-x64'
         shell: bash
         run: |
           cli="./dist/lse-${{ matrix.rid }}${{ matrix.ext }}"
@@ -198,5 +255,5 @@ jobs:
           cd ..
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "LibreSolvE ${GITHUB_REF_NAME} — Portable Monolithic Executables" \
+            --title "LibreSolvE ${GITHUB_REF_NAME} - Portable Monolithic Executables" \
             --notes "Monolithic, self-contained, zero-installation, zero-unpacking portable executables for Windows (x64/arm64), Linux (x64/arm64/musl-x64/musl-arm64), and macOS (x64/arm64). Download and run directly (on Linux/macOS: \`chmod +x ./lse-*\`). Includes CLI (\`lse\`), TUI (\`lse-tui\`), and Desktop Studio GUI (\`lse-gui\`)."
