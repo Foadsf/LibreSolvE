@@ -1037,7 +1037,7 @@ internal static class Program
         string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "fluids";
         if (topic == "fluids")
         {
-            var fTbl = new Table().Title($"[bold cyan]LibreSolvE Pure-Managed Thermophysical Database ({ThermophysicalProperties.SupportedFluids.Count} Substances)[/]")
+            var fTbl = new Table().Title($"[bold cyan]LibreSolvE Pure-Managed Thermophysical Database ({ThermophysicalProperties.SupportedFluids.Count} Fluids/Solids + {NasaCeaDatabase.SpeciesCount} NASA CEA Species = {ThermophysicalProperties.TotalSubstanceCount} Total)[/]")
                 .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
             fTbl.AddColumn("[bold cyan]Category[/]").AddColumn("[white]Substances[/]");
             foreach (var kvp in ThermophysicalProperties.FluidCatalog)
@@ -1047,13 +1047,30 @@ internal static class Program
             AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.PropertyFunctionNames.Append("Phase$").OrderBy(n => n)));
             return 0;
         }
+        if (topic == "nasa")
+        {
+            string query = args.Length > 1 ? args[1] : "";
+            var matches = NasaCeaDatabase.SearchSpecies(query, 60).ToList();
+            var nTbl = new Table().Title($"[bold cyan]NASA Glenn CEA Thermochemical Database ({NasaCeaDatabase.SpeciesCount} species; showing {matches.Count} for '{Markup.Escape(query)}')[/]")
+                .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
+            nTbl.AddColumn("Species").AddColumn("Molar Mass (g/mol)").AddColumn("Hf298 (kJ/mol)").AddColumn("T Range (K)");
+            foreach (var name in matches)
+            {
+                if (NasaCeaDatabase.TryGetSpecies(name, out var sp))
+                    nTbl.AddRow(Markup.Escape(sp.Name), sp.MolarMass.ToString("G6", CultureInfo.InvariantCulture),
+                                (sp.Hf298JPerMol / 1000.0).ToString("F2", CultureInfo.InvariantCulture),
+                                $"{sp.Intervals[0].TLow:F0}..{sp.Intervals[^1].THigh:F0}");
+            }
+            AnsiConsole.Write(nTbl);
+            return 0;
+        }
         if (topic == "functions")
         {
             var reg = new FunctionRegistry();
             var tbl = new Table().Border(TableBorder.Rounded);
             tbl.AddColumn("Category").AddColumn("Name").AddColumn("Signature");
             foreach (var f in reg.GetAllFunctions().OrderBy(f => f.Category).ThenBy(f => f.Name))
-                tbl.AddRow(f.Category, f.Name, f.Signature);
+                tbl.AddRow(Markup.Escape(f.Category), Markup.Escape(f.Name), Markup.Escape(f.Signature));
             AnsiConsole.Write(tbl);
             return 0;
         }
@@ -1069,7 +1086,7 @@ internal static class Program
             AnsiConsole.Write(tbl);
             return 0;
         }
-        Console.Error.WriteLine("Usage: lse info [fluids|functions|constants]");
+        Console.Error.WriteLine("Usage: lse info [fluids|nasa [query]|functions|constants]");
         return 1;
     }
 

@@ -122,6 +122,40 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _builderPreview = "h_1 = Enthalpy(Water, T=T_1, P=P_1)";
     public string BuilderPreview { get => _builderPreview; set => SetProperty(ref _builderPreview, value); }
 
+    // EES Unit Conversion Info Dialog (Ctrl+U, TConvertInfoDlg parity)
+    private bool _showUnitConverter;
+    public bool ShowUnitConverter { get => _showUnitConverter; set => SetProperty(ref _showUnitConverter, value); }
+    private string _convFromUnit = "kPa";
+    public string ConvFromUnit { get => _convFromUnit; set { if (SetProperty(ref _convFromUnit, value)) UpdateUnitConversionPreview(); } }
+    private string _convToUnit = "psia";
+    public string ConvToUnit { get => _convToUnit; set { if (SetProperty(ref _convToUnit, value)) UpdateUnitConversionPreview(); } }
+    private string _convInputValue = "101.325";
+    public string ConvInputValue { get => _convInputValue; set { if (SetProperty(ref _convInputValue, value)) UpdateUnitConversionPreview(); } }
+    private string _convResultText = "101.325 kPa = 14.69595 psia  (factor = 0.1450377)";
+    public string ConvResultText { get => _convResultText; set => SetProperty(ref _convResultText, value); }
+    private string _convFormulaPreview = "CONVERT('kPa', 'psia')";
+    public string ConvFormulaPreview { get => _convFormulaPreview; set => SetProperty(ref _convFormulaPreview, value); }
+
+    // Parametric Sweep Log Spacing (TAlterValuesDlg parity)
+    private bool _sweepLogSpaced;
+    public bool SweepLogSpaced { get => _sweepLogSpaced; set => SetProperty(ref _sweepLogSpaced, value); }
+
+    // 2D Contour / Heatmap Plot Setup (TContourSetup parity)
+    private bool _showContourSetup;
+    public bool ShowContourSetup { get => _showContourSetup; set => SetProperty(ref _showContourSetup, value); }
+    private string _contourXVar = "P_boiler";
+    public string ContourXVar { get => _contourXVar; set => SetProperty(ref _contourXVar, value); }
+    private string _contourXRange = "4000..12000";
+    public string ContourXRange { get => _contourXRange; set => SetProperty(ref _contourXRange, value); }
+    private string _contourYVar = "T_boiler";
+    public string ContourYVar { get => _contourYVar; set => SetProperty(ref _contourYVar, value); }
+    private string _contourYRange = "420..580";
+    public string ContourYRange { get => _contourYRange; set => SetProperty(ref _contourYRange, value); }
+    private string _contourZVar = "eta_thermal";
+    public string ContourZVar { get => _contourZVar; set => SetProperty(ref _contourZVar, value); }
+    private string _contourGridN = "10";
+    public string ContourGridN { get => _contourGridN; set => SetProperty(ref _contourGridN, value); }
+
     // Interactive Plots Toolbar Options (Grid + Log-Y + PNG/SVG Export)
     private bool _plotShowGrid = true;
     public bool PlotShowGrid
@@ -399,7 +433,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public string PiVariablesInput { get => _piVariablesInput; set => SetProperty(ref _piVariablesInput, value); }
     private string _piRepeatingInput = "rho, V, D";
     public string PiRepeatingInput { get => _piRepeatingInput; set => SetProperty(ref _piRepeatingInput, value); }
-    private string _thermoLabOutput = "Select any of 130+ fluids and click Lookup / Plot T-s / Plot P-h,\nor compute exact Buckingham Pi groups above.";
+    private string _thermoLabOutput = "Select any of 495+ fluids/solids (plus 2,041 NASA CEA species) and click Lookup / Plot T-s / Plot P-h,\nor compute exact Buckingham Pi groups above.";
     public string ThermoLabOutput { get => _thermoLabOutput; set => SetProperty(ref _thermoLabOutput, value); }
 
     // Child ViewModels & Collections
@@ -455,6 +489,11 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand RunUncertaintyCommand { get; }
     public ICommand CopySolutionCsvCommand { get; }
     public ICommand ExportHtmlReportCommand { get; }
+    public ICommand ExportLatexReportCommand { get; }
+    public ICommand ToggleUnitConverterCommand { get; }
+    public ICommand PasteUnitConvCommand { get; }
+    public ICommand ToggleContourSetupCommand { get; }
+    public ICommand RunContourPlotCommand { get; }
     public ICommand LookupFluidCommand { get; }
     public ICommand PlotFluidDomeCommand { get; }
     public ICommand ComputeBuckinghamPiCommand { get; }
@@ -515,6 +554,11 @@ public partial class MainWindowViewModel : ViewModelBase
         RunUncertaintyCommand = new RelayCommand(RunUncertainty);
         CopySolutionCsvCommand = new AsyncRelayCommand(CopySolutionCsvAsync);
         ExportHtmlReportCommand = new AsyncRelayCommand(ExportHtmlReportAsync);
+        ExportLatexReportCommand = new AsyncRelayCommand(ExportLatexReportAsync);
+        ToggleUnitConverterCommand = new RelayCommand(() => { ShowUnitConverter = !ShowUnitConverter; UpdateUnitConversionPreview(); });
+        PasteUnitConvCommand = new RelayCommand(() => { InsertSnippet(ConvFormulaPreview); ShowUnitConverter = false; StatusText = $"Inserted: {ConvFormulaPreview}"; });
+        ToggleContourSetupCommand = new RelayCommand(() => { SelectedTabIndex = 1; ShowContourSetup = !ShowContourSetup; });
+        RunContourPlotCommand = new RelayCommand(RunContourPlot);
         LookupFluidCommand = new RelayCommand(RunFluidLookup);
         PlotFluidDomeCommand = new RelayCommand<string>(RunPlotFluidDome);
         ComputeBuckinghamPiCommand = new RelayCommand(RunInteractiveBuckinghamPi);
@@ -910,7 +954,7 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusText = $"Running {steps}-point parametric sweep on {varName}...";
         Task.Run(() =>
         {
-            var sw = LseEngine.RunParametricSweep(source, new ParametricSweepSpec(varName, s, e, Math.Max(2, steps)));
+            var sw = LseEngine.RunParametricSweep(source, new ParametricSweepSpec(varName, s, e, Math.Max(2, steps), SweepLogSpaced));
             var sb = new StringBuilder();
             sb.AppendLine($"Parametric Sweep: {sw.SweepVariable} ({sw.ConvergedRuns}/{sw.TotalRuns} runs converged)");
             sb.AppendLine();
@@ -1397,6 +1441,15 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 FilteredFunctionRefs.Add(item);
                 if (FilteredFunctionRefs.Count >= 150) break;
+            }
+        }
+        // Also search all 2,041 embedded NASA Glenn CEA thermochemical species dynamically
+        if (!string.IsNullOrEmpty(q) && (cat == "All" || cat.Contains("Database", StringComparison.OrdinalIgnoreCase) || cat.Contains("NASA", StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (var spName in NasaCeaDatabase.SearchSpecies(q, 30))
+            {
+                if (FilteredFunctionRefs.Count >= 180) break;
+                FilteredFunctionRefs.Add(new FunctionRefItem(spName, "NASA CEA (2,041 species)", $"CALL NASA('{spName}', 1000 : cp, h, s)"));
             }
         }
     }
@@ -1965,6 +2018,130 @@ public partial class MainWindowViewModel : ViewModelBase
         StatusText = $"Exported Lookup CSV: {file.Name}";
     }
 
+    private async Task ExportLatexReportAsync()
+    {
+        if (_lastResult == null)
+        {
+            StatusText = "Solve a model first before exporting LaTeX.";
+            return;
+        }
+        string title = string.IsNullOrEmpty(_filePath) ? (SelectedExample?.Name ?? "Model") : Path.GetFileName(_filePath);
+        string latex = EngineeringReportGenerator.GenerateLatexSummary(title, _lastResult);
+
+        if (_window != null)
+        {
+            var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "Export LaTeX Engineering Summary (.tex)",
+                SuggestedFileName = "LibreSolvE_Summary.tex",
+                DefaultExtension = ".tex"
+            });
+            if (file != null)
+            {
+                await using var s = await file.OpenWriteAsync();
+                using var w = new StreamWriter(s);
+                await w.WriteAsync(latex);
+                StatusText = $"Exported LaTeX report: {file.Name}";
+                return;
+            }
+            if (_window.Clipboard != null)
+            {
+                await _window.Clipboard.SetTextAsync(latex);
+                StatusText = "Copied LaTeX summary to clipboard.";
+            }
+        }
+    }
+
+    private void UpdateUnitConversionPreview()
+    {
+        string f = (ConvFromUnit ?? "").Trim();
+        string t = (ConvToUnit ?? "").Trim();
+        if (string.IsNullOrEmpty(f) || string.IsNullOrEmpty(t))
+        {
+            ConvResultText = "Enter both From and To units.";
+            return;
+        }
+        double val = double.TryParse(ConvInputValue, NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : 1.0;
+        bool isTemp = f.ToUpperInvariant() is "C" or "F" or "K" or "R" && t.ToUpperInvariant() is "C" or "F" or "K" or "R";
+        try
+        {
+            if (isTemp)
+            {
+                double res = LibreSolvE.Core.Units.DimensionalUnits.ConvertTemperature(f, t, val);
+                ConvFormulaPreview = $"CONVERTTEMP('{f}', '{t}', {val.ToString("G6", CultureInfo.InvariantCulture)})";
+                ConvResultText = $"{val:G6} {f} = {res:G8} {t}";
+            }
+            else
+            {
+                double factor = LibreSolvE.Core.Units.DimensionalUnits.ConvertFactor(f, t);
+                double res = val * factor;
+                ConvFormulaPreview = $"CONVERT('{f}', '{t}')";
+                ConvResultText = $"{val:G6} {f} = {res:G8} {t}   (factor = {factor:G7})";
+            }
+        }
+        catch (Exception ex)
+        {
+            ConvResultText = $"Unit error: {ex.Message}";
+        }
+    }
+
+    private void RunContourPlot()
+    {
+        var xParts = (ContourXRange ?? "").Split("..", 2);
+        var yParts = (ContourYRange ?? "").Split("..", 2);
+        if (xParts.Length != 2 || yParts.Length != 2
+            || !double.TryParse(xParts[0].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double xMin)
+            || !double.TryParse(xParts[1].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double xMax)
+            || !double.TryParse(yParts[0].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double yMin)
+            || !double.TryParse(yParts[1].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double yMax)
+            || !int.TryParse(ContourGridN, out int gridN))
+        {
+            ErrorBanner = "Enter contour ranges as 'min..max' and integer grid N.";
+            return;
+        }
+
+        string src = EquationsVM.EquationText ?? "";
+        string xv = ContourXVar.Trim(), yv = ContourYVar.Trim(), zv = ContourZVar.Trim();
+        int n = Math.Clamp(gridN, 4, 40);
+        StatusText = $"Computing {n}x{n} 2D contour grid for {zv}({xv}, {yv})...";
+
+        Task.Run(() =>
+        {
+            try
+            {
+                var grid = LseEngine.RunContourGrid(src, xv, xMin, xMax, yv, yMin, yMax, zv, n, n);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    var plt = new Plot();
+                    // ScottPlot Heatmap row 0 is top; flip Y rows so yMin is at bottom
+                    int ny = grid.YValues.Length, nx = grid.XValues.Length;
+                    var flipped = new double[ny, nx];
+                    for (int r = 0; r < ny; r++)
+                        for (int c = 0; c < nx; c++)
+                            flipped[ny - 1 - r, c] = grid.ZMatrix[r, c];
+
+                    var hm = plt.Add.Heatmap(flipped);
+                    hm.Extent = new ScottPlot.CoordinateRect(xMin, xMax, yMin, yMax);
+                    hm.Colormap = new ScottPlot.Colormaps.Viridis();
+                    hm.Smooth = true;
+                    plt.Add.ColorBar(hm);
+                    StylePlot(plt, $"2D Contour: {zv} vs ({xv}, {yv})", xv, yv);
+                    plt.HideLegend();
+                    plt.Axes.AutoScale();
+
+                    PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt });
+                    OnPropertyChanged(nameof(PlotsTabHeader));
+                    SelectedTabIndex = 1;
+                    StatusText = $"2D Contour complete: {grid.ConvergedCells}/{grid.TotalCells} cells converged for {zv}.";
+                });
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.UIThread.Post(() => ErrorBanner = $"Contour error: {ex.Message}");
+            }
+        });
+    }
+
     private async Task ExportHtmlReportAsync()
     {
         if (_window == null || _lastResult == null) return;
@@ -2157,7 +2334,7 @@ T_avg = SUM(T[1..N]) / N
 ";
 
     private const string LorenzCode = @"
-{ Lorenz Chaotic Attractor — Coupled Adaptive RK45 ODE }
+{ Lorenz Chaotic Attractor - Coupled Adaptive RK45 ODE }
 $IntegralAutoStep Vary=1 Min=100 Max=8000 Reduce=1e-5 Increase=1e-7
 
 sigma = 10; rho = 28; beta = 8/3

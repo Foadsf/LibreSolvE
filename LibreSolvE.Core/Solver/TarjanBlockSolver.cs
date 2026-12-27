@@ -137,7 +137,7 @@ public sealed class TarjanBlockSolver
 
         if (matched < n)
         {
-            // Structurally singular subset — attempt full coupled block fallback before reporting
+            // Structurally singular subset - attempt full coupled block fallback before reporting
             var fallback = SolveCoupledBlock(0, equations, unknowns, collectVars);
             report.Blocks.Add(fallback);
             report.Converged = fallback.Converged && VerifyResiduals(equations, report);

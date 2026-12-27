@@ -650,6 +650,31 @@ public class StatementExecutor
                     _executionErrors.Add($"Line {call.Line}: CURVEFIT1D failed: {ex.Message}");
                 }
             }
+            else if (ExpressionEvaluatorVisitor.BuiltinProcedureSpecs.TryGetValue(call.TargetName, out var bpSpec)
+                     && call.Inputs.Count >= bpSpec.MinInputs)
+            {
+                var inParamNames = bpSpec.ParamNames.Take(call.Inputs.Count).ToList();
+                while (inParamNames.Count < call.Inputs.Count) inParamNames.Add($"In{inParamNames.Count + 1}");
+                var outParamNames = Enumerable.Range(1, bpSpec.MaxOutputs).Select(i => $"Out{i}").ToList();
+                var builtinProc = new ProcedureDefNode(
+                    $"__builtin_{call.TargetName}",
+                    inParamNames,
+                    outParamNames,
+                    new List<StatementNode>
+                    {
+                        new CallStatementNode(call.TargetName,
+                            inParamNames.Select(n => (ExpressionNode)new VariableNode(n)).ToList(),
+                            outParamNames.Select(n => (ExpressionNode)new VariableNode(n)).ToList())
+                    });
+                for (int k = 0; k < Math.Min(bpSpec.MaxOutputs, call.Outputs.Count); k++)
+                {
+                    string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
+                    _evaluator.SyntheticProcCalls[synthFn] = (builtinProc, k);
+                    var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
             else if (string.Equals(call.TargetName, "ERROR", StringComparison.OrdinalIgnoreCase))
             {
                 _executionErrors.Add($"Line {call.Line}: CALL ERROR invoked at top level.");

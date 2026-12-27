@@ -58,7 +58,9 @@ public static class ThermophysicalProperties
 
     public static bool IsPropertyFunction(string name) => PropertyFunctionNames.Contains(name);
 
-    public static IReadOnlyDictionary<string, string[]> FluidCatalog { get; } = new Dictionary<string, string[]>
+    private static readonly Dictionary<string, string> DynamicAliases = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<string, string[]> FluidCatalogBacking = new()
     {
         ["Water / Steam (IAPWS-IF97)"] = new[] { "Water", "Steam", "Steam_IAPWS", "Steam_NBS", "H2O" },
         ["Psychrometrics (ASHRAE)"] = new[] { "AirH2O" },
@@ -100,11 +102,21 @@ public static class ThermophysicalProperties
         }
     };
 
-    public static IReadOnlyList<string> SupportedFluids { get; } = FluidCatalog.Values
-        .SelectMany(arr => arr)
-        .Select(s => s.Split(' ')[0])
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToList();
+    public static IReadOnlyDictionary<string, string[]> FluidCatalog { get; }
+    public static IReadOnlyList<string> SupportedFluids { get; }
+    public static int TotalSubstanceCount => SupportedFluids.Count + NasaCeaDatabase.SpeciesCount;
+
+    static ThermophysicalProperties()
+    {
+        ExpandedPropertyCatalogs.PopulateAll(RealFluids, SolidData, DynamicAliases, FluidCatalogBacking);
+        FluidCatalog = FluidCatalogBacking;
+        SupportedFluids = FluidCatalogBacking
+            .Where(kvp => !kvp.Key.StartsWith("NASA Glenn CEA", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(kvp => kvp.Value)
+            .Select(s => s.Split(' ')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
     public static string GetFluidTypeString(string fluidName)
     {
@@ -112,6 +124,8 @@ public static class ThermophysicalProperties
         if (fluid == "AIRH2O") return "psychrometric";
         if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "brine/incompressible" : "incompressible";
         if (IdealGases.ContainsKey(fluid)) return "ideal";
+        if (fluid == "WATER" || RealFluids.ContainsKey(fluid)) return "real";
+        if (NasaCeaDatabase.TryGetSpecies(fluidName, out _)) return "nasa-cea";
         return "real";
     }
 
@@ -124,6 +138,8 @@ public static class ThermophysicalProperties
         if (fluid == "AIRH2O") return "moist air";
         if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "incompressible liquid" : "solid";
         if (IdealGases.ContainsKey(fluid)) return "ideal gas";
+        if (fluid != "WATER" && !RealFluids.ContainsKey(fluid) && NasaCeaDatabase.TryGetSpecies(fluidName, out var nsp))
+            return nsp.Name.Contains('(') ? "condensed phase (NASA CEA)" : "ideal gas (NASA CEA)";
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
         var state = SolveFluidState(fluid, si);
@@ -466,8 +482,31 @@ public static class ThermophysicalProperties
             "POLYURETHANE" => "POLYURETHANE",
             "PTFE" or "TEFLON" => "PTFE",
             "ICE" => "ICE",
-            _ => n
+            _ => DynamicAliases.TryGetValue(n, out string? mapped) ? mapped : (NasaCeaDatabase.TryGetSpecies(name, out var nsp) ? nsp.Name : n)
         };
+    }
+
+    private static bool IsNasaOnlySpecies(string fluid)
+        => fluid != "WATER" && !RealFluids.ContainsKey(fluid) && !IdealGases.ContainsKey(fluid) && !SolidData.ContainsKey(fluid)
+           && NasaCeaDatabase.TryGetSpecies(fluid, out _);
+
+    private static FluidState ComputeNasaGasState(string fluid, double T, double P)
+    {
+        NasaCeaDatabase.TryGetSpecies(fluid, out var sp);
+        double mm = sp.MolarMass > 0 ? sp.MolarMass : 28.97;
+        double R = 8314.462618 / mm;
+        var (cpMol, hMol, s0Mol) = NasaCeaDatabase.EvaluateMolarSI(sp, T);
+        double cp = (cpMol * 1000.0) / mm;
+        double cv = Math.Max(1.0, cp - R);
+        double h = (hMol * 1000.0) / mm;
+        double u = h - R * T;
+        double s = (s0Mol * 1000.0) / mm - R * Math.Log(Math.Max(1.0, P) / 100000.0);
+        double v = R * T / Math.Max(1.0, P);
+        double gamma = cp / cv;
+        double w = Math.Sqrt(Math.Max(10.0, gamma * R * T));
+        double mu = 1.75e-5 * Math.Sqrt(mm / 28.97) * Math.Pow(Math.Max(50.0, T) / 300.0, 0.72);
+        double kTh = mu * (cp + 1.25 * R);
+        return new FluidState(T, P, v, h, u, s, cp, cv, 100.0, w, mu, kTh);
     }
 
     // =========================================================================
@@ -486,12 +525,13 @@ public static class ThermophysicalProperties
         if (!hasV && (si.TryGetValue("D", out double D) || si.TryGetValue("RHO", out D))) { hasV = true; V = 1.0 / D; }
 
         // 1-property ideal gas calls (e.g. Enthalpy(Air, T=600), Temperature(Air, h=500), Temperature(Air, u=400))
+        bool isIdealOrNasa = IdealGases.ContainsKey(fluid) || IsNasaOnlySpecies(fluid);
         if (hasT && !hasP && !hasX && !hasH && !hasU && !hasS && !hasV)
-            return IdealGases.ContainsKey(fluid) ? ComputeIdealGasState(fluid, T, 101325.0) : ComputeFluidStateTPX(fluid, T, 101325.0, null);
-        if (hasH && !hasT && !hasP && !hasX && !hasU && !hasS && !hasV && IdealGases.ContainsKey(fluid))
-            return ComputeIdealGasState(fluid, Bisect(100.0, 5000.0, t => ComputeIdealGasState(fluid, t, 101325.0).H - H), 101325.0);
-        if (hasU && !hasT && !hasP && !hasX && !hasH && !hasS && !hasV && IdealGases.ContainsKey(fluid))
-            return ComputeIdealGasState(fluid, Bisect(100.0, 5000.0, t => ComputeIdealGasState(fluid, t, 101325.0).U - U), 101325.0);
+            return ComputeFluidStateTPX(fluid, T, 101325.0, null);
+        if (hasH && !hasT && !hasP && !hasX && !hasU && !hasS && !hasV && isIdealOrNasa)
+            return ComputeFluidStateTPX(fluid, Bisect(100.0, 5000.0, t => ComputeFluidStateTPX(fluid, t, 101325.0, null).H - H), 101325.0, null);
+        if (hasU && !hasT && !hasP && !hasX && !hasH && !hasS && !hasV && isIdealOrNasa)
+            return ComputeFluidStateTPX(fluid, Bisect(100.0, 5000.0, t => ComputeFluidStateTPX(fluid, t, 101325.0, null).U - U), 101325.0, null);
 
         // Direct pairs: (T, P), (T, x), (P, x)
         if (hasT && hasP) return ComputeFluidStateTPX(fluid, T, P, null);
@@ -566,17 +606,17 @@ public static class ThermophysicalProperties
     private static FluidState SolveFromTAndTarget(
         string fluid, double T, double target, Func<FluidState, double> selector, bool decreasingWithP)
     {
-        if (IdealGases.ContainsKey(fluid))
+        if (IdealGases.ContainsKey(fluid) || IsNasaOnlySpecies(fluid))
         {
-            double R = 8314.462618 / IdealGases[fluid].MolarMass;
+            double R = 8314.462618 / GetMolarMass(fluid);
             // Exact closed-form for ideal gas (T, v) or (T, s)
-            var refSt = ComputeIdealGasState(fluid, T, 101325.0);
+            var refSt = ComputeFluidStateTPX(fluid, T, 101325.0, null);
             if (Math.Abs(selector(refSt) - refSt.V) < 1e-12)
-                return ComputeIdealGasState(fluid, T, R * T / Math.Max(1e-12, target));
+                return ComputeFluidStateTPX(fluid, T, R * T / Math.Max(1e-12, target), null);
             if (Math.Abs(selector(refSt) - refSt.S) < 1e-12)
-                return ComputeIdealGasState(fluid, T, 101325.0 * Math.Exp((refSt.S - target) / R));
-            double pSol = Bisect(100.0, 5e7, p => selector(ComputeIdealGasState(fluid, T, p)) - target);
-            return ComputeIdealGasState(fluid, T, pSol);
+                return ComputeFluidStateTPX(fluid, T, 101325.0 * Math.Exp((refSt.S - target) / R), null);
+            double pSol = Bisect(100.0, 5e7, p => selector(ComputeFluidStateTPX(fluid, T, p, null)) - target);
+            return ComputeFluidStateTPX(fluid, T, pSol, null);
         }
 
         double tCrit = GetTCrit(fluid);
@@ -702,7 +742,8 @@ public static class ThermophysicalProperties
         if (fluid == "WATER") return Iapws97.ComputeState(T, P, quality);
         if (RealFluids.TryGetValue(fluid, out var rf)) return ComputeRealFluidState(rf, T, P, quality);
         if (IdealGases.ContainsKey(fluid)) return ComputeIdealGasState(fluid, T, P);
-        throw new ArgumentException($"Unknown fluid '{fluid}'. Use `lse info fluids` to list all supported substances.");
+        if (NasaCeaDatabase.TryGetSpecies(fluid, out _)) return ComputeNasaGasState(fluid, T, P);
+        throw new ArgumentException($"Unknown fluid '{fluid}'. Use `lse info fluids` or `lse info nasa` to list supported substances.");
     }
 
     internal static double SaturationP(string fluid, double T)
@@ -725,6 +766,7 @@ public static class ThermophysicalProperties
         if (RealFluids.TryGetValue(fluid, out var rf)) return rf.MolarMass;
         if (IdealGases.TryGetValue(fluid, out var ig)) return ig.MolarMass;
         if (SolidData.TryGetValue(fluid, out var s)) return s.MolarMass;
+        if (NasaCeaDatabase.TryGetSpecies(fluid, out var nsp) && nsp.MolarMass > 0) return nsp.MolarMass;
         return 28.97;
     }
 
@@ -809,7 +851,7 @@ public static class ThermophysicalProperties
             "NO2" => 33100000.0,
             "SO2" => -296840000.0,
             "H2S" => -20600000.0,
-            _ => 0.0 // Elements in standard state (O2, N2, H2, He, Ar, Air, ...)
+            _ => NasaCeaDatabase.TryGetSpecies(fluid, out var nsp) ? nsp.Hf298JPerMol * 1000.0 : 0.0
         };
         return molarJPerKmol / GetMolarMass(fluid);
     }
@@ -844,7 +886,13 @@ public static class ThermophysicalProperties
             _ => fluid
         };
         if (!IdealGases.ContainsKey(igKey))
-            throw new ArgumentException($"JANAF ideal-gas table not available for '{fluid}'.");
+        {
+            double tInNasa = inputs.TryGetValue("T", out double tn) ? tn : FromKelvin(298.15, units);
+            double? pInNasa = inputs.TryGetValue("P", out double pn) ? pn : null;
+            if (NasaCeaDatabase.TryEvaluate(fluid, tInNasa, pInNasa, units, out _, out double hNasa, out double sNasa, out _))
+                return prop == "ENTHALPY_JANAF" ? hNasa : sNasa;
+            throw new ArgumentException($"JANAF/NASA ideal-gas table not available for '{fluid}'.");
+        }
 
         double T = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
         double P = inputs.TryGetValue("P", out double pIn) ? ToPa(pIn, units) : 101325.0;
@@ -1147,9 +1195,9 @@ public static class ThermophysicalProperties
     }
 
     // =========================================================================
-    // 2. Real Fluids, Refrigerants, HFOs, ORC Fluids & Hydrocarbons (28 fluids)
+    // 2. Real Fluids, Refrigerants, HFOs, ORC Fluids & Hydrocarbons (137+ fluids)
     // =========================================================================
-    private sealed record RealFluidModel(
+    internal sealed record RealFluidModel(
         double MolarMass, double Tc, double Pc, double Tt, double Omega,
         double AntA, double AntB, double AntC,
         double Cp0, double Cp1, double Cp2, double Cp3,
@@ -1160,18 +1208,35 @@ public static class ThermophysicalProperties
 
         public double SaturationP(double T)
         {
-            T = Math.Clamp(T, Tt, Tc);
-            return Math.Exp(AntA - AntB / (T + AntC));
+            T = Math.Clamp(T, Math.Max(4.0, Tt), Tc);
+            if (AntB > 0.0)
+                return Math.Exp(AntA - AntB / (T + AntC));
+            // Lee-Kesler (1975) corresponding-states vapor pressure correlation
+            double tr = Math.Clamp(T / Tc, 0.25, 1.0);
+            double lnTr = Math.Log(tr);
+            double tr6 = Math.Pow(tr, 6);
+            double f0 = 5.92714 - 6.09648 / tr - 1.28862 * lnTr + 0.169347 * tr6;
+            double f1 = 15.2518 - 15.6875 / tr - 13.4721 * lnTr + 0.43577 * tr6;
+            return Math.Clamp(Pc * Math.Exp(f0 + Omega * f1), 1.0, Pc);
         }
 
         public double SaturationT(double P)
         {
-            P = Math.Clamp(P, 100.0, Pc);
-            return AntB / (AntA - Math.Log(P)) - AntC;
+            P = Math.Clamp(P, 10.0, Pc);
+            if (AntB > 0.0)
+                return AntB / (AntA - Math.Log(P)) - AntC;
+            double lo = Math.Max(4.0, Tt);
+            double hi = Tc;
+            for (int i = 0; i < 60; i++)
+            {
+                double mid = 0.5 * (lo + hi);
+                if (SaturationP(mid) < P) lo = mid; else hi = mid;
+            }
+            return 0.5 * (lo + hi);
         }
     }
 
-    private static readonly Dictionary<string, RealFluidModel> RealFluids = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly Dictionary<string, RealFluidModel> RealFluids = new(StringComparer.OrdinalIgnoreCase)
     {
         // HFC / HCFC / HFO Refrigerants & Blends
         ["R134A"]     = new(102.032, 374.21, 4.05928e6, 169.85, 0.32684, 21.2518, 2116.85, -33.90, 258.0, 2.38, -0.00145, 3.1e-7, 195000.0, 995.0, 1294.8, 273.15, 1.18e-5, 0.0135),
@@ -1501,7 +1566,7 @@ public static class ThermophysicalProperties
     // =========================================================================
     // 5. Incompressible Liquids, Thermal Oils, Brines, Molten Salts & Solids (29)
     // =========================================================================
-    private sealed record SolidLiquidModel(
+    internal sealed record SolidLiquidModel(
         bool IsLiquid, double MolarMass,
         double Rho0, double DRhoDt,     // rho(T) = Rho0 + DRhoDt*(T - 298.15)
         double Cp0, double DCpDt,       // cp(T)  = Cp0  + DCpDt*(T - 298.15)
@@ -1517,7 +1582,7 @@ public static class ThermophysicalProperties
         public double EntropyAt(double T) => Cp0 * Math.Log(Math.Max(1.0, T) / 273.15) + DCpDt * (T - 273.15 - 298.15 * Math.Log(Math.Max(1.0, T) / 273.15));
     }
 
-    private static readonly Dictionary<string, SolidLiquidModel> SolidData = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly Dictionary<string, SolidLiquidModel> SolidData = new(StringComparer.OrdinalIgnoreCase)
     {
         // Incompressible Liquids, Thermal Oils, Brines & Molten Salts
         ["WATER_LIQ"]     = new(true,  18.015, 997.0,  -0.30,  4181.0,  0.10,  0.607,  0.0012, 8.90e-4, 1750.0, 2.57e-4),

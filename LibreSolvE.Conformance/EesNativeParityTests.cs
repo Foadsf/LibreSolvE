@@ -584,4 +584,209 @@ epsilon = Q_dot / (min(C_dot_h, C_dot_c) * (T_h_i - T_c_i))
             Assert.True(r.Succeeded, $"{fn} failed: {r.FailureMessage}");
         }
     }
+
+    [Fact]
+    public void Databases_NasaCea2041SpeciesAndCoolPropExpandedCatalogs_WorkNatively()
+    {
+        Assert.True(LibreSolvE.Core.Properties.NasaCeaDatabase.SpeciesCount >= 2000);
+        Assert.True(LibreSolvE.Core.Properties.ThermophysicalProperties.SupportedFluids.Count >= 340);
+        Assert.True(LibreSolvE.Core.Properties.ThermophysicalProperties.TotalSubstanceCount >= 2350);
+
+        string code = @"
+$UnitSystem SI K kPa kJ molar
+CALL NASA('OH', 1500 : cp_OH, h_OH, s_OH)
+CALL NASA('C(gr)', 1000 : cp_C, h_C, s_C)
+CALL NASA('CO2', 2000 : cp_CO2, h_CO2, s_CO2)
+mm_SF6 = MolarMass(SF6)
+h_benz = Enthalpy_JANAF('C6H6', T=800)
+T_sat_novec = T_sat(Novec649, P=101.325)
+rho_ace = Density(Acetone, T=300, P=101.325)
+k_alumina = Conductivity(Alumina, T=300)
+k_aerogel = Conductivity(Aerogel, T=300)
+rho_ti64 = Density(Ti_6Al_4V, T=300)
+cp_aeg = Cp(AEG, T=300)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.InRange(res.Store!.GetVariable("cp_OH"), 30.0, 36.0);
+        Assert.InRange(res.Store.GetVariable("cp_C"), 18.0, 24.0);
+        Assert.InRange(res.Store.GetVariable("cp_CO2"), 56.0, 63.0);
+        Assert.InRange(res.Store.GetVariable("mm_SF6"), 145.5, 146.5);
+        Assert.True(double.IsFinite(res.Store.GetVariable("h_benz")));
+        Assert.InRange(res.Store.GetVariable("T_sat_novec"), 310.0, 335.0);
+        // Under $UnitSystem ... molar, Density is kmol/m^3 (785 kg/m^3 / 58.08 kg/kmol ~ 11..15 kmol/m^3)
+        Assert.InRange(res.Store.GetVariable("rho_ace"), 10.0, 16.0);
+        Assert.InRange(res.Store.GetVariable("k_alumina"), 30.0, 42.0);
+        Assert.InRange(res.Store.GetVariable("k_aerogel"), 0.010, 0.025);
+        Assert.InRange(res.Store.GetVariable("rho_ti64"), 80.0, 110.0); // molar density of Ti_6Al_4V (~4430 / 46.5 = 95.3 kmol/m^3)
+        Assert.InRange(res.Store.GetVariable("cp_aeg"), 250.0, 450.0);
+    }
+
+    [Fact]
+    public void EesDllParity_GenEosPengRobinsonLiBrLiClAndViewFactors_AllAccurate()
+    {
+        string code = @"
+$UnitSystem SI C kPa kJ mass
+{ GEN_EOS Lee-Kesler }
+Z_id = COMPRESS(1.5, 0.001, 0.2)
+Z_real = COMPRESS(1.1, 1.5, 0.224)
+h_dep_lk = ENTHDEP(1.1, 1.5, 0.224)
+s_dep_lk = ENTRDEP(1.1, 1.5, 0.224)
+phi_lk = FUGCOEF(1.1, 1.5, 0.224)
+
+{ Peng-Robinson EOS }
+CALL AB_PR(350, 304.13, 7377300, 0.224 : a_pr, b_pr, dadt_pr)
+CALL AB_MIX_PR(0.5, a_pr, a_pr, b_pr, b_pr, 0.0 : am_pr, bm_pr)
+Z_g = Z_G_PR(0.15, 0.04)
+Z_l = Z_L_PR(0.15, 0.04)
+phi_p = PHI_PR(0.15, 0.04, Z_g)
+
+{ Aqueous LiBr / SSCLiBr / LiCl }
+P_lb = P_LIBR(80, 0.55)
+T_lb = T_LIBR(P_lb, 0.55)
+X_lb = X_LIBR(80, P_lb)
+h_lb = H_LIBR(80, 0.55)
+T_cryst = LiBrSSCTCryst(0.62)
+CALL LiBrSSCflash(h_lb + 40, P_lb * 0.5, 0.55 : T_fl, Q_fl, X_fl, hl_fl, hv_fl)
+P_lc = P_LiCl(40, 0.30)
+T_lc = T_LiCl(P_lc, 0.30)
+
+{ 3D Radiation View Factors (Analytical vs Deterministic Monte Carlo) }
+F1_an = F3D_1(2, 2, 1)
+F1_mc = F3D_21MC(2, 2, 1, 0, 0, 60000)
+F2_an = F3D_2(2, 2, 2)
+F2_mc = F3D_32MC(2, 2, 2, 60000)
+F3_an = F3D_3(1, 1, 1)
+F3_mc = F3D_31MC(1, 1, 1, 0, 60000)
+F4_an = F3D_4(1, 2, 4)
+F76_an = F3D76(1, 2)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        var st = res.Store!;
+        Assert.InRange(st.GetVariable("Z_id"), 0.995, 1.005);
+        Assert.InRange(st.GetVariable("Z_real"), 0.45, 0.85);
+        Assert.True(st.GetVariable("h_dep_lk") > 0.5);
+        Assert.True(st.GetVariable("s_dep_lk") > 0.2);
+        Assert.InRange(st.GetVariable("phi_lk"), 0.5, 0.95);
+        Assert.Equal(st.GetVariable("a_pr"), st.GetVariable("am_pr"), 6);
+        Assert.InRange(st.GetVariable("Z_g"), 0.80, 0.96);
+        Assert.InRange(st.GetVariable("phi_p"), 0.80, 1.0);
+        // LiBr round-trip T -> P -> T and T,P -> X
+        Assert.Equal(80.0, st.GetVariable("T_lb"), 3);
+        Assert.Equal(0.55, st.GetVariable("X_lb"), 3);
+        Assert.InRange(st.GetVariable("T_cryst"), 25.0, 50.0);
+        Assert.InRange(st.GetVariable("Q_fl"), 0.001, 0.25);
+        Assert.Equal(40.0, st.GetVariable("T_lc"), 2);
+        // Monte Carlo matches exact Howell analytical within 0.015
+        Assert.True(Math.Abs(st.GetVariable("F1_an") - st.GetVariable("F1_mc")) < 0.015);
+        Assert.True(Math.Abs(st.GetVariable("F2_an") - st.GetVariable("F2_mc")) < 0.015);
+        Assert.True(Math.Abs(st.GetVariable("F3_an") - st.GetVariable("F3_mc")) < 0.015);
+        Assert.InRange(st.GetVariable("F4_an"), 0.35, 0.50);
+        Assert.InRange(st.GetVariable("F76_an"), 0.10, 0.30);
+    }
+
+    [Fact]
+    public void HandbookLibraries_HeatTransferThermocouplesMechanicsAndPhysics_WorkNatively()
+    {
+        string code = @"
+$UnitSystem SI C kPa kJ mass
+{ Internal & External Convection + Natural Convection + Pipe Dimensions }
+CALL PipeFlow('Water', 40, 200, 0.5, 0.05, 10, 0.0001 : h_pipe, h_H, dP_pipe, Nu_pipe, f_pipe, Re_pipe)
+CALL External_Flow_Plate('Air', 25, 75, 101.325, 5, 1.0 : Fd_p, h_p, Cf_p, Nu_p, Re_p)
+CALL External_Flow_Cylinder('Air', 25, 75, 101.325, 5, 0.05 : Fd_c, h_c, Cd_c, Nu_c, Re_c)
+CALL External_Flow_Sphere('Air', 25, 75, 101.325, 5, 0.05 : Fd_s, h_s, Cd_s, Nu_s, Re_s)
+CALL FC_Plate_Vertical('Air', 80, 20, 101.325, 0.5 : h_fc, Nu_fc, Ra_fc)
+CALL PipeDimensions('2', '40' : Do_2, Di_2, tw_2)
+
+{ Boiling, Condensation, Fins, Shape Factors, Transient Conduction }
+q_chf = Boiling_CHF('Water', 100)
+h_cond = Condensation_Vertical_Plate('Water', 100, 90, 0.5)
+eta_rect = Eta_Fin_Straight_Rect(0.002, 0.05, 50, 200)
+eta_ann = Eta_Fin_Annular_Rect(0.02, 0.05, 0.002, 50, 200)
+sf5 = SF_5(0.05, 0.2, 1.0)
+theta_wall = Transient_Plane_Wall(0.0, 0.5, 2.0)
+rf_w = FoulingFactor('City Water')
+eps_cu = Emissivity('Copper_Polished', 300)
+
+{ NIST ITS-90 Thermocouples (Type K at 100 C = 4.096 mV) }
+emf_K = VoltTC('K', 100)
+T_K_inv = TempTC('K', emf_K)
+emf_J = VoltTC('J', 200)
+T_J_inv = TempTC('J', emf_J)
+
+{ Mechanical Design & Physics }
+CALL Inertia_Rect(0.1, 0.2 : A_r, Ix_r, Iy_r, Jo_r)
+CALL Inertia_IBeam(0.1, 0.2, 0.01, 0.01 : A_i, Ix_i, Iy_i, Jo_i)
+Kt_hole = SCF_Hole_Plate(0.02, 0.2)
+D3_1 = Debye(1.0)
+D_air_h2o = Fuller_Diffusion('Air', 'H2O', 25, 101.325)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        var st = res.Store!;
+        Assert.InRange(st.GetVariable("Re_pipe"), 12000.0, 30000.0);
+        Assert.InRange(st.GetVariable("h_pipe"), 1000.0, 6000.0);
+        Assert.InRange(st.GetVariable("h_p"), 8.0, 35.0);
+        Assert.InRange(st.GetVariable("h_c"), 20.0, 80.0);
+        Assert.InRange(st.GetVariable("h_s"), 20.0, 90.0);
+        Assert.InRange(st.GetVariable("h_fc"), 3.0, 12.0);
+        Assert.Equal(0.06033, st.GetVariable("Do_2"), 4);
+        Assert.InRange(st.GetVariable("q_chf"), 0.8e6, 1.5e6);
+        Assert.InRange(st.GetVariable("h_cond"), 4000.0, 12000.0);
+        Assert.InRange(st.GetVariable("eta_rect"), 0.65, 0.95);
+        Assert.InRange(st.GetVariable("eta_ann"), 0.65, 0.98);
+        Assert.True(st.GetVariable("sf5") > 3.5);
+        Assert.InRange(st.GetVariable("theta_wall"), 0.50, 0.72);
+        Assert.Equal(0.00018, st.GetVariable("rf_w"), 5);
+        Assert.Equal(0.03, st.GetVariable("eps_cu"), 3);
+        Assert.InRange(st.GetVariable("emf_K"), 4.090, 4.102); // Exact NIST ITS-90 = 4.096 mV
+        Assert.Equal(100.0, st.GetVariable("T_K_inv"), 3);
+        Assert.Equal(200.0, st.GetVariable("T_J_inv"), 3);
+        Assert.Equal(0.02, st.GetVariable("A_r"), 6);
+        Assert.True(st.GetVariable("Ix_i") > 0);
+        Assert.InRange(st.GetVariable("Kt_hole"), 2.65, 2.80);
+        Assert.InRange(st.GetVariable("D3_1"), 0.67, 0.68); // Exact D_3(1) = 0.674415
+        Assert.InRange(st.GetVariable("D_air_h2o"), 2.0e-5, 3.0e-5);
+    }
+
+    [Fact]
+    public void UserlibLoader_LogParametricSweep_ContourGrid_AndLatexExport_AllWork()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"lse_userlib_test_{Guid.NewGuid():N}");
+        string userlibDir = Path.Combine(tmpDir, "Userlib");
+        Directory.CreateDirectory(userlibDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(userlibDir, "custom_math.lse"), "FUNCTION MyCube(x)\n  MyCube := x^3 + 2\nEND\n");
+            File.WriteAllText(Path.Combine(userlibDir, "Props.csv"), "T,Val\n10,100\n20,400\n30,900\n");
+
+            string model = "y = MyCube(3)\nv = INTERPOLATE('Props', 'Val', 'T', T=15)\n";
+            var res = LseEngine.Run(model, new LseRunOptions { BaseDirectory = tmpDir });
+            Assert.True(res.Succeeded, res.FailureMessage);
+            Assert.Equal(29.0, res.Store!.GetVariable("y"), 6);
+            // Cubic interpolation on exact y=T^2 points (10,100), (20,400), (30,900) yields exact 15^2 = 225
+            Assert.Equal(225.0, res.Store.GetVariable("v"), 4);
+
+            // Log-spaced parametric sweep
+            var sw = LseEngine.RunParametricSweep("x = 1\ny = x^2\n", new ParametricSweepSpec("x", 1.0, 100.0, 3, IsLogSpaced: true));
+            Assert.Equal(3, sw.ConvergedRuns);
+            Assert.Equal(10.0, sw.Rows[1]["x"], 6);
+            Assert.Equal(100.0, sw.Rows[1]["y"], 6);
+
+            // Parallel 2D contour grid
+            var grid = LseEngine.RunContourGrid("x = 1\ny = 1\nz = x^2 + 2*y\n", "x", 0, 4, "y", 0, 2, "z", 5, 3);
+            Assert.Equal(15, grid.ConvergedCells);
+            Assert.Equal(20.0, grid.ZMatrix[2, 4], 6); // x=4, y=2 => 16+4=20
+
+            // LaTeX engineering summary
+            string tex = EngineeringReportGenerator.GenerateLatexSummary("TestModel", res);
+            Assert.Contains("\\begin{tabular}", tex);
+            Assert.Contains("MyCube", tex, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
+        }
+    }
 }

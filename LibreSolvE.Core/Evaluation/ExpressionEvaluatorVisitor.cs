@@ -357,6 +357,26 @@ public class ExpressionEvaluatorVisitor
             return EesEngineeringLibrary.EvaluateHX(hxType, val, c1, c2, mode);
         }
 
+        // 9c-2. String-taking Handbook functions (ITS-90 Thermocouples, Boiling/Condensation, Fouling, Emissivity, Diffusion)
+        if (fnUpper == "VOLTTC" && funcCall.Arguments.Count == 2)
+            return EesHandbookLibraries.VoltTC(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), _functionRegistry.UnitSystem);
+        if (fnUpper == "TEMPTC" && funcCall.Arguments.Count == 2)
+            return EesHandbookLibraries.TempTC(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), _functionRegistry.UnitSystem);
+        if (fnUpper == "FOULINGFACTOR" && funcCall.Arguments.Count >= 1)
+            return EesHandbookLibraries.FoulingFactor(ExtractIdentifierOrString(funcCall.Arguments[0]));
+        if (fnUpper == "EMISSIVITY" && funcCall.Arguments.Count >= 1)
+            return EesHandbookLibraries.Emissivity(ExtractIdentifierOrString(funcCall.Arguments[0]), funcCall.Arguments.Count >= 2 ? Evaluate(funcCall.Arguments[1]) : 300.0);
+        if (fnUpper == "FULLER_DIFFUSION" && funcCall.Arguments.Count == 4)
+            return EesHandbookLibraries.FullerDiffusion(ExtractIdentifierOrString(funcCall.Arguments[0]), ExtractIdentifierOrString(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
+        if (fnUpper == "NUCLEATE_BOILING" && funcCall.Arguments.Count == 5)
+            return EesHandbookLibraries.NucleateBoilingFlux(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), Evaluate(funcCall.Arguments[4]), _functionRegistry.UnitSystem);
+        if (fnUpper == "BOILING_CHF" && funcCall.Arguments.Count == 2)
+            return EesHandbookLibraries.BoilingChf(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), _functionRegistry.UnitSystem);
+        if (fnUpper == "CONDENSATION_VERTICAL_PLATE" && funcCall.Arguments.Count == 4)
+            return EesHandbookLibraries.CondensationVerticalPlate(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
+        if (fnUpper == "CONDENSATION_HORIZONTAL_TUBE" && funcCall.Arguments.Count == 4)
+            return EesHandbookLibraries.CondensationHorizontalTube(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
+
         // 9d. Built-in EES Userlib RK4(LowX, HighX, StepX, Y0) calling user-defined fRK4(x, y)
         if (fnUpper == "RK4" && funcCall.Arguments.Count == 4 && UserFunctions.TryGetValue("fRK4", out var frk4))
         {
@@ -977,6 +997,16 @@ public class ExpressionEvaluatorVisitor
             return;
         }
 
+        if (TryEvaluateBuiltinProcedure(call.TargetName, call.Inputs, out double[] builtinOuts))
+        {
+            for (int i = 0; i < Math.Min(builtinOuts.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, builtinOuts[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), builtinOuts[i]);
+            }
+            return;
+        }
+
         if (UserProcedures.TryGetValue(call.TargetName, out var proc))
         {
             double[] outVals = ExecuteUserProcedure(proc, call.Inputs);
@@ -989,6 +1019,115 @@ public class ExpressionEvaluatorVisitor
         }
 
         throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined.");
+    }
+
+    internal static readonly Dictionary<string, (int MinInputs, int MaxOutputs, string[] ParamNames)> BuiltinProcedureSpecs =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["LiBrSSCflash"]           = (3, 5, new[] { "h", "P", "X" }),
+            ["AB_PR"]                  = (4, 3, new[] { "T", "Tc", "Pc", "omega" }),
+            ["AB_MIX_PR"]              = (6, 2, new[] { "y1", "a1", "a2", "b1", "b2", "k12" }),
+            ["PipeFlow"]               = (7, 6, new[] { "Fluid$", "T", "P", "m_dot", "D", "L", "RelRough" }),
+            ["External_Flow_Plate"]    = (6, 5, new[] { "Fluid$", "T_inf", "T_s", "P", "u_inf", "L" }),
+            ["External_Flow_Cylinder"] = (6, 5, new[] { "Fluid$", "T_inf", "T_s", "P", "u_inf", "D" }),
+            ["External_Flow_Sphere"]   = (6, 5, new[] { "Fluid$", "T_inf", "T_s", "P", "u_inf", "D" }),
+            ["FC_Plate_Vertical"]      = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "L" }),
+            ["FC_Plate_Horizontal"]    = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "L" }),
+            ["FC_Cylinder"]            = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "D" }),
+            ["Tube_Bank_Flow"]         = (10, 4, new[] { "Fluid$", "T_i", "T_s", "P", "V_max", "D", "S_T", "S_L", "N_L", "Aligned$" }),
+            ["PipeDimensions"]         = (2, 3, new[] { "NPS$", "Schedule$" }),
+            ["Inertia_Rect"]           = (2, 4, new[] { "b", "h" }),
+            ["Inertia_Circle"]         = (1, 4, new[] { "D" }),
+            ["Inertia_HollowCircle"]   = (2, 4, new[] { "D_o", "D_i" }),
+            ["Inertia_IBeam"]          = (4, 4, new[] { "b", "h", "t_f", "t_w" })
+        };
+
+    internal bool TryEvaluateBuiltinProcedure(string name, IReadOnlyList<ExpressionNode> inputs, out double[] outputs)
+    {
+        string key = (name ?? "").Trim().ToUpperInvariant();
+        var u = _functionRegistry.UnitSystem;
+        switch (key)
+        {
+            case "LIBRSSCFLASH" when inputs.Count >= 3:
+                outputs = EesScientificDllParity.LiBrFlash(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), u);
+                return true;
+            case "AB_PR" when inputs.Count >= 4:
+            {
+                var (a, b, dadt) = EesScientificDllParity.PengRobinsonAB(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), Evaluate(inputs[3]));
+                outputs = new[] { a, b, dadt };
+                return true;
+            }
+            case "AB_MIX_PR" when inputs.Count >= 6:
+            {
+                var (am, bm) = EesScientificDllParity.PengRobinsonMixBinary(
+                    Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]));
+                outputs = new[] { am, bm };
+                return true;
+            }
+            case "PIPEFLOW" when inputs.Count >= 7:
+                outputs = EesHandbookLibraries.PipeFlow(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), Evaluate(inputs[6]), u);
+                return true;
+            case "EXTERNAL_FLOW_PLATE" when inputs.Count >= 6:
+                outputs = EesHandbookLibraries.ExternalFlowPlate(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), u);
+                return true;
+            case "EXTERNAL_FLOW_CYLINDER" when inputs.Count >= 6:
+                outputs = EesHandbookLibraries.ExternalFlowCylinder(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), u);
+                return true;
+            case "EXTERNAL_FLOW_SPHERE" when inputs.Count >= 6:
+                outputs = EesHandbookLibraries.ExternalFlowSphere(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), u);
+                return true;
+            case "FC_PLATE_VERTICAL" when inputs.Count >= 5:
+                outputs = EesHandbookLibraries.FreeConvPlateVertical(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), u);
+                return true;
+            case "FC_PLATE_HORIZONTAL" when inputs.Count >= 5:
+                outputs = EesHandbookLibraries.FreeConvPlateHorizontal(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), u);
+                return true;
+            case "FC_CYLINDER" when inputs.Count >= 5:
+                outputs = EesHandbookLibraries.FreeConvCylinder(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), u);
+                return true;
+            case "TUBE_BANK_FLOW" when inputs.Count >= 10:
+                outputs = EesHandbookLibraries.TubeBankFlow(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]),
+                    Evaluate(inputs[6]), Evaluate(inputs[7]), Evaluate(inputs[8]),
+                    ExtractIdentifierOrString(inputs[9]), u);
+                return true;
+            case "PIPEDIMENSIONS" when inputs.Count >= 2:
+                outputs = EesHandbookLibraries.PipeDimensions(
+                    ExtractIdentifierOrString(inputs[0]), ExtractIdentifierOrString(inputs[1]), u);
+                return true;
+            case "INERTIA_RECT" when inputs.Count >= 2:
+                outputs = EesHandbookLibraries.InertiaRect(Evaluate(inputs[0]), Evaluate(inputs[1]));
+                return true;
+            case "INERTIA_CIRCLE" when inputs.Count >= 1:
+                outputs = EesHandbookLibraries.InertiaCircle(Evaluate(inputs[0]));
+                return true;
+            case "INERTIA_HOLLOWCIRCLE" when inputs.Count >= 2:
+                outputs = EesHandbookLibraries.InertiaHollowCircle(Evaluate(inputs[0]), Evaluate(inputs[1]));
+                return true;
+            case "INERTIA_IBEAM" when inputs.Count >= 4:
+                outputs = EesHandbookLibraries.InertiaIBeam(
+                    Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), Evaluate(inputs[3]));
+                return true;
+            default:
+                outputs = Array.Empty<double>();
+                return false;
+        }
     }
 
     private string? ResolveUnitArg(ExpressionNode arg)

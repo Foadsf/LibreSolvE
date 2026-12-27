@@ -30,7 +30,7 @@ internal static class Program
         }
         if (args.Contains("--help") || args.Contains("-h"))
         {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} — Interactive Engineering Equation Solver Workbench");
+            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} - Interactive Engineering Equation Solver Workbench");
             Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [--smoke-check]");
             return 0;
         }
@@ -114,7 +114,7 @@ internal sealed class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v1.0.0 — Engineering Equation Solver Workbench ")
+    public WorkbenchWindow(string? initialFile) : base(" LibreSolvE v1.0.0 - Engineering Equation Solver Workbench ")
     {
         X = 0; Y = 0;
         Width = Dim.Fill();

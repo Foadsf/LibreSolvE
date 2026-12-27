@@ -29,13 +29,13 @@ which real EES ignores:
 
 ---
 
-## 2. Rule: Comments — Exactly Two Forms
+## 2. Rule: Comments - Exactly Two Forms
 
 > "Comments must be enclosed within braces `{ }` or within quote marks `" "`.
 > Comments may span as many lines as needed. Comments within braces may be
 > nested in which case only the outermost set of `{ }` are recognized.
 > Comments within quotes will also be displayed in the Formatted Equations
-> window." — `EES-manual.pdf`, Ch. 1, General Rules, item 3.
+> window." - `EES-manual.pdf`, Ch. 1, General Rules, item 3.
 
 - `{ ... }` supports arbitrary nesting `{ outer { inner } }`.
 - `" ... "` supports multi-line text and `""` escaped quotes.

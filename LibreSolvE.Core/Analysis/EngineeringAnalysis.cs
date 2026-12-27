@@ -236,7 +236,17 @@ public sealed class LookupTableStore
 // =============================================================================
 // 2. Comment-Channel Superset Directives ({$GUESS}, {$BOUNDS}, {$PARAMETRIC}, {$SOLVER})
 // =============================================================================
-public sealed record ParametricSweepSpec(string Variable, double Start, double End, int Steps);
+public sealed record ParametricSweepSpec(string Variable, double Start, double End, int Steps, bool IsLogSpaced = false);
+
+public sealed record ContourGridResult(
+    string XVariable,
+    string YVariable,
+    string ZVariable,
+    double[] XValues,
+    double[] YValues,
+    double[,] ZMatrix,
+    int ConvergedCells,
+    int TotalCells);
 
 public sealed record BuckinghamDirectiveSpec(
     string RawVariablesSpec,
@@ -361,7 +371,7 @@ public static class SupersetDirectiveParser
 }
 
 // =============================================================================
-// 3. Formatted Equations Renderer (Unicode Math & LaTeX — matches/surpasses EES)
+// 3. Formatted Equations Renderer (Unicode Math & LaTeX - matches/surpasses EES)
 // =============================================================================
 public static class FormattedEquationRenderer
 {

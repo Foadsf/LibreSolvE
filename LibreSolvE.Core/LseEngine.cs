@@ -230,7 +230,16 @@ public static class LseEngine
                     store.SetVariable(kvp.Key, kvp.Value);
 
             var executor = new StatementExecutor(store, registry, settings);
-            if (options.LookupTables != null) executor.LookupTables = options.LookupTables;
+            var activeLookupTables = options.LookupTables ?? new LookupTableStore();
+            var userlib = UserlibLoader.LoadInto(options.BaseDirectory, activeLookupTables, ParseToAst);
+            if (userlib.Functions.Count > 0 || userlib.Procedures.Count > 0)
+            {
+                var existingFns = new HashSet<string>(execAst.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+                var existingProcs = new HashSet<string>(execAst.Procedures.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                foreach (var fn in userlib.Functions) if (existingFns.Add(fn.Name)) execAst.Functions.Add(fn);
+                foreach (var pr in userlib.Procedures) if (existingProcs.Add(pr.Name)) execAst.Procedures.Add(pr);
+            }
+            executor.LookupTables = activeLookupTables;
 
             bool solved;
             bool ok;
@@ -399,6 +408,16 @@ public static class LseEngine
 
         EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
 
+        var preparedTables = options.LookupTables ?? new LookupTableStore();
+        var userlibPrep = UserlibLoader.LoadInto(options.BaseDirectory, preparedTables, ParseToAst);
+        if (userlibPrep.Functions.Count > 0 || userlibPrep.Procedures.Count > 0)
+        {
+            var existingFns = new HashSet<string>(execAst.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
+            var existingProcs = new HashSet<string>(execAst.Procedures.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var fn in userlibPrep.Functions) if (existingFns.Add(fn.Name)) execAst.Functions.Add(fn);
+            foreach (var pr in userlibPrep.Procedures) if (existingProcs.Add(pr.Name)) execAst.Procedures.Add(pr);
+        }
+
         return new PreparedLseModel
         {
             ExecAst = execAst,
@@ -409,7 +428,7 @@ public static class LseEngine
             AutoUnits = autoUnits,
             BaseSettings = settings,
             InitialUnitSystem = options.InitialUnitSystem,
-            LookupTables = options.LookupTables,
+            LookupTables = preparedTables,
             FailOnUnitMismatch = options.FailOnUnitMismatch
         };
     }
@@ -514,8 +533,13 @@ public static class LseEngine
 
         int steps = Math.Max(1, sweep.Steps);
         var vals = new double[steps];
+        bool useLog = sweep.IsLogSpaced && sweep.Start > 0 && sweep.End > 0;
         for (int i = 0; i < steps; i++)
-            vals[i] = steps <= 1 ? sweep.Start : sweep.Start + (sweep.End - sweep.Start) * i / (steps - 1);
+        {
+            if (steps <= 1) vals[i] = sweep.Start;
+            else if (useLog) vals[i] = Math.Pow(10.0, Math.Log10(sweep.Start) + (Math.Log10(sweep.End) - Math.Log10(sweep.Start)) * i / (steps - 1));
+            else vals[i] = sweep.Start + (sweep.End - sweep.Start) * i / (steps - 1);
+        }
 
         var rowResults = new LseExecutionResult[steps];
         if (steps >= 8)
@@ -585,6 +609,67 @@ public static class LseEngine
 
         table.Columns.AddRange(colSet);
         return table;
+    }
+
+    public static ContourGridResult RunContourGrid(
+        string sourceText,
+        string xVar, double xMin, double xMax,
+        string yVar, double yMin, double yMax,
+        string zVar, int nX = 12, int nY = 12,
+        LseRunOptions? baseOptions = null)
+    {
+        int nx = Math.Clamp(nX, 3, 50);
+        int ny = Math.Clamp(nY, 3, 50);
+        var stripX = new Regex($@"(?mi)^\s*{Regex.Escape(xVar)}\s*=\s*[^;\r\n]+;?\s*$");
+        var stripY = new Regex($@"(?mi)^\s*{Regex.Escape(yVar)}\s*=\s*[^;\r\n]+;?\s*$");
+        string template = stripY.Replace(stripX.Replace(sourceText, $"{{ Contour overrides {xVar} }}"), $"{{ Contour overrides {yVar} }}");
+
+        var prepOpts = new LseRunOptions
+        {
+            BaseDirectory = baseOptions?.BaseDirectory,
+            LookupTables = baseOptions?.LookupTables,
+            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+            AutoUnits = baseOptions?.AutoUnits ?? false,
+            InitialUnitSystem = baseOptions?.InitialUnitSystem,
+            PreprocessContext = new EesPreprocessContext
+            {
+                InParametricTable = true,
+                BaseDirectory = baseOptions?.BaseDirectory,
+                InitialUnitSystem = baseOptions?.InitialUnitSystem
+            }
+        };
+        var prepared = Prepare(template, prepOpts);
+
+        var xs = new double[nx];
+        var ys = new double[ny];
+        for (int ix = 0; ix < nx; ix++) xs[ix] = xMin + (xMax - xMin) * ix / (nx - 1);
+        for (int iy = 0; iy < ny; iy++) ys[iy] = yMin + (yMax - yMin) * iy / (ny - 1);
+
+        var zMat = new double[ny, nx];
+        int converged = 0;
+        System.Threading.Tasks.Parallel.For(0, ny, iy =>
+        {
+            for (int ix = 0; ix < nx; ix++)
+            {
+                var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [xVar] = xs[ix],
+                    [yVar] = ys[iy]
+                };
+                var run = RunPrepared(prepared, ov);
+                if (run.Succeeded && run.Store != null && run.Store.HasVariable(zVar))
+                {
+                    zMat[iy, ix] = run.Store.GetVariable(zVar);
+                    System.Threading.Interlocked.Increment(ref converged);
+                }
+                else
+                {
+                    zMat[iy, ix] = double.NaN;
+                }
+            }
+        });
+
+        return new ContourGridResult(xVar, yVar, zVar, xs, ys, zMat, converged, nx * ny);
     }
 
     public static UncertaintyResult RunUncertaintyAnalysis(

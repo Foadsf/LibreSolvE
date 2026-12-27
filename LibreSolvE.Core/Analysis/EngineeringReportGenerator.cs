@@ -211,6 +211,26 @@ public static class EngineeringReportGenerator
         foreach (var eq in result.FormattedEquations)
             sb.AppendLine("  " + eq.Replace(" = ", " &= ").Replace("·", " \\cdot ") + " \\\\");
         sb.AppendLine("\\end{align*}");
+        if (result.Store != null)
+        {
+            var names = result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            if (names.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("\\begin{tabular}{lll}");
+                sb.AppendLine("\\hline");
+                sb.AppendLine("Variable & Value & Units \\\\");
+                sb.AppendLine("\\hline");
+                foreach (var n in names)
+                {
+                    string vStr = result.Store.GetVariable(n).ToString("G8", CultureInfo.InvariantCulture);
+                    string uStr = result.Store.GetUnit(n);
+                    sb.AppendLine($"{n.Replace("_", "\\_")} & {vStr} & {(string.IsNullOrEmpty(uStr) ? "-" : uStr)} \\\\");
+                }
+                sb.AppendLine("\\hline");
+                sb.AppendLine("\\end{tabular}");
+            }
+        }
         return sb.ToString();
     }
 

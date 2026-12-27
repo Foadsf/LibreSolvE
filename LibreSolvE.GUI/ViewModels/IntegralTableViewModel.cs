@@ -39,7 +39,7 @@ public class IntegralTableViewModel : ViewModelBase
             sb.AppendLine(string.Join("  ", cols.Select(c =>
                 r < integralTable[c].Count
                     ? $"{integralTable[c][r],14:G7}"
-                    : $"{"—",14}")));
+                    : $"{"-",14}")));
         }
         if (rows > maxDisplay)
             sb.AppendLine($"\n(Displayed ~{maxDisplay} sampled rows out of {rows} total integration points)");

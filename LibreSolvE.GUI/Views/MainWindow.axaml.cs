@@ -46,6 +46,8 @@ public partial class MainWindow : Window
                     if (vm.ShowFindBar) { vm.ShowFindBar = false; e.Handled = true; return; }
                     if (vm.ShowShortcutsPanel) { vm.ShowShortcutsPanel = false; e.Handled = true; return; }
                     if (vm.ShowFuncInfoBuilder) { vm.ShowFuncInfoBuilder = false; e.Handled = true; return; }
+                    if (vm.ShowUnitConverter) { vm.ShowUnitConverter = false; e.Handled = true; return; }
+                    if (vm.ShowContourSetup) { vm.ShowContourSetup = false; e.Handled = true; return; }
                     return;
             }
         }
@@ -59,6 +61,11 @@ public partial class MainWindow : Window
             else if (e.Key == Key.I)
             {
                 vm.ToggleFuncInfoCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.U)
+            {
+                vm.ToggleUnitConverterCommand.Execute(null);
                 e.Handled = true;
             }
             else if (e.Key == Key.K)

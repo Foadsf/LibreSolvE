@@ -149,7 +149,11 @@ public static class EesEngineeringLibrary
     public static (double Cp, double H, double S) EvaluateNasa(string species, double T, UnitSystemConfig units)
     {
         string sp = (species ?? "N2").Trim().Trim('\'', '"');
-        // Standard NASA/JANAF combustion radicals & condensed carbon (kJ/kmol, kJ/kmol-K at 298.15 K)
+        // Primary: exact NASA Glenn CEA 9-coefficient database (2,041 species, 200 K - 20,000 K)
+        if (NasaCeaDatabase.TryEvaluate(sp, T, null, units, out double cpNasa, out double hNasa, out double sNasa, out _))
+            return (cpNasa, hNasa, sNasa);
+
+        // Fallback: built-in JANAF combustion radicals & condensed carbon
         if (TryEvaluateNasaRadicalOrCondensed(sp, T, units, out var radResult))
             return radResult;
 
