@@ -42,7 +42,13 @@ public static class EesPreprocessor
     private static readonly Regex IncludeRegex =
         new(@"^\s*\$Include\s+'([^']+)'\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex StringAssignRegex =
-        new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*$", RegexOptions.Compiled);
+        new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*(?:""[^""]*""|\{[^}]*\})?\s*$", RegexOptions.Compiled);
+    private static readonly Regex SingleLineIfRegex =
+        new(@"^(\s*IF\b.+\bTHEN\s+)(.+?)(\s*(?:""[^""]*""|\{[^}]*\})?\s*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex InputDirectiveRegex =
+        new(@"^\s*\$Input\s+([A-Za-z][A-Za-z0-9_]*\$?)(?:\\(.*))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ImportClipboardRegex =
+        new(@"^\s*\$Import\s+(?:/[A-Za-z]\s+)*'clipboard'\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex UnitSystemCheckRegex =
         new(@"UnitSystem\s*\(\s*'([^']+)'\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex StringCompareRegex =
@@ -206,7 +212,56 @@ public static class EesPreprocessor
             }
             else
             {
+                // Handle $Input Var$\Prompt cleanly in non-interactive runs
+                var inpMatch = InputDirectiveRegex.Match(trimmed);
+                if (inpMatch.Success)
+                {
+                    string vName = inpMatch.Groups[1].Value;
+                    string prompt = inpMatch.Groups[2].Success ? inpMatch.Groups[2].Value : "";
+                    if (vName.EndsWith('$'))
+                    {
+                        string defVal = prompt.Contains("refrigerant", StringComparison.OrdinalIgnoreCase) ? "R134a"
+                            : prompt.Contains("fluid", StringComparison.OrdinalIgnoreCase) ? "Water" : "Air";
+                        outLines.Add($"{vName} = '{defVal}'");
+                    }
+                    else
+                    {
+                        outLines.Add($"{vName} = 1");
+                    }
+                    continue;
+                }
+
+                // Handle $Import 'clipboard' A_0, A_1, A_2 cleanly in non-interactive runs
+                var impMatch = ImportClipboardRegex.Match(trimmed);
+                if (impMatch.Success)
+                {
+                    string varListRaw = Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "").Trim();
+                    var vNames = varListRaw.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    var assigns = vNames.Select((vn, idx) => vn.EndsWith('$') ? $"{vn}=''" : $"{vn}={idx + 1}");
+                    outLines.Add(string.Join("; ", assigns));
+                    continue;
+                }
+
                 string emitLine = line;
+
+                // Normalize single-line procedural IF cond THEN stmt -> append ENDIF so ANTLR never steals an enclosing ENDIF
+                if (!trimmed.StartsWith("$") && !trimmed.StartsWith("\"") && !trimmed.StartsWith("{"))
+                {
+                    var slm = SingleLineIfRegex.Match(emitLine);
+                    if (slm.Success)
+                    {
+                        string body = slm.Groups[2].Value.Trim();
+                        // Strip inline comments from body check
+                        string bodyNoCmt = Regex.Replace(body, @"""[^""]*""|\{[^}]*\}", "").Trim();
+                        if (!string.IsNullOrEmpty(bodyNoCmt) &&
+                            !Regex.IsMatch(bodyNoCmt, @"\bENDIF\b", RegexOptions.IgnoreCase) &&
+                            !Regex.IsMatch(bodyNoCmt, @"\bTHEN\b", RegexOptions.IgnoreCase))
+                        {
+                            emitLine = slm.Groups[1].Value + body + " ; ENDIF" + slm.Groups[3].Value;
+                        }
+                    }
+                }
+
                 if (result.ComplexModeRequested && emitLine.Contains('<') && !emitLine.Contains("<=") && !emitLine.Contains("<>"))
                 {
                     // EES polar complex literal: `1.663<45deg` or `1.663<(-99deg)` -> `1.663*CIS(45)`
@@ -221,12 +276,82 @@ public static class EesPreprocessor
             }
         }
 
-        result.ExpandedSource = string.Join("\n", outLines);
+        // Balance any stray/unclosed brace comments (e.g., F-Chart psych.EES line 226/229)
+        string joined = SanitizeUnbalancedBraces(string.Join("\n", outLines));
+        result.ExpandedSource = joined;
         if (doLastLines.Count > 0)
             result.DoLastSource = string.Join("\n", doLastLines);
         if (macroLines.Count > 0)
             result.MacroAfterSource = string.Join("\n", macroLines);
         return result;
+    }
+
+    private static string SanitizeUnbalancedBraces(string text)
+    {
+        // First handle single-line orphan closing brace (e.g. F-Chart psych.EES `Value1=0.5}` where `{` was omitted)
+        var lines = text.Split('\n');
+        int runningDepth = 0;
+        for (int li = 0; li < lines.Length; li++)
+        {
+            string ln = lines[li];
+            int lineDepth = runningDepth;
+            bool inS = false, inD = false, hadUnmatchedClose = false;
+            for (int i = 0; i < ln.Length; i++)
+            {
+                char c = ln[i];
+                if (lineDepth == 0)
+                {
+                    if (c == '\'' && !inD) { inS = !inS; continue; }
+                    if (c == '"' && !inS) { inD = !inD; continue; }
+                }
+                if (!inS && !inD)
+                {
+                    if (c == '{') lineDepth++;
+                    else if (c == '}')
+                    {
+                        if (lineDepth > 0) lineDepth--;
+                        else hadUnmatchedClose = true;
+                    }
+                }
+            }
+            if (hadUnmatchedClose && runningDepth == 0)
+            {
+                lines[li] = "{ " + ln.Replace("{", "").Replace("}", "") + " }";
+                runningDepth = 0;
+            }
+            else
+            {
+                runningDepth = lineDepth;
+            }
+        }
+        text = string.Join("\n", lines);
+
+        var sb = new StringBuilder(text.Length);
+        int depth = 0;
+        bool inStr = false;
+        bool inDbl = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (depth == 0)
+            {
+                if (c == '\'' && !inDbl) { inStr = !inStr; sb.Append(c); continue; }
+                if (c == '"' && !inStr) { inDbl = !inDbl; sb.Append(c); continue; }
+            }
+            if (!inStr && !inDbl)
+            {
+                if (c == '{') { depth++; sb.Append(c); continue; }
+                if (c == '}')
+                {
+                    if (depth > 0) { depth--; sb.Append(c); }
+                    else sb.Append(' ');
+                    continue;
+                }
+            }
+            sb.Append(c);
+        }
+        while (depth > 0) { sb.Append('}'); depth--; }
+        return sb.ToString();
     }
 
     private static bool EvaluateCondition(

@@ -225,7 +225,75 @@ public static class ThermophysicalProperties
         if (prop == "HHV") prop = "HIGHERHEATINGVALUE";
         if (prop == "LHV") prop = "LOWERHEATINGVALUE";
 
-        string fluid = CanonicalFluid(fluidName);
+        string rawFluidTrim = (fluidName ?? "").Trim().Trim('\'', '"');
+        string fluid = CanonicalFluid(rawFluidTrim);
+
+        // EES Chemical Equilibrium & Combustion Parity (JANAF / NASA):
+        // In EES, chemical formulas (CO2, H2O, CO, NO, N2, O2, H2, CH4, NO2, SO2, etc.) evaluated with
+        // single-property T (no P/x) OR in molar basis without quality x use NASA Glenn CEA reference
+        // states (including standard enthalpy of formation Hf298), while Water/Steam/CarbonDioxide/R744
+        // remain real fluids.
+        bool isExplicitRealName = rawFluidTrim.Equals("Water", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("Steam", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.StartsWith("Steam_", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("CarbonDioxide", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("R744", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("AirH2O", StringComparison.OrdinalIgnoreCase);
+        bool hasQualityArg = namedInputs.ContainsKey("x") || namedInputs.ContainsKey("X");
+        bool isOnlyTArg = namedInputs.Count == 1 && (namedInputs.ContainsKey("T") || namedInputs.ContainsKey("t"));
+        bool isTAndPOnly = !hasQualityArg && (namedInputs.ContainsKey("T") || namedInputs.ContainsKey("t"))
+            && (namedInputs.Count == 1 || (namedInputs.Count == 2 && (namedInputs.ContainsKey("P") || namedInputs.ContainsKey("p"))));
+        if (!isExplicitRealName && !SolidData.ContainsKey(fluid)
+            && prop is "ENTHALPY" or "ENTROPY" or "CP" or "CV" or "INTENERGY" or "GIBBS" or "GIBBSFREEENERGY"
+            && (isOnlyTArg || (units.MassBasis.Equals("molar", StringComparison.OrdinalIgnoreCase) && isTAndPOnly))
+            && NasaCeaDatabase.TryGetSpecies(rawFluidTrim, out var nasaSp))
+        {
+            double tInNasa = namedInputs.TryGetValue("T", out double tn) ? tn : namedInputs["t"];
+            double? pInNasa = namedInputs.TryGetValue("P", out double pn) ? pn : (namedInputs.TryGetValue("p", out double pn2) ? pn2 : null);
+            if (NasaCeaDatabase.TryEvaluate(nasaSp.Name, tInNasa, pInNasa, units, out double cpN, out double hN, out double sN, out double mmN))
+            {
+                double tK = ToKelvin(tInNasa, units);
+                double rSpecJkgK = 8314.462618 / mmN;
+                double rInUnits = FromJPerKgK(rSpecJkgK, units, mmN);
+                return prop switch
+                {
+                    "CP" => cpN,
+                    "CV" => Math.Max(1e-6, cpN - rInUnits),
+                    "ENTHALPY" => hN,
+                    "INTENERGY" => hN - FromJPerKg(rSpecJkgK * tK, units, mmN),
+                    "ENTROPY" => sN,
+                    "GIBBS" or "GIBBSFREEENERGY" => hN - tK * sN,
+                    _ => hN
+                };
+            }
+        }
+
+        // EES Aqueous Glycol / Brine Concentration Support: e.g. Density(EG, T=323 [K], C=20 [%])
+        if (rawFluidTrim.Equals("EG", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("PG", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("EthyleneGlycol", StringComparison.OrdinalIgnoreCase)
+            || rawFluidTrim.Equals("PropyleneGlycol", StringComparison.OrdinalIgnoreCase))
+        {
+            double concPct = namedInputs.TryGetValue("C", out double cv) ? cv : (namedInputs.TryGetValue("c", out double cv2) ? cv2 : 50.0);
+            if (concPct <= 1.0 && concPct > 0.0) concPct *= 100.0;
+            double frac50 = Math.Clamp(concPct / 50.0, 0.0, 1.4);
+            var wModel = SolidData["WATER_LIQ"];
+            var gModel = rawFluidTrim.StartsWith("P", StringComparison.OrdinalIgnoreCase) ? SolidData["PG_50"] : SolidData["EG_50"];
+            var blend = new SolidLiquidModel(
+                true,
+                wModel.MolarMass + frac50 * (gModel.MolarMass - wModel.MolarMass),
+                wModel.Rho0 + frac50 * (gModel.Rho0 - wModel.Rho0),
+                wModel.DRhoDt + frac50 * (gModel.DRhoDt - wModel.DRhoDt),
+                wModel.Cp0 + frac50 * (gModel.Cp0 - wModel.Cp0),
+                wModel.DCpDt + frac50 * (gModel.DCpDt - wModel.DCpDt),
+                wModel.K0 + frac50 * (gModel.K0 - wModel.K0),
+                wModel.DKDt + frac50 * (gModel.DKDt - wModel.DKDt),
+                wModel.Mu0 * Math.Pow(gModel.Mu0 / wModel.Mu0, frac50),
+                wModel.MuB + frac50 * (gModel.MuB - wModel.MuB),
+                wModel.Beta + frac50 * (gModel.Beta - wModel.Beta));
+            return EvaluateSolid(prop, blend, namedInputs, units);
+        }
+
         double mm = GetMolarMass(fluid);
 
         // Constant fluid metadata & thermochemical properties (no state args required)
@@ -438,8 +506,8 @@ public static class ThermophysicalProperties
             "THERMINOL_VP1" or "THERMINOLVP1" => "THERMINOL_VP1",
             "DOWTHERM_A" or "DOWTHERMA" => "DOWTHERM_A",
             "SYLTHERM_800" or "SYLTHERM800" => "SYLTHERM_800",
-            "EG_50" or "EG50" or "ETHYLENEGLYCOL50" => "EG_50",
-            "PG_50" or "PG50" or "PROPYLENEGLYCOL50" => "PG_50",
+            "EG" or "ETHYLENEGLYCOL" or "EG_50" or "EG50" or "ETHYLENEGLYCOL50" => "EG_50",
+            "PG" or "PROPYLENEGLYCOL" or "PG_50" or "PG50" or "PROPYLENEGLYCOL50" => "PG_50",
             "NACL_20" or "NACL20" or "BRINE" => "NACL_20",
             "SOLARSALT" or "MOLTENSALT" => "SOLARSALT",
             "LIQUIDSODIUM" or "SODIUM" or "NA" => "LIQUIDSODIUM",
@@ -1517,9 +1585,67 @@ public static class ThermophysicalProperties
             double pvSol = rIn * pws(T_C);
             w = 0.621945 * pvSol / Math.Max(1.0, P - pvSol);
         }
+        else if (hasW && hasR)
+        {
+            w = Math.Max(0.0, wIn);
+            double pv = w * P / (0.621945 + w);
+            double pwsTarget = pv / Math.Max(1e-6, rIn);
+            double a = Math.Log(Math.Max(1e-6, pwsTarget / 610.94));
+            T_C = 243.04 * a / (17.625 - a);
+        }
+        else if (hasR && hasD)
+        {
+            double tdpCIn = ToKelvin(dIn, units) - 273.15;
+            double pv = pws(tdpCIn);
+            w = 0.621945 * pv / Math.Max(1.0, P - pv);
+            double pwsTarget = pv / Math.Max(1e-6, rIn);
+            double a = Math.Log(Math.Max(1e-6, pwsTarget / 610.94));
+            T_C = 243.04 * a / (17.625 - a);
+        }
+        else if (hasW && hasB)
+        {
+            w = Math.Max(0.0, wIn);
+            double twbC = ToKelvin(bIn, units) - 273.15;
+            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
+            T_C = ((2501.0 - 2.326 * twbC) * ws + 1.006 * twbC - w * (2501.0 - 4.186 * twbC)) / (1.006 + 1.86 * w);
+        }
+        else if (hasH && hasB)
+        {
+            double hKj = ToJPerKg(hIn, units, 28.97) / 1000.0;
+            double twbC = ToKelvin(bIn, units) - 273.15;
+            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
+            T_C = Bisect(twbC, 120.0, tc =>
+            {
+                double wc = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (tc - twbC)) / (2501.0 + 1.86 * tc - 4.186 * twbC);
+                return (1.006 * tc + wc * (2501.0 + 1.86 * tc)) - hKj;
+            });
+            w = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (T_C - twbC)) / (2501.0 + 1.86 * T_C - 4.186 * twbC);
+        }
+        else if (hasR && hasB)
+        {
+            double twbC = ToKelvin(bIn, units) - 273.15;
+            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
+            T_C = Bisect(twbC, 120.0, tc =>
+            {
+                double wWet = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (tc - twbC)) / (2501.0 + 1.86 * tc - 4.186 * twbC);
+                double pv = rIn * pws(tc);
+                double wRh = 0.621945 * pv / Math.Max(1.0, P - pv);
+                return wWet - wRh;
+            });
+            double pvSol = rIn * pws(T_C);
+            w = 0.621945 * pvSol / Math.Max(1.0, P - pvSol);
+        }
+        else if (hasD && hasB)
+        {
+            double pv = pws(ToKelvin(dIn, units) - 273.15);
+            w = 0.621945 * pv / Math.Max(1.0, P - pv);
+            double twbC = ToKelvin(bIn, units) - 273.15;
+            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
+            T_C = ((2501.0 - 2.326 * twbC) * ws + 1.006 * twbC - w * (2501.0 - 4.186 * twbC)) / (1.006 + 1.86 * w);
+        }
         else
         {
-            throw new ArgumentException("AirH2O requires P and two independent properties (e.g. T & R, W, D, B, H, V, or H & R/W).");
+            throw new ArgumentException("AirH2O requires P and two independent properties (e.g. T & R, W, D, B, H, V, or W & R, H & R/W/B).");
         }
 
         double T_K = T_C + 273.15;
@@ -1561,6 +1687,42 @@ public static class ThermophysicalProperties
             "PRESSURE" => FromPa(P, units),
             _ => throw new ArgumentException($"Unsupported AirH2O property '{prop}'.")
         };
+    }
+
+    /// <summary>
+    /// EES IsIdealGas(Fluid$) function: returns true for ideal-gas / NASA-CEA species names
+    /// (as opposed to real two-phase fluids like Steam/Water/R134a or incompressible solids/liquids).
+    /// </summary>
+    public static bool IsIdealGasFluid(string fluid)
+    {
+        if (string.IsNullOrWhiteSpace(fluid)) return false;
+        string raw = fluid.Trim();
+        // EES convention: chemical-formula names & 'Air' are ideal gases; 'Steam'/'Water'/'R134a'/spelled-out real fluids are real fluids
+        if (raw.Equals("Air", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("N2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("O2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("CO2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("CO", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("H2O", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("H2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("CH4", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("NO", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("NO2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("SO2", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("Ar", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("He", StringComparison.OrdinalIgnoreCase) ||
+            raw.Equals("Ne", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        string key = CanonicalFluid(raw);
+        if (key.Equals("WATER", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("STEAM", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("AIRH2O", StringComparison.OrdinalIgnoreCase) ||
+            RealFluids.ContainsKey(key) ||
+            SolidData.ContainsKey(key))
+            return false;
+        if (IdealGases.ContainsKey(key)) return true;
+        return NasaCeaDatabase.TryGetSpecies(raw, out _) || NasaCeaDatabase.TryGetSpecies(key, out _);
     }
 
     // =========================================================================

@@ -195,7 +195,8 @@ internal static class Program
             LookupTables = loadedDoc.EmbeddedLookupTables.HasTables ? loadedDoc.EmbeddedLookupTables : null,
             FailOnUnitMismatch = strictUnits,
             AutoUnits = autoUnits,
-            InitialUnitSystem = loadedDoc.IsBinarySource ? loadedDoc.UnitSystem : null
+            InitialUnitSystem = loadedDoc.IsBinarySource ? loadedDoc.UnitSystem : null,
+            SourceEesDocument = loadedDoc.IsBinarySource ? loadedDoc : null
         };
         if (loadedDoc.IsBinarySource)
             loadedDoc.ApplyToOptions(options);
@@ -366,6 +367,15 @@ internal static class Program
         {
             AnsiConsole.MarkupLine($"[bold red]✗ {(result.ParseSucceeded ? "SOLVE FAILED" : "SYNTAX ERROR")}[/] [grey]({result.ElapsedMs:F2} ms)[/]");
             AnsiConsole.MarkupLine($"[red]{Markup.Escape(result.FailureMessage ?? "Unknown error")}[/]");
+            if (showBlocks && result.SolveReport != null && result.SolveReport.Blocks.Count > 0)
+            {
+                var bTbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.Red);
+                bTbl.AddColumn("#").AddColumn("Size").AddColumn("Method").AddColumn("Iter").AddColumn("Residual").AddColumn("Conv").AddColumn("Variables");
+                foreach (var b in result.SolveReport.Blocks)
+                    bTbl.AddRow(b.BlockIndex.ToString(), b.Size.ToString(), b.Method, b.Iterations.ToString(),
+                        b.MaxResidual.ToString("E2"), b.Converged ? "OK" : "FAIL", Markup.Escape(string.Join(", ", b.Variables.Take(8))));
+                AnsiConsole.Write(bTbl);
+            }
             return;
         }
 

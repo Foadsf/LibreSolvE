@@ -13,6 +13,7 @@ using System.Linq;
 using System.Numerics;
 using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Units;
 using MathNet.Numerics.LinearAlgebra;
 using MathVec = MathNet.Numerics.LinearAlgebra.Vector<double>;
@@ -273,6 +274,7 @@ public static class ComplexEquationSolver
                         "IMAG" => new Complex(a.Imaginary, 0.0),
                         "MAGNITUDE" or "ABS" => new Complex(a.Magnitude, 0.0),
                         "ANGLE" => new Complex(a.Phase * fromRad, 0.0),
+                        "ANGLEDEG" => new Complex(a.Phase * 180.0 / Math.PI, 0.0),
                         "ANGLERAD" => new Complex(a.Phase, 0.0),
                         "CONJ" => Complex.Conjugate(a),
                         "SQRT" => Complex.Sqrt(a),
@@ -287,6 +289,35 @@ public static class ComplexEquationSolver
                         "TANH" => Complex.Tanh(a),
                         _ => a
                     };
+                }
+                if (fn.Arguments.Count == 2 && f == "CONVERT")
+                {
+                    string fromU = UnitChecker.ExtractUnitArgText(fn.Arguments[0]) ?? "";
+                    string toU = UnitChecker.ExtractUnitArgText(fn.Arguments[1]) ?? "";
+                    return new Complex(DimensionalUnits.ConvertFactor(fromU, toU), 0.0);
+                }
+                if (fn.Arguments.Count == 3 && f == "CONVERTTEMP")
+                {
+                    string fromU = UnitChecker.ExtractUnitArgText(fn.Arguments[0]) ?? "";
+                    string toU = UnitChecker.ExtractUnitArgText(fn.Arguments[1]) ?? "";
+                    double val = EvalComplex(fn.Arguments[2], vars, unitSystem).Real;
+                    return new Complex(DimensionalUnits.ConvertTemperature(fromU, toU, val), 0.0);
+                }
+                if (ThermophysicalProperties.IsPropertyFunction(fn.FunctionName) && fn.Arguments.Count >= 1)
+                {
+                    string fluid = fn.Arguments[0] switch
+                    {
+                        StringLiteralNode sl => sl.Value,
+                        VariableNode vn => vn.Name,
+                        _ => fn.Arguments[0].ToString() ?? "Water"
+                    };
+                    var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    for (int idx = 1; idx < fn.Arguments.Count; idx++)
+                    {
+                        if (fn.Arguments[idx] is NamedArgNode na)
+                            named[na.Name] = EvalComplex(na.Value, vars, unitSystem).Real;
+                    }
+                    return new Complex(ThermophysicalProperties.Evaluate(fn.FunctionName, fluid, named, unitSystem), 0.0);
                 }
                 if (fn.Arguments.Count == 2 && f == "ATAN2")
                 {
@@ -327,9 +358,16 @@ public static class ComplexEquationSolver
             case VariableNode v: vars.Add(v.Name); break;
             case UnaryOperationNode u: CollectVars(u.Operand, vars); break;
             case BinaryOperationNode b: CollectVars(b.Left, vars); CollectVars(b.Right, vars); break;
+            case NamedArgNode na: CollectVars(na.Value, vars); break;
             case FunctionCallNode fn:
-                foreach (var a in fn.Arguments) CollectVars(a, vars);
+            {
+                string f = fn.FunctionName.ToUpperInvariant();
+                if (f == "CONVERT") break;
+                if (f == "CONVERTTEMP" && fn.Arguments.Count >= 3) { CollectVars(fn.Arguments[2], vars); break; }
+                int start = ThermophysicalProperties.IsPropertyFunction(fn.FunctionName) ? 1 : 0;
+                for (int idx = start; idx < fn.Arguments.Count; idx++) CollectVars(fn.Arguments[idx], vars);
                 break;
+            }
         }
     }
 }

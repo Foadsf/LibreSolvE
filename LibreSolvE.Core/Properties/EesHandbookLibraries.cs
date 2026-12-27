@@ -734,4 +734,173 @@ public static class EesHandbookLibraries
         }
         return 0.5 * (lo + hi);
     }
+
+    // =========================================================================
+    // 7. Kays & London Compact Heat Exchanger Library (CHX_geom/h/DELTAp_finned_tube)
+    //    Reference: Kays & London, Compact Heat Exchangers (3rd Ed., 1984)
+    // =========================================================================
+
+    private readonly record struct ChxFinnedTubeGeom(
+        double Do, double FinPitch, double Dh, double FinThk, double Sigma, double Alpha, double AfinOverA,
+        double CJ, double MJ, double CF, double MF);
+
+    private static readonly Dictionary<string, ChxFinnedTubeGeom> ChxSurfaces = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // Kays & London Fig 10-80..10-90 circular/flat finned-tube surfaces (SI: m, 1/m, m^2/m^3)
+        ["fc_tubes_sCF-775-58T"] = new(0.01717, 305.0, 0.00348, 0.0004064, 0.481, 554.0, 0.950, 0.165, -0.36, 0.48, -0.32),
+        ["fc_tubes_sCF-88-10J"]  = new(0.02601, 346.0, 0.00403, 0.000305,  0.439, 437.0, 0.925, 0.175, -0.37, 0.52, -0.33),
+        ["fc_tubes_sCF-734"]     = new(0.00965, 289.0, 0.00470, 0.000457,  0.538, 459.0, 0.892, 0.155, -0.35, 0.44, -0.30),
+        ["fc_tubes_s80-38T"]     = new(0.01021, 315.0, 0.00363, 0.000330,  0.534, 587.0, 0.913, 0.160, -0.36, 0.46, -0.31),
+        ["fc_tubes_s775-58T"]    = new(0.01717, 305.0, 0.00348, 0.0004064, 0.481, 554.0, 0.950, 0.165, -0.36, 0.48, -0.32)
+    };
+
+    private static ChxFinnedTubeGeom GetChxGeom(string hxType)
+    {
+        string key = (hxType ?? "").Trim().Trim('\'', '"');
+        if (ChxSurfaces.TryGetValue(key, out var g)) return g;
+        foreach (var kvp in ChxSurfaces)
+            if (key.Contains(kvp.Key, StringComparison.OrdinalIgnoreCase) || kvp.Key.Contains(key, StringComparison.OrdinalIgnoreCase))
+                return kvp.Value;
+        return ChxSurfaces["fc_tubes_sCF-775-58T"];
+    }
+
+    public static double[] ChxGeomFinnedTube(string hxType)
+    {
+        var g = GetChxGeom(hxType);
+        return new[] { g.Do, g.FinPitch, g.Dh, g.FinThk, g.Sigma, g.Alpha, g.AfinOverA };
+    }
+
+    public static double[] ChxHFinnedTube(string hxType, double mDot, double aFr, string fluid, double T, double P, UnitSystemConfig units)
+    {
+        var g = GetChxGeom(hxType);
+        var (_, cp, mu, _, pr, _) = GetTransportSI(fluid, T, P, units);
+        double aMin = Math.Max(1e-6, g.Sigma * aFr);
+        double gMass = Math.Abs(mDot) / aMin;
+        double re = Math.Max(50.0, gMass * g.Dh / mu);
+        double jColburn = g.CJ * Math.Pow(re, g.MJ);
+        double stPr23 = jColburn;
+        double h = stPr23 * gMass * cp / Math.Pow(Math.Max(0.1, pr), 2.0 / 3.0);
+        return new[] { h };
+    }
+
+    public static double[] ChxDeltaPFinnedTube(
+        string hxType, double mDot, double aFr, double L, string fluid, double tIn, double tOut, double P, UnitSystemConfig units)
+    {
+        var g = GetChxGeom(hxType);
+        double tAvg = 0.5 * (tIn + tOut);
+        var (rhoIn, _, _, _, _, _) = GetTransportSI(fluid, tIn, P, units);
+        var (rhoOut, _, _, _, _, _) = GetTransportSI(fluid, tOut, P, units);
+        var (rhoAvg, _, mu, _, _, _) = GetTransportSI(fluid, tAvg, P, units);
+        double aMin = Math.Max(1e-6, g.Sigma * aFr);
+        double gMass = Math.Abs(mDot) / aMin;
+        double re = Math.Max(50.0, gMass * g.Dh / mu);
+        double fFanning = g.CF * Math.Pow(re, g.MF);
+        double kc = 0.4 * (1.0 - g.Sigma * g.Sigma);
+        double ke = (1.0 - g.Sigma) * (1.0 - g.Sigma);
+        double ratioArea = g.Alpha * L / Math.Max(1e-4, g.Sigma);
+        double dpPa = (gMass * gMass / (2.0 * rhoIn)) * (
+            (kc + 1.0 - g.Sigma * g.Sigma)
+            + 2.0 * (rhoIn / rhoOut - 1.0)
+            + fFanning * ratioArea * (rhoIn / rhoAvg)
+            - (1.0 - g.Sigma * g.Sigma - ke) * (rhoIn / rhoOut));
+        return new[] { ThermophysicalProperties.FromPa(Math.Max(0.0, dpPa), units) };
+    }
+
+    // =========================================================================
+    // 8. Native EES CALL PYTHON(Script$, in1, in2, ... : out1, out2, ...)
+    // =========================================================================
+
+    public static double[] ExecutePythonCall(
+        string scriptName,
+        double[] numericInputs,
+        string stringInput,
+        string? baseDirectory)
+    {
+        string clean = (scriptName ?? "").Trim().Trim('\'', '"');
+        string? resolved = ResolvePythonScriptPath(clean, baseDirectory);
+        if (resolved == null)
+            throw new FileNotFoundException($"CALL PYTHON script '{clean}' not found in Userlib/Python or model directory.");
+
+        var psi = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "python3",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add(resolved);
+
+        using var proc = System.Diagnostics.Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to launch python3 for CALL PYTHON.");
+
+        proc.StandardInput.WriteLine(stringInput ?? "");
+        proc.StandardInput.WriteLine("0"); // EES normal evaluation mode = 0
+        foreach (double v in numericInputs)
+            proc.StandardInput.WriteLine(v.ToString("G17", System.Globalization.CultureInfo.InvariantCulture));
+        proc.StandardInput.Close();
+
+        string stdout = proc.StandardOutput.ReadToEnd();
+        string stderr = proc.StandardError.ReadToEnd();
+        if (!proc.WaitForExit(5000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            throw new TimeoutException($"CALL PYTHON('{clean}') exceeded 5s timeout.");
+        }
+        if (proc.ExitCode != 0)
+            throw new InvalidOperationException($"CALL PYTHON('{clean}') exited {proc.ExitCode}: {stderr.Trim()}");
+
+        var lines = stdout.Replace("\r\n", "\n").Split('\n');
+        // EES Python protocol: line 0 = SR (message), line 1 = mode (0 = OK), lines 2.. = numeric outputs
+        if (lines.Length >= 2 && int.TryParse(lines[1].Trim(), out int retMode) && retMode != 0)
+            throw new InvalidOperationException($"CALL PYTHON('{clean}') error (mode={retMode}): {lines[0].Trim()}");
+
+        var outs = new List<double>();
+        for (int i = 2; i < lines.Length; i++)
+        {
+            string s = lines[i].Trim();
+            if (string.IsNullOrEmpty(s)) continue;
+            if (double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double val))
+                outs.Add(val);
+        }
+        return outs.ToArray();
+    }
+
+    private static string? ResolvePythonScriptPath(string scriptName, string? baseDir)
+    {
+        if (File.Exists(scriptName)) return Path.GetFullPath(scriptName);
+        var searchDirs = new List<string>();
+        if (!string.IsNullOrWhiteSpace(baseDir))
+        {
+            searchDirs.Add(baseDir);
+            searchDirs.Add(Path.Combine(baseDir, "Python"));
+            searchDirs.Add(Path.Combine(baseDir, "Userlib", "Python"));
+            string? parent = Directory.GetParent(baseDir)?.FullName;
+            if (!string.IsNullOrWhiteSpace(parent))
+            {
+                searchDirs.Add(Path.Combine(parent, "Python"));
+                searchDirs.Add(Path.Combine(parent, "Userlib", "Python"));
+            }
+        }
+        string? envDir = Environment.GetEnvironmentVariable("LSE_USERLIB_DIR");
+        if (!string.IsNullOrWhiteSpace(envDir))
+        {
+            searchDirs.Add(envDir);
+            searchDirs.Add(Path.Combine(envDir, "Python"));
+        }
+        searchDirs.Add(Path.Combine(AppContext.BaseDirectory, "Userlib", "Python"));
+
+        foreach (var d in searchDirs)
+        {
+            if (!Directory.Exists(d)) continue;
+            string direct = Path.Combine(d, scriptName);
+            if (File.Exists(direct)) return direct;
+            // Case-insensitive match on Linux (e.g. 'MDAS.pyw' vs 'mdas.pyw')
+            foreach (var f in Directory.EnumerateFiles(d))
+                if (string.Equals(Path.GetFileName(f), scriptName, StringComparison.OrdinalIgnoreCase))
+                    return f;
+        }
+        return null;
+    }
 }

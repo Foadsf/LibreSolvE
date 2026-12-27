@@ -76,6 +76,14 @@ public class StatementExecutor
         set => _evaluator.LookupTables = value;
     }
 
+    public string? BaseDirectory
+    {
+        get => _evaluator.BaseDirectory;
+        set => _evaluator.BaseDirectory = value;
+    }
+
+    public IO.EesDocument? SourceEesDocument { get; set; }
+
     public StatementExecutor(VariableStore variableStore, FunctionRegistry functionRegistry, SolverSettings solverSettings)
     {
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
@@ -193,9 +201,14 @@ public class StatementExecutor
 
                     _allExpandedEquations.Add(eq);
 
-                    if (TryExtractIntegralSpec(eq, out var spec))
+                    if (TryExtractIntegralSpec(eq, out var spec, out var synthHelperEq))
                     {
                         _integralSpecs.Add(spec);
+                        if (synthHelperEq != null)
+                        {
+                            _algebraicEquations.Add(synthHelperEq);
+                            _allExpandedEquations.Add(synthHelperEq);
+                        }
                     }
                     else
                     {
@@ -223,6 +236,7 @@ public class StatementExecutor
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
         {
+            SeedBinaryEesFreeOdeInputs();
             ExecuteCoupledOdeIntegration();
             // Re-run direct evaluation pass for post-ODE derived quantities (e.g., theta_small_angle_deg)
             RunDirectEvaluationPass(_algebraicEquations);
@@ -265,6 +279,47 @@ public class StatementExecutor
                 catch { }
             }
             activeEqs.Add(eq);
+        }
+
+        // Canonical EES Binary Input Binding:
+        // Native binary .EES files frequently store independent Diagram Window inputs, Parametric Table
+        // independent columns, or Min/Max decision variables outside the Equations window.
+        // When a binary .EES model has degrees of freedom (dof = unknowns - equations > 0), bind ONLY the
+        // exact `dof` independent inputs (never skipping or faking dependent outputs), then solve every
+        // equation from scratch via Tarjan SCC + Hybrid Newton.
+        if (SourceEesDocument != null && SourceEesDocument.IsBinarySource && activeEqs.Count < unknowns.Count)
+        {
+            BindBinaryEesIndependentInputs(activeEqs, unknowns);
+            RunDirectEvaluationPass(activeEqs);
+            // Rebuild activeEqs & unknowns cleanly after binding the dof inputs
+            unknowns.Clear();
+            var rebuilt = new List<EquationNode>(activeEqs.Count);
+            foreach (var eq in activeEqs)
+            {
+                var eqUnks = new List<string>();
+                foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
+                {
+                    if (!_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v))
+                    {
+                        unknowns.Add(v);
+                        eqUnks.Add(v);
+                    }
+                }
+                if (eqUnks.Count == 0)
+                {
+                    try
+                    {
+                        double l = _evaluator.Evaluate(eq.LeftHandSide);
+                        double r = _evaluator.Evaluate(eq.RightHandSide);
+                        double scale = Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
+                        if (double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * scale)
+                            continue;
+                    }
+                    catch { }
+                }
+                rebuilt.Add(eq);
+            }
+            activeEqs = rebuilt;
         }
 
         // Also re-check if any equations remain (for consistency verification)
@@ -555,15 +610,41 @@ public class StatementExecutor
                 for (int i = 0; i < Math.Min(sub.Outputs.Count, call.Outputs.Count); i++)
                     rename[sub.Outputs[i]] = call.Outputs[i];
 
+                bool subComplex = sub.Body.OfType<DirectiveNode>()
+                    .Any(d => d.Text.TrimStart().StartsWith("$Complex", StringComparison.OrdinalIgnoreCase)
+                           && !d.Text.Contains("Off", StringComparison.OrdinalIgnoreCase));
+
                 foreach (var stmt in sub.Body)
                 {
                     if (stmt is EquationNode subEq)
                     {
+                        if (subComplex && TrySplitComplexSubprogramEquation(subEq, rename, call.Line, out var splitEqs))
+                        {
+                            foreach (var se in splitEqs)
+                            {
+                                _algebraicEquations.Add(se);
+                                _allExpandedEquations.Add(se);
+                            }
+                            continue;
+                        }
                         var l = RenameForSubprogram(subEq.LeftHandSide, rename, prefix);
                         var r = RenameForSubprogram(subEq.RightHandSide, rename, prefix);
                         var eq = new EquationNode(l, r) { Line = call.Line };
                         _algebraicEquations.Add(eq);
                         _allExpandedEquations.Add(eq);
+                    }
+                    else if (stmt is CallStatementNode innerCall && _evaluator.UserProcedures.TryGetValue(innerCall.TargetName, out var innerProc))
+                    {
+                        var mappedIns = innerCall.Inputs.Select(a => RenameForSubprogram(a, rename, prefix)).ToList();
+                        var mappedOuts = innerCall.Outputs.Select(a => RenameForSubprogram(a, rename, prefix)).ToList();
+                        for (int k = 0; k < Math.Min(innerProc.Outputs.Count, mappedOuts.Count); k++)
+                        {
+                            string synthFn = $"__proc_{innerProc.Name}_{callSeq}_in_{k}";
+                            _evaluator.SyntheticProcCalls[synthFn] = (innerProc, k);
+                            var eq = new EquationNode(mappedOuts[k], new FunctionCallNode(synthFn, mappedIns) { Line = call.Line }) { Line = call.Line };
+                            _algebraicEquations.Add(eq);
+                            _allExpandedEquations.Add(eq);
+                        }
                     }
                 }
             }
@@ -575,13 +656,39 @@ public class StatementExecutor
                 //   `CALL Solve(X, Y : 0, 0)`!).
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
+                    // Skip string outputs (e.g. Stroke$ in Call Diesel/Otto/TwoStroke) from numeric algebraic equations;
+                    // CollectVars ignores $ variables so emitting a numeric equation for them would steal 1 DOF!
+                    if (proc.Outputs[k].EndsWith("$", StringComparison.Ordinal) ||
+                        (call.Outputs[k] is VariableNode outVarNode && IsStringVarName(outVarNode.Name)))
+                    {
+                        continue;
+                    }
+                    if (call.Outputs[k] is ArrayRangeNode outRange)
+                    {
+                        RunDirectEvaluationPass(_algebraicEquations);
+                        int rStart = (int)Math.Round(_evaluator.Evaluate(outRange.Start));
+                        int rEnd = (int)Math.Round(_evaluator.Evaluate(outRange.End));
+                        string formalOut = proc.Outputs[k];
+                        int brk = formalOut.IndexOf('[');
+                        string formalBase = brk > 0 ? formalOut[..brk] : formalOut;
+                        for (int idx = rStart; idx <= rEnd; idx++)
+                        {
+                            string synthFn = $"__proc_{proc.Name}_{callSeq}_arr_{k}_{idx}";
+                            _evaluator.SyntheticArrayProcCalls[synthFn] = (proc, formalBase, idx);
+                            var rhsCall = new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line };
+                            var eq = new EquationNode(new VariableNode($"{outRange.BaseName}[{idx}]") { Line = call.Line }, rhsCall) { Line = call.Line };
+                            _algebraicEquations.Add(eq);
+                            _allExpandedEquations.Add(eq);
+                        }
+                        continue;
+                    }
                     int outputIndex = k;
-                    string synthFn = $"__proc_{proc.Name}_{callSeq}_{k}";
-                    _evaluator.SyntheticProcCalls[synthFn] = (proc, outputIndex);
-                    var rhsCall = new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line };
-                    var eq = new EquationNode(call.Outputs[k], rhsCall) { Line = call.Line };
-                    _algebraicEquations.Add(eq);
-                    _allExpandedEquations.Add(eq);
+                    string synthFn2 = $"__proc_{proc.Name}_{callSeq}_{k}";
+                    _evaluator.SyntheticProcCalls[synthFn2] = (proc, outputIndex);
+                    var rhsCall2 = new FunctionCallNode(synthFn2, call.Inputs) { Line = call.Line };
+                    var eq2 = new EquationNode(call.Outputs[k], rhsCall2) { Line = call.Line };
+                    _algebraicEquations.Add(eq2);
+                    _allExpandedEquations.Add(eq2);
                 }
             }
             else if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
@@ -655,7 +762,8 @@ public class StatementExecutor
             {
                 var inParamNames = bpSpec.ParamNames.Take(call.Inputs.Count).ToList();
                 while (inParamNames.Count < call.Inputs.Count) inParamNames.Add($"In{inParamNames.Count + 1}");
-                var outParamNames = Enumerable.Range(1, bpSpec.MaxOutputs).Select(i => $"Out{i}").ToList();
+                int outCount = Math.Min(bpSpec.MaxOutputs, call.Outputs.Count);
+                var outParamNames = Enumerable.Range(1, outCount).Select(i => $"Out{i}").ToList();
                 var builtinProc = new ProcedureDefNode(
                     $"__builtin_{call.TargetName}",
                     inParamNames,
@@ -666,7 +774,7 @@ public class StatementExecutor
                             inParamNames.Select(n => (ExpressionNode)new VariableNode(n)).ToList(),
                             outParamNames.Select(n => (ExpressionNode)new VariableNode(n)).ToList())
                     });
-                for (int k = 0; k < Math.Min(bpSpec.MaxOutputs, call.Outputs.Count); k++)
+                for (int k = 0; k < outCount; k++)
                 {
                     string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (builtinProc, k);
@@ -684,6 +792,470 @@ public class StatementExecutor
                 _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'.");
             }
         }
+    }
+
+    private static bool TrySplitComplexSubprogramEquation(
+        EquationNode eq,
+        Dictionary<string, ExpressionNode> rename,
+        int line,
+        out List<EquationNode> splitEqs)
+    {
+        splitEqs = new List<EquationNode>();
+        if (!TryBuildComplexParts(eq.LeftHandSide, rename, line, out var lRe, out var lIm)) return false;
+        if (!TryBuildComplexParts(eq.RightHandSide, rename, line, out var rRe, out var rIm)) return false;
+        splitEqs.Add(new EquationNode(lRe, rRe) { Line = line });
+        splitEqs.Add(new EquationNode(lIm, rIm) { Line = line });
+        return true;
+    }
+
+    private static bool TryBuildComplexParts(
+        ExpressionNode expr,
+        Dictionary<string, ExpressionNode> rename,
+        int line,
+        out ExpressionNode re,
+        out ExpressionNode im)
+    {
+        re = new NumberNode(0); im = new NumberNode(0);
+        switch (expr)
+        {
+            case NumberNode n:
+                re = n; im = new NumberNode(0) { Line = line }; return true;
+            case VariableNode v:
+            {
+                if (rename.TryGetValue(v.Name + "_r", out var vr) && rename.TryGetValue(v.Name + "_i", out var vi))
+                {
+                    re = vr; im = vi; return true;
+                }
+                if (rename.TryGetValue(v.Name, out var exact))
+                {
+                    re = exact; im = new NumberNode(0) { Line = line }; return true;
+                }
+                return false;
+            }
+            case BinaryOperationNode b:
+            {
+                if (!TryBuildComplexParts(b.Left, rename, line, out var ar, out var ai)) return false;
+                if (b.Operator == BinaryOperator.Power && b.Right is NumberNode pNum && Math.Abs(pNum.Value - 2.0) < 1e-12)
+                {
+                    // (a + bi)^2 = (a^2 - b^2) + (2*a*b)i
+                    re = new BinaryOperationNode(
+                        new BinaryOperationNode(ar, BinaryOperator.Power, new NumberNode(2) { Line = line }) { Line = line },
+                        BinaryOperator.Subtract,
+                        new BinaryOperationNode(ai, BinaryOperator.Power, new NumberNode(2) { Line = line }) { Line = line }) { Line = line };
+                    im = new BinaryOperationNode(
+                        new BinaryOperationNode(new NumberNode(2) { Line = line }, BinaryOperator.Multiply, ar) { Line = line },
+                        BinaryOperator.Multiply, ai) { Line = line };
+                    return true;
+                }
+                if (!TryBuildComplexParts(b.Right, rename, line, out var br, out var bi)) return false;
+                if (b.Operator == BinaryOperator.Add)
+                {
+                    re = new BinaryOperationNode(ar, BinaryOperator.Add, br) { Line = line };
+                    im = new BinaryOperationNode(ai, BinaryOperator.Add, bi) { Line = line };
+                    return true;
+                }
+                if (b.Operator == BinaryOperator.Subtract)
+                {
+                    re = new BinaryOperationNode(ar, BinaryOperator.Subtract, br) { Line = line };
+                    im = new BinaryOperationNode(ai, BinaryOperator.Subtract, bi) { Line = line };
+                    return true;
+                }
+                if (b.Operator == BinaryOperator.Multiply)
+                {
+                    re = new BinaryOperationNode(
+                        new BinaryOperationNode(ar, BinaryOperator.Multiply, br) { Line = line },
+                        BinaryOperator.Subtract,
+                        new BinaryOperationNode(ai, BinaryOperator.Multiply, bi) { Line = line }) { Line = line };
+                    im = new BinaryOperationNode(
+                        new BinaryOperationNode(ar, BinaryOperator.Multiply, bi) { Line = line },
+                        BinaryOperator.Add,
+                        new BinaryOperationNode(ai, BinaryOperator.Multiply, br) { Line = line }) { Line = line };
+                    return true;
+                }
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private void SeedBinaryEesFreeOdeInputs()
+    {
+        if (SourceEesDocument == null || !SourceEesDocument.IsBinarySource) return;
+        var varInfoMap = SourceEesDocument.Variables
+            .Where(v => !string.IsNullOrWhiteSpace(v.Name))
+            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        // Identify all variables that appear as LHS of an algebraic equation or as an ODE state/indep var
+        var definedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eq in _algebraicEquations)
+            if (eq.LeftHandSide is VariableNode lv) definedVars.Add(lv.Name);
+        foreach (var sp in _integralSpecs)
+        {
+            definedVars.Add(sp.DepVar);
+            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode iv)
+                definedVars.Add(iv.Name);
+        }
+
+        // Collect every variable referenced in Integral limits/offsets vs algebraic equations
+        var integralArgVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sp in _integralSpecs)
+        {
+            if (sp.InitOffset != null)
+            {
+                var ov = CollectVars(sp.InitOffset);
+                integralArgVars.UnionWith(ov);
+                referenced.UnionWith(ov);
+            }
+            for (int i = 0; i < sp.IntegralCall.Arguments.Count; i++)
+            {
+                if (i != 1)
+                {
+                    var av = CollectVars(sp.IntegralCall.Arguments[i]);
+                    if (i >= 2) integralArgVars.UnionWith(av);
+                    referenced.UnionWith(av);
+                }
+            }
+        }
+        foreach (var eq in _algebraicEquations)
+        {
+            referenced.UnionWith(CollectVars(eq.LeftHandSide));
+            referenced.UnionWith(CollectVars(eq.RightHandSide));
+        }
+
+        // Seed EES runtime context counters if referenced in ODE equations (e.g. Beer.EES Loop#, PixelsPerInch#)
+        foreach (var (rtName, rtVal) in new[] { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) })
+        {
+            if (referenced.Contains(rtName) && !_variableStore.IsExplicitlySet(rtName) && !_variableStore.IsSolvedSet(rtName))
+                _variableStore.SetVariable(rtName, rtVal);
+        }
+
+        // Helper: would seeding `cand` leave any algebraic equation with 0 unknowns (overconstraining an equation like `c_p = c_v + R`)?
+        bool WouldOverconstrainAnyEquation(string cand)
+        {
+            foreach (var eq in _algebraicEquations)
+            {
+                var eqVars = CollectVars(eq.LeftHandSide);
+                eqVars.UnionWith(CollectVars(eq.RightHandSide));
+                if (!eqVars.Contains(cand)) continue;
+                int otherUnks = 0;
+                foreach (var ov in eqVars)
+                {
+                    if (string.Equals(ov, cand, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!_variableStore.IsExplicitlySet(ov) && !_variableStore.IsSolvedSet(ov))
+                        otherUnks++;
+                }
+                if (otherUnks == 0) return true;
+            }
+            return false;
+        }
+
+        // Seed true free ODE inputs:
+        //  - Integral limit/offset parameters (e.g. von Karman.EES f`_0, g`_0; gas spring.EES L_o, Time_final)
+        //  - Binary VarRec IsFixedInput (blk == 0xFFFF) variables that do not overconstrain any algebraic equation
+        //    (e.g. spring.EES P_1, K, k_fric; gas spring.EES V_o_liters, k_friction -- while leaving c_v, P, T, acc free!)
+        bool hasBinaryVarRecords = varInfoMap.Count > 0;
+        foreach (var v in referenced)
+        {
+            if (definedVars.Contains(v) || _variableStore.IsExplicitlySet(v) || _variableStore.IsSolvedSet(v)) continue;
+            bool isLimitOrOffset = integralArgVars.Contains(v);
+            if (!isLimitOrOffset)
+            {
+                if (hasBinaryVarRecords && (!varInfoMap.TryGetValue(v, out var vi) || !vi.IsFixedInput || vi.IsStringVariable))
+                    continue;
+                if (WouldOverconstrainAnyEquation(v))
+                    continue;
+            }
+            if (TryGetBinaryInputValue(v, varInfoMap, out double val))
+                _variableStore.SetVariable(v, val);
+        }
+        // Re-run direct evaluation pass so newly seeded inputs resolve constants (e.g. V_o, P_static, c_p, k, Step)
+        RunDirectEvaluationPass(_algebraicEquations);
+
+        // Solve any pure pre-ODE 1-unknown non-ODE equations (like `c_p = c_v + R` in gas spring.EES where c_p and R are known!)
+        var stateAndInd = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sp in _integralSpecs)
+        {
+            stateAndInd.Add(sp.DepVar);
+            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode ivn)
+                stateAndInd.Add(ivn.Name);
+        }
+        bool solvedPre = true;
+        while (solvedPre)
+        {
+            solvedPre = false;
+            foreach (var eq in _algebraicEquations.ToList())
+            {
+                var eqVars = CollectVars(eq.LeftHandSide);
+                eqVars.UnionWith(CollectVars(eq.RightHandSide));
+                if (eqVars.Any(v => stateAndInd.Contains(v))) continue;
+                var unks = eqVars.Where(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)).ToList();
+                if (unks.Count == 1)
+                {
+                    var preSolver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
+                    var rep = preSolver.Solve(new[] { eq }, unks, CollectVars);
+                    if (rep.Converged)
+                    {
+                        solvedPre = true;
+                        RunDirectEvaluationPass(_algebraicEquations);
+                    }
+                }
+            }
+        }
+    }
+
+    private void BindBinaryEesIndependentInputs(List<EquationNode> activeEqs, HashSet<string> unknowns)
+    {
+        int dof = unknowns.Count - activeEqs.Count;
+        if (dof <= 0 || SourceEesDocument == null) return;
+
+        var varInfoMap = SourceEesDocument.Variables
+            .Where(v => !string.IsNullOrWhiteSpace(v.Name))
+            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        // Precompute equation -> unknowns incidence map for exact structural-rank (Kuhn bipartite matching) checks
+        var eqVarSets = new List<HashSet<string>>(activeEqs.Count);
+        var varDegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eq in activeEqs)
+        {
+            var vs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
+            {
+                if (unknowns.Contains(v))
+                {
+                    vs.Add(v);
+                    varDegree[v] = varDegree.TryGetValue(v, out int d) ? d + 1 : 1;
+                }
+            }
+            eqVarSets.Add(vs);
+        }
+
+        var remainingUnknowns = new HashSet<string>(unknowns, StringComparer.OrdinalIgnoreCase);
+        bool CanBindPreservingFullRank(string candidate)
+        {
+            if (!remainingUnknowns.Contains(candidate)) return false;
+            remainingUnknowns.Remove(candidate);
+            bool ok = HasFullEquationMatching(eqVarSets, remainingUnknowns);
+            if (!ok) remainingUnknowns.Add(candidate);
+            return ok;
+        }
+
+        // Built-in EES runtime context counters
+        foreach (var (rtName, rtVal) in new[] { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) })
+        {
+            if (dof > 0 && remainingUnknowns.Contains(rtName) && !_variableStore.IsExplicitlySet(rtName))
+            {
+                if (CanBindPreservingFullRank(rtName))
+                {
+                    _variableStore.SetVariable(rtName, rtVal);
+                    dof--;
+                }
+            }
+        }
+        if (dof <= 0) return;
+
+        // Track variables that appear as a simple LHS assignment (less likely to be independent inputs)
+        var lhsVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eq in activeEqs)
+            if (eq.LeftHandSide is VariableNode lv) lhsVars.Add(lv.Name);
+
+        // Track Parametric Table columns (first finite row value + whether column is a uniformly spaced sweep input!)
+        var paramColVals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var uniformSweepCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pt in SourceEesDocument.EmbeddedParametricTables.GetAllTables())
+        {
+            if (pt.Rows.Count == 0) continue;
+            for (int c = 0; c < pt.Columns.Count; c++)
+            {
+                string col = pt.Columns[c];
+                if (col.EndsWith("$", StringComparison.Ordinal)) continue;
+                var finiteVals = new List<double>();
+                for (int r = 0; r < pt.Rows.Count; r++)
+                {
+                    if (c < pt.Rows[r].Length && double.IsFinite(pt.Rows[r][c]))
+                        finiteVals.Add(pt.Rows[r][c]);
+                }
+                if (finiteVals.Count == 0) continue;
+                if (!paramColVals.ContainsKey(col))
+                    paramColVals[col] = finiteVals[0];
+                // Detect uniform arithmetic progression (e.g. T_amb = -15, -10, -5, 0, 5, 10, 15 or theta = 0, 2, 4, ...)
+                if (finiteVals.Count >= 3)
+                {
+                    double step0 = finiteVals[1] - finiteVals[0];
+                    if (Math.Abs(step0) > 1e-12)
+                    {
+                        bool uniform = true;
+                        for (int k = 2; k < Math.Min(finiteVals.Count, 12); k++)
+                        {
+                            double stepK = finiteVals[k] - finiteVals[k - 1];
+                            if (Math.Abs(stepK - step0) > 1e-4 * Math.Max(1.0, Math.Abs(step0)))
+                            {
+                                uniform = false;
+                                break;
+                            }
+                        }
+                        if (uniform) uniformSweepCols.Add(col);
+                    }
+                }
+            }
+        }
+
+        // Priority ordering:
+        // 0: Binary EES IsFixedInput (VarRec+72==0xFFFF) AND !isLhs
+        // 1: Binary EES IsFixedInput (VarRec+72==0xFFFF) (e.g. Diagram inputs like CompressionRatio, CutoffRatio)
+        // 2: !isLhs AND Parametric Table uniform sweep input column (e.g. T_amb in capvst.ees)
+        // 3: !isLhs AND Parametric Table column
+        // 4: !isLhs AND has explicit finite bounds or saved VarInfo value
+        // 5: !isLhs
+        // 6: Parametric Table uniform sweep column (even if on LHS)
+        // 7: Parametric Table column / bounded / saved VarInfo
+        var ordered = remainingUnknowns
+            .Where(u => !_variableStore.IsExplicitlySet(u) && !_variableStore.IsSolvedSet(u))
+            .OrderBy(u =>
+            {
+                bool isLhs = lhsVars.Contains(u);
+                bool inParam = paramColVals.ContainsKey(u);
+                bool isUniform = uniformSweepCols.Contains(u);
+                bool hasVi = varInfoMap.TryGetValue(u, out var vi);
+                bool isFixed = hasVi && vi!.IsFixedInput && !vi.IsStringVariable;
+                bool hasBounds = hasVi && (vi!.LowerBound.HasValue || vi.UpperBound.HasValue);
+                if (isFixed && !isLhs) return 0;
+                if (isFixed) return 1;
+                if (!isLhs && isUniform) return 2;
+                if (!isLhs && inParam) return 3;
+                if (!isLhs && hasBounds) return 4;
+                if (!isLhs) return 5;
+                if (isUniform) return 6;
+                if (inParam) return 7;
+                if (hasBounds) return 8;
+                return 9;
+            })
+            .ThenBy(u => varDegree.TryGetValue(u, out int deg) ? deg : 999)
+            .ThenBy(u => u, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var u in ordered)
+        {
+            if (dof <= 0) break;
+            double? chosenVal = null;
+            if (varInfoMap.TryGetValue(u, out var viFixed) && viFixed.IsFixedInput && !viFixed.IsStringVariable)
+            {
+                if (viFixed.SolvedValue.HasValue && double.IsFinite(viFixed.SolvedValue.Value) && Math.Abs(viFixed.SolvedValue.Value) < 1e50)
+                    chosenVal = viFixed.SolvedValue.Value;
+                else if (viFixed.HasNonDefaultGuess && double.IsFinite(viFixed.GuessValue) && Math.Abs(viFixed.GuessValue) < 1e50)
+                    chosenVal = viFixed.GuessValue;
+            }
+            if (!chosenVal.HasValue && uniformSweepCols.Contains(u) && paramColVals.TryGetValue(u, out double uVal))
+                chosenVal = uVal;
+            if (!chosenVal.HasValue && TryGetBinaryInputValue(u, varInfoMap, out double bVal))
+                chosenVal = bVal;
+            if (!chosenVal.HasValue && paramColVals.TryGetValue(u, out double pVal))
+                chosenVal = pVal;
+            if (!chosenVal.HasValue && !lhsVars.Contains(u))
+                chosenVal = 1.0;
+
+            if (chosenVal.HasValue && CanBindPreservingFullRank(u))
+            {
+                _variableStore.SetVariable(u, chosenVal.Value);
+                dof--;
+            }
+        }
+    }
+
+    private static bool HasFullEquationMatching(List<HashSet<string>> eqVarSets, HashSet<string> availableVars)
+    {
+        int m = eqVarSets.Count;
+        if (availableVars.Count < m) return false;
+        var varList = availableVars.ToList();
+        var varIdx = new Dictionary<string, int>(varList.Count, StringComparer.OrdinalIgnoreCase);
+        for (int j = 0; j < varList.Count; j++) varIdx[varList[j]] = j;
+
+        var adj = new List<int>[m];
+        for (int i = 0; i < m; i++)
+        {
+            var row = new List<int>();
+            foreach (var v in eqVarSets[i])
+                if (varIdx.TryGetValue(v, out int j)) row.Add(j);
+            if (row.Count == 0) return false;
+            adj[i] = row;
+        }
+
+        var matchVar = new int[varList.Count];
+        Array.Fill(matchVar, -1);
+
+        bool TryAugment(int eq, bool[] visited)
+        {
+            foreach (int v in adj[eq])
+            {
+                if (visited[v]) continue;
+                visited[v] = true;
+                if (matchVar[v] == -1 || TryAugment(matchVar[v], visited))
+                {
+                    matchVar[v] = eq;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        int matched = 0;
+        for (int i = 0; i < m; i++)
+        {
+            var visited = new bool[varList.Count];
+            if (TryAugment(i, visited)) matched++;
+            else return false;
+        }
+        return matched == m;
+    }
+
+    private bool TryGetBinaryInputValue(string name, Dictionary<string, IO.EesVariableInfo> varInfoMap, out double value)
+    {
+        if (SourceEesDocument != null)
+        {
+            foreach (var pt in SourceEesDocument.EmbeddedParametricTables.GetAllTables())
+            {
+                int colIdx = pt.Columns.FindIndex(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase));
+                if (colIdx >= 0)
+                {
+                    for (int r = 0; r < pt.Rows.Count; r++)
+                    {
+                        if (colIdx < pt.Rows[r].Length && double.IsFinite(pt.Rows[r][colIdx]))
+                        {
+                            value = pt.Rows[r][colIdx];
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if (varInfoMap.TryGetValue(name, out var vi))
+        {
+            if (vi.SolvedValue.HasValue && double.IsFinite(vi.SolvedValue.Value) && Math.Abs(vi.SolvedValue.Value) < 1e50)
+            {
+                value = vi.SolvedValue.Value;
+                return true;
+            }
+            if (vi.HasNonDefaultGuess && double.IsFinite(vi.GuessValue) && Math.Abs(vi.GuessValue) < 1e50)
+            {
+                value = vi.GuessValue;
+                return true;
+            }
+            if (vi.LowerBound.HasValue && vi.UpperBound.HasValue)
+            {
+                value = 0.5 * (vi.LowerBound.Value + vi.UpperBound.Value);
+                return true;
+            }
+        }
+        if (_solverSettings.HasGuessValue(name))
+        {
+            value = _solverSettings.GetGuessValue(name);
+            return true;
+        }
+        value = 0.0;
+        return false;
     }
 
     private ExpressionNode RenameForSubprogram(ExpressionNode node, Dictionary<string, ExpressionNode> map, string prefix)
@@ -784,8 +1356,35 @@ public class StatementExecutor
             double upper = call.Arguments.Count >= 4
                 ? _evaluator.Evaluate(call.Arguments[3])
                 : (_variableStore.TryGetVariable(indVar, out double ivUpper) ? ivUpper : 1.0);
-            double step = call.Arguments.Count >= 5 ? _evaluator.Evaluate(call.Arguments[4]) : 0.0;
-            if (step < 0.0) step = 0.0;
+            double step = 0.0;
+            if (call.Arguments.Count >= 5)
+            {
+                try
+                {
+                    step = _evaluator.Evaluate(call.Arguments[4]);
+                }
+                catch
+                {
+                    // Variable step expression referencing indVar (e.g. Beer.EES: Step = 0.001*(2*Time+1))
+                    _variableStore.SetVariable(indVar, lower);
+                    RunDirectEvaluationPass(_algebraicEquations);
+                    try { step = _evaluator.Evaluate(call.Arguments[4]); } catch { step = 0.0; }
+                }
+                if (!double.IsFinite(step) || step <= 0.0)
+                {
+                    // Evaluate initial step at indVar = lower if step variable depends on indVar
+                    if (call.Arguments[4] is VariableNode sv && !_variableStore.IsExplicitlySet(sv.Name))
+                    {
+                        var stepEq = _algebraicEquations.FirstOrDefault(e => e.LeftHandSide is VariableNode lv && string.Equals(lv.Name, sv.Name, StringComparison.OrdinalIgnoreCase));
+                        if (stepEq != null)
+                        {
+                            _variableStore.SetVariable(indVar, lower);
+                            try { step = _evaluator.Evaluate(stepEq.RightHandSide); } catch { step = 0.0; }
+                        }
+                    }
+                }
+            }
+            if (!double.IsFinite(step) || step < 0.0) step = 0.0;
 
             indVars.Add(indVar);
             depVars.Add(depVar);
@@ -812,8 +1411,11 @@ public class StatementExecutor
                 var eq = _algebraicEquations[i];
                 var eqVars = CollectVars(eq.LeftHandSide);
                 eqVars.UnionWith(CollectVars(eq.RightHandSide));
-                // Include equation if its LHS variable is needed OR it mentions the independent var or a state var
+                // Include equation if its LHS variable is needed, OR it is an implicit DAE equation (non-VariableNode LHS)
+                // referencing any needed ODE variable (e.g. gas spring.EES: P*V/T = P_o*V_o/T_o, -R*ln(V/V_o) = c_v*ln(T/T_o)),
+                // OR it mentions the independent var, a state var, or an integrand variable!
                 bool touches = (eq.LeftHandSide is VariableNode lv && needed.Contains(lv.Name))
+                            || (eq.LeftHandSide is not VariableNode && eqVars.Any(v => needed.Contains(v)))
                             || eqVars.Any(v => indVars.Contains(v) || depVars.Contains(v))
                             || eqVars.Any(v => stateSpecs.Any(s => CollectVars(s.Integrand).Contains(v)));
                 if (touches)
@@ -926,33 +1528,49 @@ public class StatementExecutor
         return false;
     }
 
+    private int _synthIntegralCounter;
+
     private bool TryExtractIntegralSpec(
         EquationNode eq,
-        out (string DepVar, FunctionCallNode IntegralCall, ExpressionNode? InitOffset, int Line) spec)
+        out (string DepVar, FunctionCallNode IntegralCall, ExpressionNode? InitOffset, int Line) spec,
+        out EquationNode? synthHelperEq)
     {
         spec = default;
-        if (eq.LeftHandSide is not VariableNode lv) return false;
+        synthHelperEq = null;
 
-        // Form 1: y = Integral(...)
-        if (eq.RightHandSide is FunctionCallNode fc && string.Equals(fc.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+        if (eq.LeftHandSide is VariableNode lv)
         {
-            spec = (lv.Name, fc, null, eq.Line);
-            return true;
+            // Form 1: y = Integral(...)
+            if (eq.RightHandSide is FunctionCallNode fc && string.Equals(fc.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+            {
+                spec = (lv.Name, fc, null, eq.Line);
+                return true;
+            }
+
+            // Form 2 (canonical EES Appendix G Eq. G-23): y = y_ini + Integral(...)  OR  y = Integral(...) + y_ini
+            if (eq.RightHandSide is BinaryOperationNode bin && bin.Operator == BinaryOperator.Add)
+            {
+                if (bin.Right is FunctionCallNode fcR && string.Equals(fcR.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    spec = (lv.Name, fcR, bin.Left, eq.Line);
+                    return true;
+                }
+                if (bin.Left is FunctionCallNode fcL && string.Equals(fcL.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    spec = (lv.Name, fcL, bin.Right, eq.Line);
+                    return true;
+                }
+            }
+            return false;
         }
 
-        // Form 2 (canonical EES Appendix G Eq. G-23): y = y_ini + Integral(...)  OR  y = Integral(...) + y_ini
-        if (eq.RightHandSide is BinaryOperationNode bin && bin.Operator == BinaryOperator.Add)
+        // Form 3 (general EES implicit integral balance, e.g. spring.EES: n*c_v*(T-T_1) = integral(-P*A*vel+k_fric*vel^2, time, 0, time_final))
+        if (eq.RightHandSide is FunctionCallNode fcGen && string.Equals(fcGen.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
         {
-            if (bin.Right is FunctionCallNode fcR && string.Equals(fcR.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
-            {
-                spec = (lv.Name, fcR, bin.Left, eq.Line);
-                return true;
-            }
-            if (bin.Left is FunctionCallNode fcL && string.Equals(fcL.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase))
-            {
-                spec = (lv.Name, fcL, bin.Right, eq.Line);
-                return true;
-            }
+            string synthVar = $"__int_state_{++_synthIntegralCounter}";
+            spec = (synthVar, fcGen, null, eq.Line);
+            synthHelperEq = new EquationNode(eq.LeftHandSide, new VariableNode(synthVar) { Line = eq.Line }) { Line = eq.Line };
+            return true;
         }
         return false;
     }
@@ -1207,7 +1825,24 @@ public class StatementExecutor
                 break;
             case FunctionCallNode fn:
                 string up = fn.FunctionName.ToUpperInvariant();
-                if (up is "CONVERT" or "UNITSYSTEM") break;
+                if (up is "CONVERT" or "UNITSYSTEM" or "ISIDEALGAS") break;
+                if (up == "INTERPOLATE2D")
+                {
+                    // Interpolate2D('Tbl', zCol, xCol, yCol, xCol=xVal, yCol=yVal): args 0..3 are table/column names
+                    for (int i = 4; i < fn.Arguments.Count; i++) CollectVarsInto(fn.Arguments[i], set);
+                    break;
+                }
+                if (up == "INTERPOLATE2DM")
+                {
+                    for (int i = 1; i < fn.Arguments.Count; i++) CollectVarsInto(fn.Arguments[i], set);
+                    break;
+                }
+                if (up is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE")
+                {
+                    foreach (var a in fn.Arguments)
+                        if (a is NamedArgNode na) CollectVarsInto(na.Value, set);
+                    break;
+                }
                 if (up == "CONVERTTEMP")
                 {
                     if (fn.Arguments.Count >= 3) CollectVarsInto(fn.Arguments[2], set);

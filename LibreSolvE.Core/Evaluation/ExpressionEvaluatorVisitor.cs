@@ -36,7 +36,10 @@ public class ExpressionEvaluatorVisitor
     public Dictionary<string, FunctionDefNode> UserFunctions { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ProcedureDefNode> UserProcedures { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Calls, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
     public LookupTableStore LookupTables { get; set; } = new();
+    public string? BaseDirectory { get; set; }
 
     public ExpressionEvaluatorVisitor(
         VariableStore variableStore,
@@ -327,12 +330,22 @@ public class ExpressionEvaluatorVisitor
             return double.TryParse(s, NumberStyles.Any, CultureInfo.InvariantCulture, out double v) ? v : double.NaN;
         }
 
-        // 8. Synthetic CALL procedure output dispatch (supports string & array-range inputs!)
+        // 8. Synthetic CALL procedure output dispatch (supports string & array-range inputs/outputs!)
         if (SyntheticProcCalls.TryGetValue(funcCall.FunctionName, out var synth))
         {
             var outs = ExecuteUserProcedure(synth.Proc, funcCall.Arguments);
             return outs[synth.OutputIndex];
         }
+        if (SyntheticArrayProcCalls.TryGetValue(funcCall.FunctionName, out var arrSynth))
+        {
+            var localStore = ExecuteUserProcedureToStore(arrSynth.Proc, funcCall.Arguments);
+            string elem = $"{arrSynth.OutBaseName}[{arrSynth.ArrayIndex}]";
+            return localStore.HasVariable(elem) ? localStore.GetVariable(elem) : 0.0;
+        }
+
+        // 8a. EES fluid metadata predicate: IsIdealGas(Fluid$) -> 1 if ideal gas, 0 otherwise
+        if (fnUpper == "ISIDEALGAS" && funcCall.Arguments.Count == 1)
+            return ThermophysicalProperties.IsIdealGasFluid(ExtractIdentifierOrString(funcCall.Arguments[0])) ? 1.0 : 0.0;
 
         // 8b. User-defined FUNCTION (takes precedence over built-ins, matching EES shadowing rules e.g. ChemEq.EES)
         if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
@@ -376,6 +389,11 @@ public class ExpressionEvaluatorVisitor
             return EesHandbookLibraries.CondensationVerticalPlate(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
         if (fnUpper == "CONDENSATION_HORIZONTAL_TUBE" && funcCall.Arguments.Count == 4)
             return EesHandbookLibraries.CondensationHorizontalTube(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
+        if (fnUpper == "K_SHARP_EDGED_PIPE_EXIT" && funcCall.Arguments.Count >= 1)
+        {
+            string reg = ExtractIdentifierOrString(funcCall.Arguments[0]).Trim().ToLowerInvariant();
+            return reg.StartsWith("lam") ? 2.0 : 1.0;
+        }
 
         // 9d. Built-in EES Userlib RK4(LowX, HighX, StepX, Y0) calling user-defined fRK4(x, y)
         if (fnUpper == "RK4" && funcCall.Arguments.Count == 4 && UserFunctions.TryGetValue("fRK4", out var frk4))
@@ -404,9 +422,10 @@ public class ExpressionEvaluatorVisitor
             return yVal;
         }
 
-        // 10. Lookup / Interpolate / Differentiate / NTableRuns / TableValue / NRows / LookupCellEmpty / SumLookup
-        if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE"
-            or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL" or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY"
+        // 10. Lookup / Interpolate / Interpolate2D / Interpolate2DM / Differentiate / NTableRuns / NLookupRows / NLookupCols / TableValue / NRows / LookupCellEmpty / SumLookup
+        if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "INTERPOLATE2D" or "INTERPOLATE2DM"
+            or "DIFFERENTIATE" or "NTABLERUNS" or "NLOOKUPROWS" or "NLOOKUPCOLS" or "LOOKUPROW" or "LOOKUPCOL"
+            or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY"
             or "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
             return EvaluateLookupCall(fnUpper, funcCall);
 
@@ -493,10 +512,39 @@ public class ExpressionEvaluatorVisitor
 
     private double EvaluateLookupCall(string fnUpper, FunctionCallNode funcCall)
     {
-        if (fnUpper == "NTABLERUNS" || fnUpper == "NROWS")
+        if (fnUpper is "NTABLERUNS" or "NROWS" or "NLOOKUPROWS")
         {
             string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
             return LookupTables.GetRowCount(tbl);
+        }
+        if (fnUpper == "NLOOKUPCOLS")
+        {
+            string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
+            return LookupTables.GetColCount(tbl);
+        }
+        if (fnUpper == "INTERPOLATE2DM" && funcCall.Arguments.Count >= 3)
+        {
+            string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            double colKeyVal = Evaluate(funcCall.Arguments[1]);
+            double rowKeyVal = Evaluate(funcCall.Arguments[2]);
+            return LookupTables.Interpolate2DM(tbl, colKeyVal, rowKeyVal);
+        }
+        if (fnUpper == "INTERPOLATE2D" && funcCall.Arguments.Count >= 6)
+        {
+            // Canonical EES: Interpolate2D('Tbl', zCol, xCol, yCol, xCol=xVal, yCol=yVal)
+            string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            string zCol = ExtractIdentifierOrString(funcCall.Arguments[1]);
+            string c1 = ExtractIdentifierOrString(funcCall.Arguments[2]);
+            string c2 = ExtractIdentifierOrString(funcCall.Arguments[3]);
+            if (funcCall.Arguments[4] is NamedArgNode na1 && funcCall.Arguments[5] is NamedArgNode na2)
+            {
+                double v1 = Evaluate(na1.Value);
+                double v2 = Evaluate(na2.Value);
+                double xVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v1 : v2;
+                double yVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v2 : v1;
+                return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal);
+            }
+            return LookupTables.Interpolate2D(tbl, zCol, c1, c2, Evaluate(funcCall.Arguments[4]), Evaluate(funcCall.Arguments[5]));
         }
         if (fnUpper == "LOOKUPCELLEMPTY")
             return 0.0;
@@ -688,10 +736,27 @@ public class ExpressionEvaluatorVisitor
         return localStore.GetVariable(fn.Name);
     }
 
-    public double[] ExecuteUserProcedure(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
+    private VariableStore ExecuteUserProcedureToStore(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
     {
         if (inputExprs.Count != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputExprs.Count}.");
+
+        // Honor EES $maxCalls directive (e.g. Beer.EES SetDiameters/SetPositions with Random())
+        int maxCalls = 0;
+        foreach (var st in proc.Body)
+        {
+            if (st is DirectiveNode dn)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(dn.Text, @"^\$maxCalls\s+(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success && int.TryParse(m.Groups[1].Value, out int mc) && mc > 0)
+                    maxCalls = mc;
+            }
+        }
+        if (maxCalls > 0 && _procMaxCallsCache.TryGetValue(proc.Name, out var entry) && entry.Calls >= 1)
+        {
+            // Return cached store so stochastic procedures (Random) remain smooth & deterministic across ODE/Newton steps
+            return entry.CachedStore;
+        }
 
         var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
         var commonNames = new List<string>();
@@ -702,6 +767,18 @@ public class ExpressionEvaluatorVisitor
 
         var localEval = CreateChildEvaluator(localStore);
         localEval.ExecuteProceduralBlock(proc.Body);
+
+        if (maxCalls > 0)
+        {
+            int prev = _procMaxCallsCache.TryGetValue(proc.Name, out var e) ? e.Calls : 0;
+            _procMaxCallsCache[proc.Name] = (prev + 1, localStore);
+        }
+        return localStore;
+    }
+
+    public double[] ExecuteUserProcedure(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
+    {
+        var localStore = ExecuteUserProcedureToStore(proc, inputExprs);
 
         var outputs = new double[proc.Outputs.Count];
         for (int i = 0; i < proc.Outputs.Count; i++)
@@ -748,7 +825,8 @@ public class ExpressionEvaluatorVisitor
     {
         var child = new ExpressionEvaluatorVisitor(localStore, _functionRegistry, _statementExecutor, _warningsAsErrors)
         {
-            LookupTables = LookupTables
+            LookupTables = LookupTables,
+            BaseDirectory = BaseDirectory
         };
         foreach (var kvp in UserFunctions) child.UserFunctions[kvp.Key] = kvp.Value;
         foreach (var kvp in UserProcedures) child.UserProcedures[kvp.Key] = kvp.Value;
@@ -1039,7 +1117,11 @@ public class ExpressionEvaluatorVisitor
             ["Inertia_Rect"]           = (2, 4, new[] { "b", "h" }),
             ["Inertia_Circle"]         = (1, 4, new[] { "D" }),
             ["Inertia_HollowCircle"]   = (2, 4, new[] { "D_o", "D_i" }),
-            ["Inertia_IBeam"]          = (4, 4, new[] { "b", "h", "t_f", "t_w" })
+            ["Inertia_IBeam"]          = (4, 4, new[] { "b", "h", "t_f", "t_w" }),
+            ["CHX_geom_finned_tube"]   = (1, 7, new[] { "HX$" }),
+            ["CHX_h_finned_tube"]      = (6, 1, new[] { "HX$", "m_dot", "A_fr", "Fluid$", "T", "P" }),
+            ["CHX_DELTAp_finned_tube"] = (8, 1, new[] { "HX$", "m_dot", "A_fr", "L", "Fluid$", "T_in", "T_out", "P" }),
+            ["PYTHON"]                 = (1, 16, new[] { "Script$" })
         };
 
     internal bool TryEvaluateBuiltinProcedure(string name, IReadOnlyList<ExpressionNode> inputs, out double[] outputs)
@@ -1048,6 +1130,34 @@ public class ExpressionEvaluatorVisitor
         var u = _functionRegistry.UnitSystem;
         switch (key)
         {
+            case "CHX_GEOM_FINNED_TUBE" when inputs.Count >= 1:
+                outputs = EesHandbookLibraries.ChxGeomFinnedTube(ExtractIdentifierOrString(inputs[0]));
+                return true;
+            case "CHX_H_FINNED_TUBE" when inputs.Count >= 6:
+                outputs = EesHandbookLibraries.ChxHFinnedTube(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    ExtractIdentifierOrString(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), u);
+                return true;
+            case "CHX_DELTAP_FINNED_TUBE" when inputs.Count >= 8:
+                outputs = EesHandbookLibraries.ChxDeltaPFinnedTube(
+                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
+                    Evaluate(inputs[3]), ExtractIdentifierOrString(inputs[4]),
+                    Evaluate(inputs[5]), Evaluate(inputs[6]), Evaluate(inputs[7]), u);
+                return true;
+            case "PYTHON" when inputs.Count >= 1:
+            {
+                string script = ExtractIdentifierOrString(inputs[0]);
+                string strIn = "";
+                var nums = new List<double>();
+                for (int i = 1; i < inputs.Count; i++)
+                {
+                    if (inputs[i] is StringLiteralNode sl) strIn = sl.Value;
+                    else if (inputs[i] is VariableNode vn && vn.Name.EndsWith('$')) strIn = EvaluateString(vn);
+                    else nums.Add(Evaluate(inputs[i]));
+                }
+                outputs = EesHandbookLibraries.ExecutePythonCall(script, nums.ToArray(), strIn, BaseDirectory);
+                return true;
+            }
             case "LIBRSSCFLASH" when inputs.Count >= 3:
                 outputs = EesScientificDllParity.LiBrFlash(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), u);
                 return true;

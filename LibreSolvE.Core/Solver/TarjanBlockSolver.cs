@@ -685,8 +685,94 @@ public sealed class TarjanBlockSolver
                 methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, false, condLog10, condLog10 > 12.0, forceFallbackMode);
         }
 
+        // Positive fraction-to-the-boundary Newton-LM restart (essential for unbounded chemical equilibria like ChemEq.EES
+        // where sqrt(y_O2) / ln(K) become NaN or trap at y_O2=0 if an unconstrained step jumps negative!)
+        if (n <= 30)
+        {
+            var posRes = TryPositiveInteriorNewton(blockIdx, blockEqs, blockVars, varToEqs, tol, sw);
+            if (posRes != null) return posRes;
+        }
+
         // Last-resort Nelder-Mead polish from bestX (small blocks only)
         return SolveBlockNelderMead(blockIdx, blockEqs, blockVars, bestX, sw);
+    }
+
+    private BlockDiagnostic? TryPositiveInteriorNewton(
+        int blockIdx,
+        IReadOnlyList<EquationNode> blockEqs,
+        IReadOnlyList<string> blockVars,
+        int[][] varToEqs,
+        double tol,
+        Stopwatch sw)
+    {
+        int n = blockVars.Count;
+        double[] seeds = { 0.5, 0.05, 5.0 };
+        foreach (double seed in seeds)
+        {
+            var x = Vector<double>.Build.Dense(n);
+            for (int j = 0; j < n; j++)
+            {
+                x[j] = Math.Max(1e-8, ClampToBounds(blockVars[j], seed));
+            }
+
+            double lam = 1e-4;
+            for (int it = 0; it < 60; it++)
+            {
+                var f = EvalResidualVector(blockEqs, blockVars, x);
+                double infNorm = MaxAbs(f);
+                if (!double.IsFinite(infNorm)) break;
+                if (infNorm <= Math.Max(tol, 1e-8))
+                {
+                    CommitVariables(blockVars, x);
+                    return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
+                        "Newton-LM-Pos", it + 1, infNorm, sw.Elapsed.TotalMilliseconds, true, 0.0, false, true);
+                }
+
+                var J = ComputeDenseJacobianSparseEval(blockEqs, blockVars, x, f, varToEqs, forceCentral: true);
+                Vector<double>? dx = null;
+                if (lam <= 1e-5)
+                {
+                    try { var lu = J.LU(); if (Math.Abs(lu.Determinant) > 1e-30) dx = lu.Solve(-f); } catch { }
+                }
+                if (dx == null || dx.Any(v => !double.IsFinite(v)))
+                {
+                    var jt = J.Transpose();
+                    var jtj = jt * J;
+                    for (int j = 0; j < n; j++) jtj[j, j] += lam * Math.Max(1.0, jtj[j, j]);
+                    try { dx = jtj.Solve(-(jt * f)); } catch { dx = null; }
+                }
+                if (dx == null || dx.Any(v => !double.IsFinite(v))) { lam = Math.Min(1e8, lam * 10.0); continue; }
+
+                // Fraction-to-the-boundary rule: keep every variable strictly positive (x_j > 0)
+                double maxAlpha = 1.0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (dx[j] < 0 && x[j] + maxAlpha * dx[j] <= 0.0)
+                        maxAlpha = Math.Min(maxAlpha, 0.95 * (-x[j] / dx[j]));
+                }
+                double l2Sq = f.DotProduct(f);
+                bool accepted = false;
+                double alpha = maxAlpha;
+                for (int ls = 0; ls < 14; ls++)
+                {
+                    var cand = x + alpha * dx;
+                    for (int j = 0; j < n; j++)
+                        cand[j] = Math.Max(1e-12, ClampToBounds(blockVars[j], cand[j]));
+                    var fc = EvalResidualVector(blockEqs, blockVars, cand);
+                    double cL2 = fc.DotProduct(fc);
+                    if (double.IsFinite(cL2) && cL2 < l2Sq)
+                    {
+                        x = cand;
+                        lam = Math.Max(1e-9, lam * 0.3);
+                        accepted = true;
+                        break;
+                    }
+                    alpha *= 0.5;
+                }
+                if (!accepted) { lam = Math.Min(1e8, lam * 10.0); if (lam >= 1e8) break; }
+            }
+        }
+        return null;
     }
 
     private BlockDiagnostic SolveBlockNelderMead(
@@ -712,6 +798,51 @@ public sealed class TarjanBlockSolver
             CommitVariables(blockVars, pt);
             var finalR = EvalResidualVector(blockEqs, blockVars, pt);
             double infNorm = MaxAbs(finalR);
+
+            // If Nelder-Mead brought us near a root (e.g. ChemEq.EES at 5.9e-5), polish with a fast damped Newton-LM pass!
+            if (infNorm > Math.Max(_settings.Tolerance * 10, 1e-5) && double.IsFinite(infNorm) && infNorm < 10.0)
+            {
+                var px = pt.Clone();
+                double lam = 1e-6;
+                int nVars = blockVars.Count;
+                var allRows = Enumerable.Range(0, blockEqs.Count).ToArray();
+                var fullVarToEqs = Enumerable.Range(0, nVars).Select(_ => allRows).ToArray();
+                for (int it = 0; it < 35; it++)
+                {
+                    var rf = EvalResidualVector(blockEqs, blockVars, px);
+                    double rn = MaxAbs(rf);
+                    if (rn < infNorm) { infNorm = rn; pt = px.Clone(); }
+                    if (rn <= Math.Min(_settings.Tolerance, 1e-9)) break;
+                    var jac = ComputeDenseJacobianSparseEval(blockEqs, blockVars, px, rf, fullVarToEqs, forceCentral: true);
+                    var jt = jac.Transpose();
+                    var jtj = jt * jac;
+                    for (int j = 0; j < nVars; j++) jtj[j, j] += lam * Math.Max(1.0, jtj[j, j]);
+                    Vector<double>? step = null;
+                    try { step = jtj.Solve(-(jt * rf)); } catch { }
+                    if (step == null || step.Any(v => !double.IsFinite(v))) { lam *= 10.0; continue; }
+                    double curL2 = rf.DotProduct(rf);
+                    bool okStep = false;
+                    double a = 1.0;
+                    for (int ls = 0; ls < 12; ls++)
+                    {
+                        var cand = px + a * step;
+                        for (int j = 0; j < nVars; j++) cand[j] = ClampToBounds(blockVars[j], cand[j]);
+                        var rc = EvalResidualVector(blockEqs, blockVars, cand);
+                        double cL2 = rc.DotProduct(rc);
+                        if (double.IsFinite(cL2) && cL2 < curL2)
+                        {
+                            px = cand;
+                            lam = Math.Max(1e-9, lam * 0.3);
+                            okStep = true;
+                            break;
+                        }
+                        a *= 0.5;
+                    }
+                    if (!okStep) { lam *= 10.0; if (lam > 1e8) break; }
+                }
+                CommitVariables(blockVars, pt);
+            }
+
             return new BlockDiagnostic(
                 blockIdx, blockVars.Count, blockVars, blockEqs.Select(e => e.Line).ToList(),
                 "NelderMead", res.Iterations, infNorm, sw.Elapsed.TotalMilliseconds,

@@ -789,4 +789,162 @@ D_air_h2o = Fuller_Diffusion('Air', 'H2O', 25, 101.325)
             if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true);
         }
     }
+
+    [Fact]
+    public void EesParity_Interpolate2D_Interpolate2DM_NLookupRowsCols_AndPsychrometricsWR()
+    {
+        var tables = new LookupTableStore();
+
+        // 1. 3-column structured grid for Interpolate2D (z = 2*x + 3*y)
+        var grid = new LookupTable("Map2D", new[] { "X", "Y", "Z" });
+        foreach (double x in new[] { 10.0, 20.0, 30.0 })
+            foreach (double y in new[] { 1.0, 2.0, 3.0 })
+                grid.Rows.Add(new[] { x, y, 2.0 * x + 3.0 * y });
+        tables.AddTable(grid);
+
+        // 2. Matrix layout table for Interpolate2DM (Row 0 = col keys [NaN, 100, 200], Col 0 = row keys [NaN, 1, 2])
+        var mat = new LookupTable("Mat2D", new[] { "RowKey", "C100", "C200" });
+        mat.Rows.Add(new[] { double.NaN, 100.0, 200.0 });
+        mat.Rows.Add(new[] { 1.0, 10.0, 20.0 });
+        mat.Rows.Add(new[] { 2.0, 30.0, 50.0 });
+        tables.AddTable(mat);
+
+        string code = @"
+$UnitSystem SI C kPa kJ mass
+z_interp = Interpolate2D('Map2D', 'Z', X, Y, X=15, Y=2.5)
+m_interp = Interpolate2DM('Mat2D', 150, 1.5)
+nr = NLookupRows('Map2D')
+nc = NLookupCols('Map2D')
+ig_air = IsIdealGas('Air')
+ig_steam = IsIdealGas('Steam')
+P_atm = 101.325
+w3 = 0.010
+rh3 = 1.0
+T3 = Temperature(AirH2O, P=P_atm, w=w3, r=rh3)
+h3 = Enthalpy(AirH2O, P=P_atm, w=w3, r=rh3)
+";
+        var res = LseEngine.Run(code, new LseRunOptions { LookupTables = tables });
+        Assert.True(res.Succeeded, res.FailureMessage);
+        var st = res.Store!;
+        Assert.Equal(37.5, st.GetVariable("z_interp"), 6); // 2*15 + 3*2.5 = 37.5
+        Assert.Equal(27.5, st.GetVariable("m_interp"), 6); // avg of 10,20,30,50 = 27.5
+        Assert.Equal(9.0, st.GetVariable("nr"), 6);
+        Assert.Equal(3.0, st.GetVariable("nc"), 6);
+        Assert.Equal(1.0, st.GetVariable("ig_air"), 6);
+        Assert.Equal(0.0, st.GetVariable("ig_steam"), 6);
+        Assert.InRange(st.GetVariable("T3"), 13.5, 14.5); // Saturation T at w=0.010, P=101.325 kPa is ~14.0 C
+        Assert.InRange(st.GetVariable("h3"), 38.0, 41.0);
+    }
+
+    [Fact]
+    public void EesParity_ImplicitOdeBalance_DaeHelpers_AndArrayRangeProcWithMaxCalls()
+    {
+        string code = @"
+Procedure FillVals(N : A[1..4])
+$maxCalls 5
+  i = 0
+  repeat
+    i = i + 1
+    A[i] = i * 2
+  until (i >= N)
+end
+N = 4
+Call FillVals(N : A[1..N])
+sumA = sum(A[1..N])
+{Implicit integral balance: 2*(y - 1) = integral(-2*y, t, 0, 1) => dy/dt = -y, y(0)=1 => y(1)=exp(-1)}
+2*(y - 1) = integral(-2*y, t, 0, 1)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.Equal(20.0, res.Store!.GetVariable("sumA"), 6);
+        Assert.InRange(Math.Abs(res.Store.GetVariable("y") - Math.Exp(-1.0)), 0.0, 5e-3);
+    }
+
+    [Fact]
+    public void EesParity_ChemEq_UnboundedPositiveEquilibriumConvergesToPhysicalRoot()
+    {
+        string code = @"
+$UnitSystem SI K bar kJ molar
+Function Gibbs(IG$, T, P_ref)
+  Gibbs := Enthalpy(IG$, T=T) - T * Entropy(IG$, T=T, P=P_ref)
+End
+a = 12.5 * 1.2
+T = 1850
+P = 1
+P_ref = 1
+R = R#
+8 - b - c = 0
+18 - 2*d = 0
+2*a - 2*b - c - d - 2*f - g = 0
+a*3.76*2 - 2*e - g = 0
+n_tot = b + c + d + e + f + g
+y_CO2 = b/n_tot; y_CO = c/n_tot; y_H2O = d/n_tot; y_N2 = e/n_tot; y_O2 = f/n_tot; y_NO = g/n_tot
+g_CO2 = Gibbs('CO2', T, P_ref)
+g_CO  = Gibbs('CO', T, P_ref)
+g_N2  = Gibbs('N2', T, P_ref)
+g_O2  = Gibbs('O2', T, P_ref)
+g_NO  = Gibbs('NO', T, P_ref)
+DG1 = 0.5*g_O2 + g_CO - g_CO2
+DG2 = 2*g_NO - g_O2 - g_N2
+DG1 = -R*T*ln(K_1)
+DG2 = -R*T*ln(K_2)
+K_1 = y_CO * sqrt(y_O2 * P / P_ref) / y_CO2
+K_2 = y_NO^2 / (y_O2 * y_N2)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        var st = res.Store!;
+        Assert.InRange(st.GetVariable("b"), 7.9, 8.0);
+        Assert.InRange(st.GetVariable("c"), 1e-4, 0.1);
+        Assert.InRange(st.GetVariable("f"), 2.3, 2.6);
+        Assert.InRange(st.GetVariable("g"), 0.05, 0.25);
+    }
+
+    [Fact]
+    public void EesParity_KaysLondonCHX_CraneMinorLosses_AndBrineConcentration()
+    {
+        string code = @"
+$UnitSystem SI C kPa kJ mass
+CALL CHX_geom_finned_tube('fc_tubes_s80-38T' : D_h, sigma, alpha, A_fin_A, D_o, fin_pitch, fin_thk)
+K_exit = K_Sharp_Edged_Pipe_Exit('turbulent')
+K_inlet = K_Sharp_Edged_Pipe_Inlet(0.05)
+K_bend = K_ReturnBend(0.001)
+ang = ANGLEDEG(1, 1)
+rho_eg = Density(EG, T=20, C=40)
+cp_pg = Cp(PG, T=20, C=30)
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        var st = res.Store!;
+        Assert.True(st.GetVariable("D_h") > 0 && st.GetVariable("sigma") > 0 && st.GetVariable("alpha") > 0);
+        Assert.Equal(1.0, st.GetVariable("K_exit"), 4);
+        Assert.Equal(0.5, st.GetVariable("K_inlet"), 4);
+        Assert.True(st.GetVariable("K_bend") > 0);
+        Assert.Equal(45.0, st.GetVariable("ang"), 6);
+        Assert.InRange(st.GetVariable("rho_eg"), 1020.0, 1100.0);
+        Assert.InRange(st.GetVariable("cp_pg"), 3.0, 4.2);
+    }
+
+    [Fact]
+    public void OfficialEesCorpus_All143TopLevelExamples_SolveNatively()
+    {
+        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
+            return;
+
+        var topFiles = Directory.GetFiles(OfficialEesExamplesDir, "*.ees", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.GetFiles(OfficialEesExamplesDir, "*.EES", SearchOption.TopDirectoryOnly))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(f => f)
+            .ToList();
+
+        Assert.True(topFiles.Count >= 140, $"Expected >=140 top-level EES examples, found {topFiles.Count}");
+        var failures = new List<string>();
+        foreach (var file in topFiles)
+        {
+            var res = LseEngine.RunFile(file);
+            if (!res.Succeeded)
+                failures.Add($"{Path.GetFileName(file)}: {res.FailureMessage}");
+        }
+        Assert.True(failures.Count == 0, $"{failures.Count}/{topFiles.Count} Official EES examples failed:\n" + string.Join("\n", failures.Take(20)));
+    }
 }

@@ -832,7 +832,8 @@ public partial class MainWindowViewModel : ViewModelBase
             LookupTables = _activeLookupTables.HasTables ? _activeLookupTables : null,
             AutoUnits = AutoUnitsEnabled,
             InitialUnitSystem = BuildCustomUnitSystem(),
-            VariableUnits = varUnits.Count > 0 ? varUnits : null
+            VariableUnits = varUnits.Count > 0 ? varUnits : null,
+            SourceEesDocument = _loadedEesDocument
         };
 
         Task.Run(() =>

@@ -30,6 +30,7 @@ public sealed class LseRunOptions
     public UnitSystemConfig? InitialUnitSystem { get; set; }
     public EesPreprocessContext? PreprocessContext { get; set; }
     public Dictionary<string, string>? VariableUnits { get; set; }
+    public EesDocument? SourceEesDocument { get; set; }
 }
 
 public sealed class LseExecutionResult
@@ -129,13 +130,15 @@ public static class LseEngine
                 AutoUnits = options.AutoUnits,
                 Overrides = options.Overrides,
                 InitialUnitSystem = options.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
-                PreprocessContext = options.PreprocessContext
+                PreprocessContext = options.PreprocessContext,
+                SourceEesDocument = doc.IsBinarySource ? doc : options.SourceEesDocument
             }
             : new LseRunOptions
             {
                 BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)),
                 InitialUnitSystem = doc.IsBinarySource ? doc.UnitSystem : null,
-                LookupTables = doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null
+                LookupTables = doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null,
+                SourceEesDocument = doc.IsBinarySource ? doc : null
             };
         if (doc.IsBinarySource)
             doc.ApplyToOptions(opts);
@@ -229,7 +232,17 @@ public static class LseEngine
                 foreach (var kvp in options.Overrides)
                     store.SetVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings);
+            var executor = new StatementExecutor(store, registry, settings)
+            {
+                BaseDirectory = options.BaseDirectory,
+                SourceEesDocument = options.SourceEesDocument
+            };
+            if (options.SourceEesDocument != null)
+            {
+                foreach (var kvp in options.SourceEesDocument.DiagramStringDefaults)
+                    if (!store.HasStringVariable(kvp.Key))
+                        store.SetStringVariable(kvp.Key, kvp.Value);
+            }
             var activeLookupTables = options.LookupTables ?? new LookupTableStore();
             var userlib = UserlibLoader.LoadInto(options.BaseDirectory, activeLookupTables, ParseToAst);
             if (userlib.Functions.Count > 0 || userlib.Procedures.Count > 0)

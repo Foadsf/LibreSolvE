@@ -161,6 +161,9 @@ public sealed class LookupTableStore
     public int GetRowCount(string tableName)
         => TryGetTable(tableName, out var t) ? t.Rows.Count : 0;
 
+    public int GetColCount(string tableName)
+        => TryGetTable(tableName, out var t) ? t.Columns.Count : 0;
+
     public double Lookup(string tableName, double row1Based, string colRef)
     {
         if (!TryGetTable(tableName, out var tbl))
@@ -230,6 +233,183 @@ public sealed class LookupTableStore
         double yp = Interpolate(tableName, yCol, xCol, xVal + h, 3, startRow1Based, endRow1Based);
         double ym = Interpolate(tableName, yCol, xCol, xVal - h, 3, startRow1Based, endRow1Based);
         return (yp - ym) / (2.0 * h);
+    }
+
+    /// <summary>
+    /// EES Interpolate2DM(TableName, ColKeyVal, RowKeyVal):
+    /// 2D bilinear interpolation on a matrix-layout Lookup Table where Row 1 (cols 2..N) stores
+    /// column keys (e.g. temperature T) and Col 1 (rows 2..M) stores row keys (e.g. wavelength lambda).
+    /// </summary>
+    public double Interpolate2DM(string tableName, double colKeyVal, double rowKeyVal)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        if (tbl.Rows.Count < 2 || tbl.Columns.Count < 2)
+            throw new InvalidOperationException($"Matrix table '{tableName}' needs at least 2 rows and 2 columns.");
+
+        var colKeys = new List<(int ColIdx, double Key)>();
+        for (int c = 1; c < tbl.Columns.Count; c++)
+        {
+            if (c < tbl.Rows[0].Length && double.IsFinite(tbl.Rows[0][c]))
+                colKeys.Add((c, tbl.Rows[0][c]));
+        }
+        colKeys.Sort((a, b) => a.Key.CompareTo(b.Key));
+
+        var rowKeys = new List<(int RowIdx, double Key)>();
+        for (int r = 1; r < tbl.Rows.Count; r++)
+        {
+            if (tbl.Rows[r].Length > 0 && double.IsFinite(tbl.Rows[r][0]))
+                rowKeys.Add((r, tbl.Rows[r][0]));
+        }
+        rowKeys.Sort((a, b) => a.Key.CompareTo(b.Key));
+
+        if (colKeys.Count == 0 || rowKeys.Count == 0)
+            throw new InvalidOperationException($"Matrix table '{tableName}' has no valid numeric row/column headers.");
+
+        // Bracket column key (clamp gracefully to domain boundaries for spectral integrals)
+        int c0 = 0, c1 = 0;
+        double tc = 0.0;
+        if (colKeyVal <= colKeys[0].Key) { c0 = c1 = 0; tc = 0.0; }
+        else if (colKeyVal >= colKeys[^1].Key) { c0 = c1 = colKeys.Count - 1; tc = 0.0; }
+        else
+        {
+            for (int i = 0; i < colKeys.Count - 1; i++)
+            {
+                if (colKeyVal >= colKeys[i].Key && colKeyVal <= colKeys[i + 1].Key)
+                {
+                    c0 = i; c1 = i + 1;
+                    double denom = colKeys[c1].Key - colKeys[c0].Key;
+                    tc = Math.Abs(denom) > 1e-15 ? (colKeyVal - colKeys[c0].Key) / denom : 0.0;
+                    break;
+                }
+            }
+        }
+
+        // Bracket row key
+        int r0 = 0, r1 = 0;
+        double tr = 0.0;
+        if (rowKeyVal <= rowKeys[0].Key) { r0 = r1 = 0; tr = 0.0; }
+        else if (rowKeyVal >= rowKeys[^1].Key) { r0 = r1 = rowKeys.Count - 1; tr = 0.0; }
+        else
+        {
+            for (int i = 0; i < rowKeys.Count - 1; i++)
+            {
+                if (rowKeyVal >= rowKeys[i].Key && rowKeyVal <= rowKeys[i + 1].Key)
+                {
+                    r0 = i; r1 = i + 1;
+                    double denom = rowKeys[r1].Key - rowKeys[r0].Key;
+                    tr = Math.Abs(denom) > 1e-15 ? (rowKeyVal - rowKeys[r0].Key) / denom : 0.0;
+                    break;
+                }
+            }
+        }
+
+        int ri0 = rowKeys[r0].RowIdx, ri1 = rowKeys[r1].RowIdx;
+        int ci0 = colKeys[c0].ColIdx, ci1 = colKeys[c1].ColIdx;
+        double z00 = tbl.Rows[ri0][ci0];
+        double z01 = tbl.Rows[ri0][ci1];
+        double z10 = tbl.Rows[ri1][ci0];
+        double z11 = tbl.Rows[ri1][ci1];
+
+        double zTop = z00 + tc * (z01 - z00);
+        double zBot = z10 + tc * (z11 - z10);
+        return zTop + tr * (zBot - zTop);
+    }
+
+    /// <summary>
+    /// EES Interpolate2D(TableName, zCol, xCol, yCol, xCol=xVal, yCol=yVal):
+    /// 2D bilinear interpolation on structured 3-column tables (e.g. compressor maps),
+    /// with inverse-distance fallback for scattered (x, y, z) data.
+    /// </summary>
+    public double Interpolate2D(string tableName, string zCol, string xCol, string yCol, double xVal, double yVal)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int zi = tbl.GetColumnIndex(zCol);
+        int xi = tbl.GetColumnIndex(xCol);
+        int yi = tbl.GetColumnIndex(yCol);
+
+        var pts = new List<(double X, double Y, double Z)>();
+        foreach (var row in tbl.Rows)
+        {
+            if (xi < row.Length && yi < row.Length && zi < row.Length &&
+                double.IsFinite(row[xi]) && double.IsFinite(row[yi]) && double.IsFinite(row[zi]))
+                pts.Add((row[xi], row[yi], row[zi]));
+        }
+        if (pts.Count == 0)
+            throw new InvalidOperationException($"Table '{tableName}' has no valid (x, y, z) points for Interpolate2D.");
+
+        // Group into distinct X-slices for exact structured-grid bilinear interpolation
+        var xGroups = pts
+            .GroupBy(p => Math.Round(p.X, 9))
+            .Select(g => (X: g.First().X, Slice: g.OrderBy(p => p.Y).ToList()))
+            .OrderBy(g => g.X)
+            .ToList();
+
+        if (xGroups.Count >= 2 && xGroups.All(g => g.Slice.Count >= 2))
+        {
+            static double Interp1D(List<(double X, double Y, double Z)> slice, double yTarget)
+            {
+                if (yTarget <= slice[0].Y)
+                {
+                    if (slice.Count == 1) return slice[0].Z;
+                    double dy = slice[1].Y - slice[0].Y;
+                    return Math.Abs(dy) > 1e-15 ? slice[0].Z + (yTarget - slice[0].Y) / dy * (slice[1].Z - slice[0].Z) : slice[0].Z;
+                }
+                if (yTarget >= slice[^1].Y)
+                {
+                    int k = slice.Count - 1;
+                    double dy = slice[k].Y - slice[k - 1].Y;
+                    return Math.Abs(dy) > 1e-15 ? slice[k].Z + (yTarget - slice[k].Y) / dy * (slice[k].Z - slice[k - 1].Z) : slice[k].Z;
+                }
+                for (int i = 0; i < slice.Count - 1; i++)
+                {
+                    if (yTarget >= slice[i].Y && yTarget <= slice[i + 1].Y)
+                    {
+                        double dy = slice[i + 1].Y - slice[i].Y;
+                        double t = Math.Abs(dy) > 1e-15 ? (yTarget - slice[i].Y) / dy : 0.0;
+                        return slice[i].Z + t * (slice[i + 1].Z - slice[i].Z);
+                    }
+                }
+                return slice[0].Z;
+            }
+
+            int ix0 = 0, ix1 = 1;
+            if (xVal <= xGroups[0].X) { ix0 = 0; ix1 = 1; }
+            else if (xVal >= xGroups[^1].X) { ix0 = xGroups.Count - 2; ix1 = xGroups.Count - 1; }
+            else
+            {
+                for (int i = 0; i < xGroups.Count - 1; i++)
+                {
+                    if (xVal >= xGroups[i].X && xVal <= xGroups[i + 1].X)
+                    {
+                        ix0 = i; ix1 = i + 1;
+                        break;
+                    }
+                }
+            }
+            double z0 = Interp1D(xGroups[ix0].Slice, yVal);
+            double z1 = Interp1D(xGroups[ix1].Slice, yVal);
+            double dx = xGroups[ix1].X - xGroups[ix0].X;
+            double tx = Math.Abs(dx) > 1e-15 ? (xVal - xGroups[ix0].X) / dx : 0.0;
+            return z0 + tx * (z1 - z0);
+        }
+
+        // Scattered fallback: normalized inverse-distance-squared weighting
+        double xSpan = Math.Max(1e-9, pts.Max(p => p.X) - pts.Min(p => p.X));
+        double ySpan = Math.Max(1e-9, pts.Max(p => p.Y) - pts.Min(p => p.Y));
+        double wSum = 0.0, wzSum = 0.0;
+        foreach (var p in pts)
+        {
+            double dx = (xVal - p.X) / xSpan;
+            double dy = (yVal - p.Y) / ySpan;
+            double d2 = dx * dx + dy * dy;
+            if (d2 < 1e-18) return p.Z;
+            double wt = 1.0 / (d2 * d2);
+            wSum += wt;
+            wzSum += wt * p.Z;
+        }
+        return wzSum / wSum;
     }
 }
 

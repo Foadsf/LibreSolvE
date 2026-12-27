@@ -34,6 +34,14 @@ public static class EngineeringLibraries
             "Fluid Mechanics", "K_tee_branch(e_D)", "Minor loss K-factor for standard tee branch flow");
         reg.RegisterFunction("K_gate_valve", 1, 1, args => 8.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
             "Fluid Mechanics", "K_gate_valve(e_D)", "Minor loss K-factor for fully open gate valve");
+        reg.RegisterFunction("K_Sharp_Edged_Pipe_Inlet", 1, 1, _ => 0.5,
+            "Fluid Mechanics", "K_Sharp_Edged_Pipe_Inlet(D)", "Minor loss K-factor for sharp-edged pipe entrance (0.5)");
+        reg.RegisterFunction("K_ReturnBend", 1, 1, args => Math.Max(0.2, 50.0 * MoodyFrictionFactor(1e7, Math.Max(1e-5, args[0]))),
+            "Fluid Mechanics", "K_ReturnBend(e_D)", "Minor loss K-factor for 180-degree return bend");
+        reg.RegisterFunction("K_Sharp_Edged_Pipe_Exit", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Fluid Mechanics", "K_Sharp_Edged_Pipe_Exit('turbulent')", "Minor loss K-factor for pipe exit (1.0 turbulent, 2.0 laminar)");
+        reg.RegisterFunction("ANGLEDEG", 1, 2, a => a.Length == 2 ? Math.Atan2(a[1], a[0]) * 180.0 / Math.PI : (a[0] >= 0 ? 0.0 : 180.0),
+            "Complex", "ANGLEDEG(z)", "Complex phase angle in degrees");
         reg.RegisterFunction("Blackbody", 3, 3, args => BlackbodyBandFraction(args[2] * args[0]) - BlackbodyBandFraction(args[1] * args[0]),
             "Radiation", "Blackbody(T, lambda1, lambda2)", "Fraction of blackbody radiation between lambda1 and lambda2 [um] at T [K]");
 
