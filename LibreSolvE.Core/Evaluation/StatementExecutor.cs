@@ -1610,7 +1610,7 @@ public class StatementExecutor
     {
         var m = Regex.Match(text, @"\$Constant\s+([A-Za-z][A-Za-z0-9_#]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
         if (m.Success && double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
-            _variableStore.SetVariable(m.Groups[1].Value, v);
+            _variableStore.Constants[m.Groups[1].Value] = v;
     }
 
     private void ProcessPlotCommands()

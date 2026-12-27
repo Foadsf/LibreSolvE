@@ -724,7 +724,7 @@ public class ExpressionEvaluatorVisitor
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
-        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var localStore = _variableStore.NewScope();
         var commonNames = new List<string>();
         ImportCommonVariables(fn.Body, localStore, commonNames);
 
@@ -761,7 +761,7 @@ public class ExpressionEvaluatorVisitor
             return entry.CachedStore;
         }
 
-        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var localStore = _variableStore.NewScope();
         var commonNames = new List<string>();
         ImportCommonVariables(proc.Body, localStore, commonNames);
 
@@ -804,7 +804,7 @@ public class ExpressionEvaluatorVisitor
         if (inputVals.Length != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
 
-        var localStore = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        var localStore = _variableStore.NewScope();
         var commonNames = new List<string>();
         ImportCommonVariables(proc.Body, localStore, commonNames);
 

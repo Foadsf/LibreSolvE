@@ -71,12 +71,10 @@ public static class EesEngineeringLibrary
             return (1.0 - Math.Exp(-ntu * (1.0 + cr))) / (1.0 + cr);
         }
 
+        if (type is "crossflow_both_unmixed_exact") return CrossflowBothUnmixedExact(ntu, cr);
+        // EES uses the approximation tabulated by Incropera and DeWitt, up to 2 % below the exact series.
         if (type.Contains("crossflow_both_unmixed") || type == "crossflow" || type.Contains("unmixed_unmixed"))
-        {
-            // Canonical Kays & London / Incropera & DeWitt correlation (exact to ~0.3% across all NTU, Cr)
-            // Plus exact double-series refinement for high precision matching EES HX('crossflow_both_unmixed',...)
-            return CrossflowBothUnmixedExact(ntu, cr);
-        }
+            return 1.0 - Math.Exp(Math.Pow(ntu, 0.22) / cr * (Math.Exp(-cr * Math.Pow(ntu, 0.78)) - 1.0));
 
         if (type.Contains("crossflow_one_unmixed") || type.Contains("mixed_unmixed") || type.Contains("unmixed_mixed"))
         {

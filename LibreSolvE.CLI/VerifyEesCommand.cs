@@ -65,13 +65,13 @@ internal static class VerifyEesCommand
                     _ => $"{r.Compared} variables"
                 };
                 if (r.Missing.Count > 0) detail += $"; no LSE value for {string.Join(", ", r.Missing.Take(5))}{(r.Missing.Count > 5 ? ", ..." : "")}";
-                Console.WriteLine($"{r.Agreement,-12} {r.File,-44} {detail.ReplaceLineEndings(" ")}");
+                Console.WriteLine($"{r.Agreement,-12} {r.File,-44} {(r.SolvedFrom == "Equations window" ? "" : $"[solved from the {r.SolvedFrom}] ")}{detail.ReplaceLineEndings(" ")}");
                 foreach (var t in r.Tables)
                     Console.WriteLine($"               table '{t.Table}': {t.Runs - t.FailedRuns}/{t.Runs} runs solved, {t.Compared - t.Deviating}/{t.Compared} computed cells match EES"
                         + (t.Worst is { } w ? $"; worst run {t.WorstRun} {w.Name}: EES {w.EesValue:G7}, LSE {w.LseValue:G7}" : "")
                         + (t.FirstFailure is { } f ? $"; {f.ReplaceLineEndings(" ")}" : ""));
                 if (!verbose) continue;
-                foreach (var b in r.BoundInputs) Console.WriteLine($"               input {b.Name} = {b.Value:G7} ({b.Source})");
+                foreach (var b in r.BoundInputs) Console.WriteLine($"               input {b.Name} = {b.Display} ({b.Source})");
                 foreach (var d in r.Deviations) Console.WriteLine($"               {d.Name,-24} EES {d.EesValue,-14:G8} LSE {d.LseValue,-14:G8} rel {d.RelativeError:E1}");
             }
             int N(EesAgreement a) => results.Count(r => r.Agreement == a);

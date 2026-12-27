@@ -18,6 +18,12 @@ public class VariableStore
 {
     public UnitSystemConfig UnitSystem { get; set; } = new();
 
+    /// <summary>Constants defined with $Constant; like the built-in ones they are visible in every function and procedure.</summary>
+    public Dictionary<string, double> Constants { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>An empty store for a function or procedure body.</summary>
+    public VariableStore NewScope() => new() { UnitSystem = UnitSystem, Constants = Constants };
+
     // Complete unit-system-aware physical, thermochemical & EES built-in constants (49 constants, SI + Eng)
     private static readonly BuiltInConstantInfo[] BuiltInConstantList =
     {
@@ -145,6 +151,7 @@ public class VariableStore
     public bool TryGetVariable(string name, out double value)
     {
         if (_variables.TryGetValue(name, out value)) return true;
+        if (Constants.TryGetValue(name, out value)) return true;
         if (BuiltInConstants.TryGetValue(name, out var c)) { value = ResolveConstantValue(c); return true; }
         value = 0.0;
         return false;
@@ -153,6 +160,7 @@ public class VariableStore
     public double GetVariable(string name)
     {
         if (_variables.TryGetValue(name, out double value)) return value;
+        if (Constants.TryGetValue(name, out value)) return value;
         if (BuiltInConstants.TryGetValue(name, out var c)) return ResolveConstantValue(c);
         if (_guessValues.TryGetValue(name, out double guessValue))
         {
@@ -163,7 +171,7 @@ public class VariableStore
         return 1.0;
     }
 
-    public bool IsExplicitlySet(string name) => _explicitVariables.Contains(name) || BuiltInConstants.ContainsKey(name);
+    public bool IsExplicitlySet(string name) => _explicitVariables.Contains(name) || Constants.ContainsKey(name) || BuiltInConstants.ContainsKey(name);
     public bool IsUserExplicitlySet(string name) => _explicitVariables.Contains(name);
     public bool HasVariable(string name) => _variables.ContainsKey(name);
     public IEnumerable<string> GetAllVariableNames() => _variables.Keys;
@@ -193,7 +201,7 @@ public class VariableStore
 
     public VariableStore Clone()
     {
-        var copy = new VariableStore { UnitSystem = UnitSystem };
+        var copy = NewScope();
         foreach (var kvp in _variables) copy._variables[kvp.Key] = kvp.Value;
         foreach (var kvp in _stringVariables) copy._stringVariables[kvp.Key] = kvp.Value;
         foreach (var v in _explicitVariables) copy._explicitVariables.Add(v);

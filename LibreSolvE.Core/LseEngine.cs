@@ -37,7 +37,13 @@ public sealed class LseRunOptions
 /// A value LibreSolvE took from outside the Equations window (Diagram input, Parametric Table row, ...)
 /// because the equations alone leave it undefined. Every frontend must show these.
 /// </summary>
-public sealed record InputBinding(string Name, double Value, string Source);
+public sealed record InputBinding(string Name, double Value, string Source)
+{
+    /// <summary>The value of a string variable, for which <see cref="Value"/> is NaN.</summary>
+    public string? Text { get; init; }
+
+    public string Display => Text != null ? $"'{Text}'" : Value.ToString("G7", System.Globalization.CultureInfo.InvariantCulture);
+}
 
 public sealed class LseExecutionResult
 {
@@ -177,8 +183,25 @@ public static class LseEngine
             SourceEesDocument = doc.IsBinarySource ? doc : options?.SourceEesDocument
         };
         if (doc.IsBinarySource)
+        {
             doc.ApplyToOptions(opts);
+            if (doc.DiagramStringDefaults.Count > 0)
+            {
+                opts.PreprocessContext ??= new EesPreprocessContext { BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem };
+                foreach (var kv in doc.DiagramStringDefaults) opts.PreprocessContext.StringVariables.TryAdd(kv.Key, kv.Value);
+            }
+        }
         return (doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText, opts);
+    }
+
+    /// <summary>The Diagram window texts a model read because its equations use those string variables without defining them.</summary>
+    private static IEnumerable<InputBinding> DiagramTextInputs(EesDocument? doc, EesFileNode ast, VariableStore store)
+    {
+        if (doc == null || doc.DiagramStringDefaults.Count == 0) yield break;
+        var assigned = new HashSet<string>(ast.Statements.OfType<EquationNode>().Select(e => e.LeftHandSide).OfType<VariableNode>().Select(v => v.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, text) in doc.DiagramStringDefaults)
+            if (!assigned.Contains(name) && store.GetStringVariable(name) == text && Regex.IsMatch(doc.EquationsText, @"(?<![A-Za-z0-9_])" + Regex.Escape(name), RegexOptions.IgnoreCase))
+                yield return new InputBinding(name, double.NaN, "Diagram window text saved in the .EES file") { Text = text };
     }
 
     public static LseExecutionResult Run(string sourceText, LseRunOptions? options = null)
@@ -353,7 +376,7 @@ public static class LseEngine
             }
 
             result.Store = store;
-            result.BoundInputs = executor.BoundInputs;
+            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, execAst, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
@@ -550,7 +573,7 @@ public static class LseEngine
 
             result.Store = store;
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
-            result.BoundInputs = executor.BoundInputs;
+            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.ExecAst, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using LibreSolvE.Core.IO;
 
@@ -40,18 +41,39 @@ public sealed class EesComparisonResult
     public IReadOnlyList<InputBinding> BoundInputs { get; init; } = Array.Empty<InputBinding>();
     public string? FailureMessage { get; init; }
     public double ElapsedMs { get; init; }
+    /// <summary>
+    /// Where EES solved the saved solution from. $IfNot DiagramWindow and the like select other equations there, so the file is
+    /// solved the same way.
+    /// </summary>
+    public string SolvedFrom { get; set; } = "Equations window";
 }
 
 public static class EesStoredSolutionComparer
 {
     public const double DefaultRelativeTolerance = 1e-3;
 
+    private static readonly (string Name, string Pattern, Action<EesPreprocessContext> Set)[] Contexts =
+    {
+        ("Diagram window", "Diagram", c => c.InDiagramWindow = true),
+        ("Parametric Table", "Parametric", c => c.InParametricTable = true),
+        ("Min/Max", "MinMax", c => c.InMinMax = true),
+    };
+
     public static EesComparisonResult CompareFile(string path, double relTol = DefaultRelativeTolerance, double timeoutSeconds = 30)
     {
         var doc = EesBinaryCodec.ReadFile(path);
         LseRunOptions Budget() => new() { SolverSettings = new Evaluation.SolverSettings { Cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)).Token } };
-        var res = LseEngine.RunDocument(doc, path, Budget());
-        var result = Compare(Path.GetFileName(path), doc, res, relTol);
+        var result = Compare(Path.GetFileName(path), doc, LseEngine.RunDocument(doc, path, Budget()), relTol);
+        foreach (var (name, pattern, set) in Contexts)
+        {
+            if (result.Agreement is EesAgreement.Match or EesAgreement.NoReference || !Regex.IsMatch(doc.EquationsText, @"^\s*\$(If|IfNot|ElseIf)\b[^\r\n]*\b" + pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline)) continue;
+            var options = Budget();
+            options.PreprocessContext = new EesPreprocessContext();
+            set(options.PreprocessContext);
+            var other = Compare(result.File, doc, LseEngine.RunDocument(doc, path, options), relTol);
+            other.SolvedFrom = name;
+            if (other.Agreement != EesAgreement.NotSolved && (result.Agreement == EesAgreement.NotSolved || other.Deviations.Count < result.Deviations.Count)) result = other;
+        }
         foreach (var table in doc.ParametricTables) result.Tables.Add(CompareTable(doc, path, table, relTol, Budget()));
         return result;
     }
