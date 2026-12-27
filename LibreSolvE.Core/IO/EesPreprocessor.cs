@@ -32,6 +32,8 @@ public sealed class EesPreprocessResult
 {
     public string ExpandedSource { get; set; } = string.Empty;
     public string? DoLastSource { get; set; }
+    /// <summary>Variables that $Input or $Import 'clipboard' take from outside the model.</summary>
+    public List<string> RequestedInputs { get; } = new();
     public string? MacroAfterSource { get; set; }
     public bool ComplexModeRequested { get; set; }
     public bool CheckUnitsEnabled { get; set; } = true;
@@ -166,7 +168,7 @@ public static class EesPreprocessor
                 {
                     var top = ifStack.Pop();
                     string cond = trimmed.Length > 7 ? trimmed[7..].Trim() : string.Empty;
-                    bool eval = !top.BranchTaken && EvaluateCondition(cond, ctx, unitSys, stringVars, result.ComplexModeRequested);
+                    bool eval = !top.BranchTaken && (WithoutComments(cond).Length == 0 || EvaluateCondition(cond, ctx, unitSys, stringVars, result.ComplexModeRequested)); // a bare $ElseIf means $Else
                     bool active = top.ParentActive && eval;
                     ifStack.Push((top.ParentActive, top.BranchTaken || active, active));
                 }
@@ -216,33 +218,14 @@ public static class EesPreprocessor
             }
             else
             {
-                // Handle $Input Var$\Prompt cleanly in non-interactive runs
+                // $Input and $Import 'clipboard' name values that come from outside. They stay undefined unless the caller supplies them.
                 var inpMatch = InputDirectiveRegex.Match(trimmed);
-                if (inpMatch.Success)
-                {
-                    string vName = inpMatch.Groups[1].Value;
-                    string prompt = inpMatch.Groups[2].Success ? inpMatch.Groups[2].Value : "";
-                    if (vName.EndsWith('$'))
-                    {
-                        string defVal = prompt.Contains("refrigerant", StringComparison.OrdinalIgnoreCase) ? "R134a"
-                            : prompt.Contains("fluid", StringComparison.OrdinalIgnoreCase) ? "Water" : "Air";
-                        outLines.Add($"{vName} = '{defVal}'");
-                    }
-                    else
-                    {
-                        outLines.Add($"{vName} = 1");
-                    }
-                    continue;
-                }
-
-                // Handle $Import 'clipboard' A_0, A_1, A_2 cleanly in non-interactive runs
                 var impMatch = ImportClipboardRegex.Match(trimmed);
-                if (impMatch.Success)
+                if (inpMatch.Success || impMatch.Success)
                 {
-                    string varListRaw = Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "").Trim();
-                    var vNames = varListRaw.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                    var assigns = vNames.Select((vn, idx) => vn.EndsWith('$') ? $"{vn}=''" : $"{vn}={idx + 1}");
-                    outLines.Add(string.Join("; ", assigns));
+                    string names = inpMatch.Success ? inpMatch.Groups[1].Value : Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "");
+                    result.RequestedInputs.AddRange(names.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+                    outLines.Add("{ external input }");
                     continue;
                 }
 
@@ -357,6 +340,8 @@ public static class EesPreprocessor
         while (depth > 0) { sb.Append('}'); depth--; }
         return sb.ToString();
     }
+
+    private static string WithoutComments(string text) => Regex.Replace(text, @"""[^""]*""|\{[^}]*\}", "").Trim();
 
     private static bool EvaluateCondition(
         string cond,

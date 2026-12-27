@@ -135,6 +135,7 @@ public class StatementExecutor
         _deferredStringAssignments.Clear();
         _callStatements.Clear();
         _integralSpecs.Clear();
+        _innerIntegrals.Clear();
         _integralTable.Clear();
         _createdPlots.Clear();
         _executionErrors.Clear();
@@ -253,10 +254,23 @@ public class StatementExecutor
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
         {
+            for (int i = 0; i < _integralSpecs.Count; i++) _integralSpecs[i] = _integralSpecs[i] with { IntegralCall = NestInnerIntegrals(_integralSpecs[i].IntegralCall) };
+            if (_innerIntegrals.Count > 0) AssignInnerHelpers();
+
             // An undefined coefficient must stop the run here: the integrator would read its guess value.
             if (!CloseOpenSystem(includeIntegrals: true)) return;
+            // An integration variable the user has fixed (a table column, say) keeps that value once the integral is done.
+            var fixedVariables = _integralSpecs.Select(s => s.IntegralCall.Arguments.ElementAtOrDefault(1)).OfType<VariableNode>().Select(v => v.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Where(_variableStore.IsUserExplicitlySet).ToDictionary(v => v, _variableStore.GetVariable);
             SolveStandaloneEquationsBeforeOde();
             ExecuteCoupledOdeIntegration();
+            foreach (var (name, value) in fixedVariables)
+            {
+                _variableStore.SetVariable(name, value);
+                foreach (var eq in _odeHelperEquations)
+                    if (eq.LeftHandSide is VariableNode lv && CollectVars(eq.RightHandSide) is var used && used.Contains(name) && !used.Contains(lv.Name))
+                        _variableStore.SetSolvedVariable(lv.Name, _evaluator.Evaluate(eq.RightHandSide));
+            }
             // Re-run direct evaluation pass for post-ODE derived quantities (e.g., theta_small_angle_deg)
             RunDirectEvaluationPass(_algebraicEquations);
         }
@@ -1431,6 +1445,89 @@ public class StatementExecutor
 
     public IReadOnlyList<TableIntegral> CompletedTableIntegrals()
         => _tableIntegrals.Select(t => new TableIntegral(t.F, t.X, _evaluator.Evaluate(t.F), _evaluator.Evaluate(t.X), _evaluator.Evaluate(t.Value))).ToList();
+
+    /// <summary>An Integral() inside the integrand of another one, with the equations that vary along its own variable.</summary>
+    private sealed record InnerIntegral(ExpressionNode Integrand, string Variable, List<EquationNode> Helpers);
+
+    private readonly List<InnerIntegral> _innerIntegrals = new();
+    internal const string InnerIntegralFunction = "__INNER_INTEGRAL";
+
+    /// <summary>Replaces integrals inside the integrand of <paramref name="outer"/> by calls that are evaluated anew at each point of the outer one.</summary>
+    private FunctionCallNode NestInnerIntegrals(FunctionCallNode outer)
+    {
+        if (outer.Arguments.Count == 0 || !ContainsIntegral(outer.Arguments[0])) return outer;
+        var integrand = MapCalls(outer.Arguments[0], f =>
+        {
+            if (!IsIntegralCall(f)) return null;
+            if (f.Arguments.Count < 4 || f.Arguments[1] is not VariableNode v)
+                throw new InvalidOperationException($"Line {outer.Line}: an Integral() inside another one needs its variable and both limits.");
+            var inner = NestInnerIntegrals(f);
+            _innerIntegrals.Add(new InnerIntegral(inner.Arguments[0], v.Name, new List<EquationNode>()));
+            var args = new List<ExpressionNode> { new NumberNode(_innerIntegrals.Count - 1) };
+            args.AddRange(inner.Arguments.Skip(2));
+            return new FunctionCallNode(InnerIntegralFunction, args) { Line = f.Line };
+        });
+        return new FunctionCallNode(outer.FunctionName, outer.Arguments.Skip(1).Prepend(integrand).ToList()) { Line = outer.Line };
+    }
+
+    /// <summary>Gives each inner integral the equations that depend on its variable; the outer system does not contain them.</summary>
+    private void AssignInnerHelpers()
+    {
+        foreach (var inner in _innerIntegrals)
+        {
+            var varying = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { inner.Variable };
+            for (bool grew = true; grew;)
+            {
+                grew = false;
+                for (int i = 0; i < _algebraicEquations.Count; i++)
+                {
+                    var eq = _algebraicEquations[i];
+                    if (!CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Any(varying.Contains)) continue;
+                    if (eq.LeftHandSide is not VariableNode defined || CollectVars(eq.RightHandSide).Contains(defined.Name))
+                        throw new InvalidOperationException($"Line {eq.Line}: equations that depend on {inner.Variable}, the variable of an inner Integral(), must define their variable explicitly.");
+                    inner.Helpers.Add(eq);
+                    varying.Add(defined.Name);
+                    _algebraicEquations.RemoveAt(i--);
+                    grew = true;
+                }
+            }
+            // Order them so that each one follows those it uses.
+            var ordered = new List<EquationNode>();
+            var open = new HashSet<string>(inner.Helpers.Select(h => ((VariableNode)h.LeftHandSide).Name), StringComparer.OrdinalIgnoreCase);
+            while (inner.Helpers.Count > 0)
+            {
+                int k = inner.Helpers.FindIndex(h => !CollectVars(h.RightHandSide).Any(open.Contains));
+                if (k < 0) throw new InvalidOperationException($"The equations inside the integral over {inner.Variable} depend on each other in a circle.");
+                open.Remove(((VariableNode)inner.Helpers[k].LeftHandSide).Name);
+                ordered.Add(inner.Helpers[k]);
+                inner.Helpers.RemoveAt(k);
+            }
+            inner.Helpers.AddRange(ordered);
+        }
+    }
+
+    /// <summary>Gauss-Legendre quadrature with five points per panel; a step given in the model sets the panel width.</summary>
+    internal double EvaluateInnerIntegral(IReadOnlyList<double> args)
+    {
+        var inner = _innerIntegrals[(int)args[0]];
+        double lower = args[1], upper = args[2], step = args.Count > 3 ? Math.Abs(args[3]) : 0;
+        int panels = step > 0 ? (int)Math.Clamp(Math.Ceiling(Math.Abs(upper - lower) / step - 1e-9), 1, 2000) : 20;
+        double At(double x)
+        {
+            _variableStore.SetSolvedVariable(inner.Variable, x);
+            foreach (var h in inner.Helpers) _variableStore.SetSolvedVariable(((VariableNode)h.LeftHandSide).Name, _evaluator.Evaluate(h.RightHandSide));
+            return _evaluator.Evaluate(inner.Integrand);
+        }
+        double width = (upper - lower) / panels, sum = 0;
+        for (int p = 0; p < panels; p++)
+            for (int g = 0; g < 5; g++)
+                sum += GaussWeights[g] * At(lower + width * (p + 0.5 + 0.5 * GaussNodes[g]));
+        At(upper);      // the variables keep their values at the upper limit, as after any integral
+        return 0.5 * width * sum;
+    }
+
+    private static readonly double[] GaussNodes = { -0.9061798459386640, -0.5384693101056831, 0, 0.5384693101056831, 0.9061798459386640 };
+    private static readonly double[] GaussWeights = { 0.2369268850561891, 0.4786286704993665, 0.5688888888888889, 0.4786286704993665, 0.2369268850561891 };
 
     private bool TryExtractIntegralSpec(
         EquationNode eq,

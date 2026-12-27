@@ -42,6 +42,7 @@ public sealed class CoupledOdeSolver
     private int[][] _stateToAffectedHelpers = Array.Empty<int[]>();
     private int[][] _stateToAffectedDerivs = Array.Empty<int[]>();
     private bool _hasImplicitHelpers;
+    private SolverSettings? _implicitSettings;
 
     // $IntegralAutoStep parameters
     public bool VaryStepSize { get; set; } = true;
@@ -91,28 +92,9 @@ public sealed class CoupledOdeSolver
             {
                 y[i] = _evaluator.Evaluate(st.InitialOffsetExpr);
             }
-            else if (_store.HasVariable($"{st.DependentVar}_initial"))
-            {
-                y[i] = _store.GetVariable($"{st.DependentVar}_initial");
-            }
-            else if (_store.HasVariable($"{st.DependentVar}_init"))
-            {
-                y[i] = _store.GetVariable($"{st.DependentVar}_init");
-            }
-            else if (_store.HasVariable($"{st.DependentVar}0"))
-            {
-                y[i] = _store.GetVariable($"{st.DependentVar}0");
-            }
-            else if (_store.HasVariable($"{st.DependentVar}_0"))
-            {
-                y[i] = _store.GetVariable($"{st.DependentVar}_0");
-            }
-            else if (_store.IsUserExplicitlySet(st.DependentVar))
-            {
-                y[i] = _store.GetVariable(st.DependentVar);
-            }
             else
             {
+                // As in EES: Integral() starts at zero, an initial value is written as y = y_0 + Integral(...).
                 y[i] = 0.0;
             }
         }
@@ -830,8 +812,16 @@ public sealed class CoupledOdeSolver
         // Implicit DAE algebraic helpers (if any)
         if (_hasImplicitHelpers)
         {
-            var subSolver = new TarjanBlockSolver(_store, _evaluator, _solverSettings);
-            subSolver.Solve(_implicitEqs, _implicitUnknowns, _collectVars);
+            // Each point starts from the solution at the previous one, which keeps the solver on the same branch.
+            _implicitSettings ??= _solverSettings.Clone();
+            var report = new TarjanBlockSolver(_store, _evaluator, _implicitSettings).Solve(_implicitEqs, _implicitUnknowns, _collectVars);
+            if (report.Converged)
+                foreach (string v in _implicitUnknowns) _implicitSettings.SetGuessValue(v, _store.GetVariable(v));
+            else
+            {
+                // A step into a region without a solution is rejected by the step control.
+                return Enumerable.Repeat(double.NaN, _states.Count).ToArray();
+            }
         }
 
         var dy = new double[_states.Count];

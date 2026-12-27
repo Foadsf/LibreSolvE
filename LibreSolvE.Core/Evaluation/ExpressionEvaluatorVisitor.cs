@@ -257,6 +257,8 @@ public class ExpressionEvaluatorVisitor
     private double EvaluateFunctionCall(FunctionCallNode funcCall)
     {
         string fnUpper = funcCall.FunctionName.ToUpperInvariant();
+        if (fnUpper == StatementExecutor.InnerIntegralFunction && _statementExecutor != null)
+            return _statementExecutor.EvaluateInnerIntegral(funcCall.Arguments.Select(Evaluate).ToList());
 
         // 1. INTEGRAL (handled by ODE orchestrator)
         if (fnUpper == "INTEGRAL")

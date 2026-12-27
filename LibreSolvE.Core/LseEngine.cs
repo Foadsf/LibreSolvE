@@ -80,6 +80,7 @@ public sealed class PreparedLseModel
     internal Dictionary<string, string> UnitsDict { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     internal Dictionary<string, string>? AutoDisplayUnits { get; init; }
     internal bool AutoUnits { get; init; }
+    internal IReadOnlyList<string> RequestedInputs { get; init; } = Array.Empty<string>();
     internal SolverSettings BaseSettings { get; init; } = new();
     internal UnitSystemConfig? InitialUnitSystem { get; init; }
     internal LookupTableStore? LookupTables { get; init; }
@@ -194,6 +195,13 @@ public static class LseEngine
             }
         }
         return (doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText, opts);
+    }
+
+    /// <summary>Names the $Input and $Import values nobody supplied; they are never made up.</summary>
+    private static string MissingInputs(IReadOnlyList<string> requested, VariableStore store)
+    {
+        var missing = requested.Where(v => v.EndsWith('$') ? !store.HasStringVariable(v) : !store.IsUserExplicitlySet(v)).ToList();
+        return missing.Count == 0 ? "" : $" The model reads {string.Join(", ", missing)} from outside ($Input or $Import); supply a value, for example with --set {missing[0]}=...";
     }
 
     /// <summary>The Diagram window texts a model read because its equations use those string variables without defining them.</summary>
@@ -406,6 +414,7 @@ public static class LseEngine
                 result.FailureMessage = executor.HasErrors
                     ? string.Join("; ", executor.ExecutionErrors)
                     : (executor.LastSolveReport?.DiagnosticsMessage ?? "Solver did not converge.");
+                result.FailureMessage += MissingInputs(pp.RequestedInputs, store);
             }
 
             result.SolveSucceeded = ok;
@@ -502,6 +511,7 @@ public static class LseEngine
             AutoDisplayUnits = autoDisplayUnits,
             AutoUnits = autoUnits,
             BaseSettings = settings,
+            RequestedInputs = pp.RequestedInputs,
             InitialUnitSystem = options.InitialUnitSystem,
             LookupTables = preparedTables,
             FailOnUnitMismatch = options.FailOnUnitMismatch,
@@ -587,6 +597,7 @@ public static class LseEngine
                 result.FailureMessage = executor.HasErrors
                     ? string.Join("; ", executor.ExecutionErrors)
                     : (executor.LastSolveReport?.DiagnosticsMessage ?? "Solver did not converge.");
+                result.FailureMessage += MissingInputs(model.RequestedInputs, store);
             }
         }
         catch (Exception ex)
