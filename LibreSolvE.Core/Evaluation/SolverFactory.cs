@@ -76,7 +76,7 @@ public class SolverFactory
                     sumOfSquares += residual * residual;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Console.Error.WriteLine($"Error during evaluation: {ex.Message}");
                 sumOfSquares = double.MaxValue; // Mark failure with a large value

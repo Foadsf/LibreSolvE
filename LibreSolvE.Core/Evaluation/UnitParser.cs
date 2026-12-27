@@ -177,7 +177,7 @@ public static class UnitParser
                     IQuantity quantity = Quantity.From(1.0, unitEnum);
                     return (unitEnum, quantity.QuantityInfo);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Should generally not happen if TryParse succeeded, but catch defensively
                     Console.WriteLine($"    Warning: Parsed '{unitToParse}' to {unitEnum} but failed QuantityInfo step: {ex.Message}");

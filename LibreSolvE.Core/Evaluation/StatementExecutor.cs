@@ -93,7 +93,7 @@ public class StatementExecutor
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
         _solverSettings = solverSettings ?? new SolverSettings();
-        _evaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false) { Cancellation = solverSettings.Cancellation };
+        _evaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false) { Cancellation = _solverSettings.Cancellation };
         _plottingService.PlotCreated += (_, pd) => _createdPlots.Add(pd);
     }
 
@@ -195,7 +195,7 @@ public class StatementExecutor
                             else
                                 _variableStore.SetStringVariable(sv.Name, sVal);
                         }
-                        catch
+                        catch (Exception caught) when (caught is not OperationCanceledException)
                         {
                             // May depend on solved numeric variables (e.g. Phase$(Water, T=T_2, P=P_2)); defer until post-solve
                             _deferredStringAssignments.Add(eq);
@@ -203,6 +203,7 @@ public class StatementExecutor
                         break;
                     }
 
+                    if (InTableRun) eq = ReplaceTableIntegrals(eq);
                     _allExpandedEquations.Add(eq);
 
                     if (TryExtractIntegralSpec(eq, out var spec, out var synthHelperEq))
@@ -213,6 +214,13 @@ public class StatementExecutor
                             _algebraicEquations.Add(synthHelperEq);
                             _allExpandedEquations.Add(synthHelperEq);
                         }
+                    }
+                    else if (ContainsIntegral(eq.LeftHandSide) || ContainsIntegral(eq.RightHandSide))
+                    {
+                        // Integral() inside a larger expression: each call becomes a state of its own.
+                        var helper = new EquationNode(NameIntegrals(eq.LeftHandSide, eq.Line), NameIntegrals(eq.RightHandSide, eq.Line)) { Line = eq.Line };
+                        _algebraicEquations.Add(helper);
+                        _allExpandedEquations.Add(helper);
                     }
                     else
                     {
@@ -291,7 +299,7 @@ public class StatementExecutor
             if (seq.LeftHandSide is VariableNode sv)
             {
                 try { _variableStore.SetStringVariable(sv.Name, _evaluator.EvaluateString(seq.RightHandSide)); }
-                catch (Exception ex) { _executionErrors.Add($"Line {seq.Line}: {ex.Message}"); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {seq.Line}: {ex.Message}"); }
             }
         }
 
@@ -337,7 +345,7 @@ public class StatementExecutor
                 int blk = lineToBlock.TryGetValue(eq.Line, out int bi) ? bi : -1;
                 report.Residuals.Add(new EquationResidual(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", absRes, blk, relRes));
             }
-            catch
+            catch (Exception caught) when (caught is not OperationCanceledException)
             {
                 // Skip non-numeric or string equations
             }
@@ -383,7 +391,7 @@ public class StatementExecutor
                             progress = true;
                         }
                     }
-                    catch { /* Defer real error reporting to the main evaluation pass */ }
+                    catch (Exception caught) when (caught is not OperationCanceledException) { /* Defer real error reporting to the main evaluation pass */ }
                 }
             }
             if (!progress) break;
@@ -552,7 +560,7 @@ public class StatementExecutor
                                 return acc ?? new NumberNode(fnUp == "SUM" ? 0.0 : 1.0) { Line = fn.Line };
                             }
                         }
-                        catch { }
+                        catch (Exception caught) when (caught is not OperationCanceledException) { }
                     }
                 }
                 return new FunctionCallNode(
@@ -719,7 +727,7 @@ public class StatementExecutor
                     if (call.Outputs.Count >= 4 && call.Outputs[3] is VariableNode vR2) _variableStore.SetVariable(vR2.Name, r2);
                     if (call.Outputs.Count >= 5) WriteArrayOrScalarOutput(call.Outputs[4], errs);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _executionErrors.Add($"Line {call.Line}: CURVEFIT1D failed: {ex.Message}");
                 }
@@ -885,7 +893,7 @@ public class StatementExecutor
             double l = _evaluator.Evaluate(eq.LeftHandSide), r = _evaluator.Evaluate(eq.RightHandSide);
             return double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
         }
-        catch { return false; }
+        catch (Exception caught) when (caught is not OperationCanceledException) { return false; }
     }
 
     private static readonly (string Name, double Value)[] RuntimeCounters = { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) };
@@ -1114,7 +1122,7 @@ public class StatementExecutor
                             progress = true;
                         }
                     }
-                    catch (Exception ex)
+                    catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         _executionErrors.Add($"Line {eq.Line} ({eq}): {ex.Message}");
                         equations.RemoveAt(i);
@@ -1138,13 +1146,16 @@ public class StatementExecutor
                 _executionErrors.Add($"Line {line}: Integral() requires at least 2 arguments (integrand, var [, lower, upper [, step]]).");
                 return;
             }
+            if (call.Arguments.Count < 4)
+            {
+                _executionErrors.Add($"Line {line}: Integral({call.Arguments[0]}, {call.Arguments[1]}) without limits integrates over a Parametric Table that has {call.Arguments[1]} as input. Solve the table, or give lower and upper limits.");
+                return;
+            }
             var integrand = call.Arguments[0];
             string indVar = call.Arguments[1] is VariableNode vn ? vn.Name
                 : throw new InvalidOperationException($"Line {line}: 2nd argument to Integral() must be an integration variable name.");
-            double lower = call.Arguments.Count >= 3 ? _evaluator.Evaluate(call.Arguments[2]) : 0.0;
-            double upper = call.Arguments.Count >= 4
-                ? _evaluator.Evaluate(call.Arguments[3])
-                : (_variableStore.TryGetVariable(indVar, out double ivUpper) ? ivUpper : 1.0);
+            double lower = _evaluator.Evaluate(call.Arguments[2]);
+            double upper = _evaluator.Evaluate(call.Arguments[3]);
             double step = 0.0;
             if (call.Arguments.Count >= 5)
             {
@@ -1152,12 +1163,12 @@ public class StatementExecutor
                 {
                     step = _evaluator.Evaluate(call.Arguments[4]);
                 }
-                catch
+                catch (Exception caught) when (caught is not OperationCanceledException)
                 {
                     // Variable step expression referencing indVar (e.g. Beer.EES: Step = 0.001*(2*Time+1))
                     _variableStore.SetVariable(indVar, lower);
                     RunDirectEvaluationPass(_algebraicEquations);
-                    try { step = _evaluator.Evaluate(call.Arguments[4]); } catch { step = 0.0; }
+                    try { step = _evaluator.Evaluate(call.Arguments[4]); } catch (Exception inner) when (inner is not OperationCanceledException) { step = 0.0; }
                 }
                 if (!double.IsFinite(step) || step <= 0.0)
                 {
@@ -1168,7 +1179,7 @@ public class StatementExecutor
                         if (stepEq != null)
                         {
                             _variableStore.SetVariable(indVar, lower);
-                            try { step = _evaluator.Evaluate(stepEq.RightHandSide); } catch { step = 0.0; }
+                            try { step = _evaluator.Evaluate(stepEq.RightHandSide); } catch (Exception caught) when (caught is not OperationCanceledException) { step = 0.0; }
                         }
                     }
                 }
@@ -1319,6 +1330,63 @@ public class StatementExecutor
 
     private int _synthIntegralCounter;
 
+    private static ExpressionNode MapCalls(ExpressionNode node, Func<FunctionCallNode, ExpressionNode?> map)
+    {
+        ExpressionNode Go(ExpressionNode n) => n switch
+        {
+            FunctionCallNode f => map(f) ?? new FunctionCallNode(f.FunctionName, f.Arguments.Select(Go).ToList()) { Line = f.Line },
+            BinaryOperationNode b => new BinaryOperationNode(Go(b.Left), b.Operator, Go(b.Right)) { Line = b.Line },
+            UnaryOperationNode u => new UnaryOperationNode(u.Operator, Go(u.Operand)) { Line = u.Line },
+            NamedArgNode na => new NamedArgNode(na.Name, Go(na.Value)) { Line = na.Line },
+            _ => n
+        };
+        return Go(node);
+    }
+
+    private static bool IsIntegralCall(FunctionCallNode f) => string.Equals(f.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase);
+
+    private ExpressionNode NameIntegrals(ExpressionNode node, int line) => MapCalls(node, f =>
+    {
+        if (!IsIntegralCall(f)) return null;
+        string state = $"__int_state_{++_synthIntegralCounter}";
+        _integralSpecs.Add((state, f, null, line));
+        return new VariableNode(state) { Line = line };
+    });
+
+    /// <summary>One table-based Integral(f, x): its integrand and variable, and their values with the running integral after a run.</summary>
+    public sealed record TableIntegral(ExpressionNode Integrand, ExpressionNode Variable, double F, double X, double Value);
+
+    /// <summary>Table-based integrals after the previous run; empty for the first run.</summary>
+    public IReadOnlyList<TableIntegral> PreviousTableIntegrals { get; set; } = Array.Empty<TableIntegral>();
+    private readonly List<(ExpressionNode F, ExpressionNode X, ExpressionNode Value)> _tableIntegrals = new();
+
+    /// <summary>
+    /// Integral(f, x) without limits integrates over the rows of the Parametric Table (EES's table-based method):
+    /// trapezoids from row to row, implicit in the current row, starting from zero in the first.
+    /// </summary>
+    private EquationNode ReplaceTableIntegrals(EquationNode eq)
+    {
+        if (!ContainsIntegral(eq.LeftHandSide) && !ContainsIntegral(eq.RightHandSide)) return eq;
+        ExpressionNode Replace(ExpressionNode node) => MapCalls(node, f =>
+        {
+            if (!IsIntegralCall(f) || f.Arguments.Count != 2) return null;
+            ExpressionNode value = new NumberNode(0.0);
+            if (_tableIntegrals.Count < PreviousTableIntegrals.Count)
+            {
+                var prev = PreviousTableIntegrals[_tableIntegrals.Count];
+                var mean = new BinaryOperationNode(new NumberNode(0.5), BinaryOperator.Multiply, new BinaryOperationNode(f.Arguments[0], BinaryOperator.Add, new NumberNode(prev.F)));
+                var dx = new BinaryOperationNode(f.Arguments[1], BinaryOperator.Subtract, new NumberNode(prev.X));
+                value = new BinaryOperationNode(new NumberNode(prev.Value), BinaryOperator.Add, new BinaryOperationNode(mean, BinaryOperator.Multiply, dx));
+            }
+            _tableIntegrals.Add((f.Arguments[0], f.Arguments[1], value));
+            return value;
+        });
+        return new EquationNode(Replace(eq.LeftHandSide), Replace(eq.RightHandSide)) { Line = eq.Line };
+    }
+
+    public IReadOnlyList<TableIntegral> CompletedTableIntegrals()
+        => _tableIntegrals.Select(t => new TableIntegral(t.F, t.X, _evaluator.Evaluate(t.F), _evaluator.Evaluate(t.X), _evaluator.Evaluate(t.Value))).ToList();
+
     private bool TryExtractIntegralSpec(
         EquationNode eq,
         out (string DepVar, FunctionCallNode IntegralCall, ExpressionNode? InitOffset, int Line) spec,
@@ -1395,7 +1463,7 @@ public class StatementExecutor
             }
             else if (text.StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase))
             {
-                ParseVarInfo(text);
+                ApplyVarInfo(dir);
             }
             else if (text.StartsWith("$Constant", StringComparison.OrdinalIgnoreCase))
             {
@@ -1491,37 +1559,44 @@ public class StatementExecutor
         return list.ToArray();
     }
 
-    private void ParseVarInfo(string text)
+    private sealed record VarInfoDirective(IReadOnlyList<string> Variables, double? Guess, double? Lower, double? Upper, string? Units);
+
+    // Directives are re-applied on every run of a table, sweep or optimization, so each is parsed once.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VarInfoDirective> ParsedVarInfo = new();
+    private static readonly Regex VarInfoRange = new(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$", RegexOptions.Compiled);
+    private static readonly Regex VarInfoNumber = new(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex VarInfoUnits = new(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'</summary>
+    private static VarInfoDirective ParseVarInfo(DirectiveNode directive)
     {
-        // $VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'
-        var parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2) return;
-        string rawVar = parts[1];
+        string text = directive.Text.Trim();
+        var parts = text.Split(new[] { ' ', '\t' }, 3, StringSplitOptions.RemoveEmptyEntries);
         var targets = new List<string>();
-        var rangeM = Regex.Match(rawVar, @"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$");
-        if (rangeM.Success && int.TryParse(rangeM.Groups[2].Value, out int rStart) && int.TryParse(rangeM.Groups[3].Value, out int rEnd))
+        if (parts.Length >= 2)
         {
-            for (int k = rStart; k <= rEnd && k - rStart < 2000; k++)
-                targets.Add($"{rangeM.Groups[1].Value}[{k}]");
+            var range = VarInfoRange.Match(parts[1]);
+            if (range.Success && int.TryParse(range.Groups[2].Value, out int first) && int.TryParse(range.Groups[3].Value, out int last))
+                for (int k = first; k <= last && k - first < 2000; k++) targets.Add($"{range.Groups[1].Value}[{k}]");
+            else
+                targets.Add(parts[1]);
         }
-        else
-        {
-            targets.Add(rawVar);
-        }
+        var numbers = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match m in VarInfoNumber.Matches(text))
+            if (double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v)) numbers.TryAdd(m.Groups[1].Value, v);
+        double? Number(string key) => numbers.TryGetValue(key, out double v) ? v : null;
+        var units = VarInfoUnits.Match(text);
+        return new VarInfoDirective(targets, Number("guess"), Number("lower"), Number("upper"), units.Success ? units.Groups[1].Value : null);
+    }
 
-        var gM = Regex.Match(text, @"guess\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        var lM = Regex.Match(text, @"lower\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        var uM = Regex.Match(text, @"upper\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-        double? g = gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double gv) ? gv : null;
-        double? lo = lM.Success && double.TryParse(lM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) ? lv : null;
-        double? hi = uM.Success && double.TryParse(uM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) ? uv : null;
-
-        foreach (var varName in targets)
+    private void ApplyVarInfo(DirectiveNode directive)
+    {
+        var info = ParsedVarInfo.GetValue(directive, ParseVarInfo);
+        foreach (var name in info.Variables)
         {
-            if (g.HasValue) _solverSettings.SetGuessValue(varName, g.Value);
-            if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
-            if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
+            if (info.Guess.HasValue) _solverSettings.SetGuessValue(name, info.Guess.Value);
+            if (info.Lower.HasValue || info.Upper.HasValue) _solverSettings.SetBounds(name, info.Lower, info.Upper);
+            if (info.Units != null) _variableStore.SetUnit(name, info.Units);
         }
     }
 
@@ -1542,7 +1617,7 @@ public class StatementExecutor
             {
                 _plottingService.CreatePlot(cmd.CommandText, _integralTable);
             }
-            catch
+            catch (Exception caught) when (caught is not OperationCanceledException)
             {
                 // Non-fatal: plot directives never fail numeric solving
             }
@@ -1619,7 +1694,7 @@ public class StatementExecutor
                         for (int k = s; k <= e; k++) set.Add(r.FormatElementName(pref, k, suff));
                     }
                 }
-                catch { }
+                catch (Exception caught) when (caught is not OperationCanceledException) { }
                 break;
             case UnaryOperationNode u:
                 CollectVarsInto(u.Operand, set);

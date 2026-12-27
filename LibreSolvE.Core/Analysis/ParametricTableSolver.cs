@@ -15,6 +15,8 @@ public static class ParametricTableSolver
     private static readonly Regex ReferencesOtherRuns = new(@"\b(TableValue|TableRun#|SumParametric|IntegralValue|AvgParametric|MinParametric|MaxParametric)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex TableIntegral = new(@"\bIntegral\s*\([^,()]*(\([^()]*\)[^,()]*)*,[^,()]*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     /// <summary>
     /// Solves one run per table row with the typed cells as inputs. Computed cells are cleared first, so nothing
     /// EES stored in the table can reach the result; failed runs leave them empty and are listed with their reason.
@@ -67,7 +69,7 @@ public static class ParametricTableSolver
             if (warm?.Store != null)
                 foreach (var v in warm.Store.GetAllVariableNames())
                     settings.SetGuessValue(v, warm.Store.GetVariable(v));
-            return LseEngine.RunPrepared(prepared[r], inputs[r], settings, texts[r], inTableRun: true);
+            return LseEngine.RunPrepared(prepared[r], inputs[r], settings, texts[r], inTableRun: true, r > 0 ? results[r - 1]?.TableIntegrals : null);
         }
         void Keep(int r, LseExecutionResult res)
         {
@@ -78,15 +80,24 @@ public static class ParametricTableSolver
                     working.Rows[r][c] = res.Store.GetVariable(table.Columns[c]);
         }
 
-        if (ReferencesOtherRuns.IsMatch(source))
-            for (int r = 0; r < runs; r++) Keep(r, SolveRun(r));
+        Keep(0, SolveRun(0));
+        bool sequential = ReferencesOtherRuns.IsMatch(source) || TableIntegral.IsMatch(source);
+        if (sequential)
+        {
+            for (int r = 1; r < runs; r++)
+            {
+                var res = SolveRun(r);
+                if (!res.Succeeded && results[r - 1]!.Succeeded) res = SolveRun(r, results[r - 1]);
+                Keep(r, res);
+            }
+        }
         else
-            Parallel.For(0, runs, r => Keep(r, SolveRun(r)));
+            Parallel.For(1, runs, r => Keep(r, SolveRun(r)));
 
         // A run that fails from the file's guesses gets a second try from its nearest solved neighbour.
-        for (int r = 1; r < runs; r++)
+        for (int r = 1; r < runs && !sequential; r++)
             if (!results[r]!.Succeeded && results[r - 1]!.Succeeded) Keep(r, SolveRun(r, results[r - 1]));
-        for (int r = runs - 2; r >= 0; r--)
+        for (int r = runs - 2; r >= 0 && !sequential; r--)
             if (!results[r]!.Succeeded && results[r + 1]!.Succeeded) Keep(r, SolveRun(r, results[r + 1]));
 
         var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns) };

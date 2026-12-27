@@ -241,7 +241,7 @@ public class OdeSolver
             // Last resort: try to calculate by rewriting each equation to isolate dydt and take the average
             return EstimateDerivative(tValue, yValue);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Console.Error.WriteLine($"OdeSolver.GetSlope: Exception evaluating slope for '{_dydtVarName}' at t={tValue}, y={yValue}: {ex.Message}. Returning 0 slope.");
             return 0.0;

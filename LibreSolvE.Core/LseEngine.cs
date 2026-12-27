@@ -42,6 +42,8 @@ public sealed record InputBinding(string Name, double Value, string Source);
 public sealed class LseExecutionResult
 {
     public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
+    /// <summary>State of table-based Integral(f, x) calls, carried from one Parametric Table run to the next.</summary>
+    internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
     public bool ParseSucceeded { get; set; }
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
@@ -472,7 +474,8 @@ public static class LseEngine
         IReadOnlyDictionary<string, double>? overrides = null,
         SolverSettings? settingsOverride = null,
         IReadOnlyDictionary<string, string>? stringOverrides = null,
-        bool inTableRun = false)
+        bool inTableRun = false,
+        IReadOnlyList<StatementExecutor.TableIntegral>? previousTableIntegrals = null)
     {
         var sw = Stopwatch.StartNew();
         var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits };
@@ -506,7 +509,7 @@ public static class LseEngine
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun };
+            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
 
             executor.Execute(model.ExecAst, null);
@@ -525,6 +528,7 @@ public static class LseEngine
                 ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, model.AutoDisplayUnits);
 
             result.Store = store;
+            if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
             result.BoundInputs = executor.BoundInputs;
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;

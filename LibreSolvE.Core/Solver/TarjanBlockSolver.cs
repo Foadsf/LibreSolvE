@@ -563,7 +563,7 @@ public sealed class TarjanBlockSolver
                         else if (singularRetries < 2)
                             singularRetries++;
                     }
-                    catch
+                    catch (Exception caught) when (caught is not OperationCanceledException)
                     {
                         dx = null;
                         broydenJ = null;
@@ -588,7 +588,7 @@ public sealed class TarjanBlockSolver
                         jtj[j, j] += lambdaLM * diag;
                     }
                     try { dx = jtj.Solve(rhs); }
-                    catch { dx = null; }
+                    catch (Exception caught) when (caught is not OperationCanceledException) { dx = null; }
                 }
             }
 
@@ -735,14 +735,14 @@ public sealed class TarjanBlockSolver
                 Vector<double>? dx = null;
                 if (lam <= 1e-5)
                 {
-                    try { var lu = J.LU(); if (Math.Abs(lu.Determinant) > 1e-30) dx = lu.Solve(-f); } catch { }
+                    try { var lu = J.LU(); if (Math.Abs(lu.Determinant) > 1e-30) dx = lu.Solve(-f); } catch (Exception caught) when (caught is not OperationCanceledException) { }
                 }
                 if (dx == null || dx.Any(v => !double.IsFinite(v)))
                 {
                     var jt = J.Transpose();
                     var jtj = jt * J;
                     for (int j = 0; j < n; j++) jtj[j, j] += lam * Math.Max(1.0, jtj[j, j]);
-                    try { dx = jtj.Solve(-(jt * f)); } catch { dx = null; }
+                    try { dx = jtj.Solve(-(jt * f)); } catch (Exception caught) when (caught is not OperationCanceledException) { dx = null; }
                 }
                 if (dx == null || dx.Any(v => !double.IsFinite(v))) { lam = Math.Min(1e8, lam * 10.0); continue; }
 
@@ -821,7 +821,7 @@ public sealed class TarjanBlockSolver
                     var jtj = jt * jac;
                     for (int j = 0; j < nVars; j++) jtj[j, j] += lam * Math.Max(1.0, jtj[j, j]);
                     Vector<double>? step = null;
-                    try { step = jtj.Solve(-(jt * rf)); } catch { }
+                    try { step = jtj.Solve(-(jt * rf)); } catch (Exception caught) when (caught is not OperationCanceledException) { }
                     if (step == null || step.Any(v => !double.IsFinite(v))) { lam *= 10.0; continue; }
                     double curL2 = rf.DotProduct(rf);
                     bool okStep = false;
@@ -851,7 +851,7 @@ public sealed class TarjanBlockSolver
                 "NelderMead", res.Iterations, infNorm, sw.Elapsed.TotalMilliseconds,
                 infNorm <= Math.Max(_settings.Tolerance * 10, 1e-5));
         }
-        catch
+        catch (Exception caught) when (caught is not OperationCanceledException)
         {
             CommitVariables(blockVars, initialGuess);
             return new BlockDiagnostic(
@@ -934,7 +934,7 @@ public sealed class TarjanBlockSolver
                 {
                     double fp;
                     try { fp = EvalResidual(eqs[row]); }
-                    catch { fp = double.NaN; }
+                    catch (Exception caught) when (caught is not OperationCanceledException) { fp = double.NaN; }
                     double val = double.IsFinite(fp) ? (fp - f0[row]) / dj : 0.0;
                     if (val != 0.0 && double.IsFinite(val))
                         entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
@@ -992,7 +992,7 @@ public sealed class TarjanBlockSolver
                     fp[k] = EvalResidual(eqs[touched[k]]);
                     if (!double.IsFinite(fp[k])) allFpFinite = false;
                 }
-                catch { fp[k] = double.NaN; allFpFinite = false; }
+                catch (Exception caught) when (caught is not OperationCanceledException) { fp[k] = double.NaN; allFpFinite = false; }
             }
 
             if (useForwardOnly && allFpFinite)
@@ -1020,7 +1020,7 @@ public sealed class TarjanBlockSolver
                 for (int k = 0; k < touched.Length; k++)
                 {
                     try { fm[k] = EvalResidual(eqs[touched[k]]); }
-                    catch { fm[k] = double.NaN; }
+                    catch (Exception caught) when (caught is not OperationCanceledException) { fm[k] = double.NaN; }
                 }
             }
             else
@@ -1082,7 +1082,7 @@ public sealed class TarjanBlockSolver
                     }
                 }
             }
-            catch { break; }
+            catch (Exception caught) when (caught is not OperationCanceledException) { break; }
         }
         _store.SetSolvedVariable(varName, xj);
         return result;
@@ -1115,7 +1115,7 @@ public sealed class TarjanBlockSolver
             {
                 r[i] = EvalResidual(eqs[i]);
             }
-            catch
+            catch (Exception caught) when (caught is not OperationCanceledException)
             {
                 r[i] = 1e15;
             }
@@ -1127,7 +1127,7 @@ public sealed class TarjanBlockSolver
     {
         _store.SetSolvedVariable(varName, val);
         try { return EvalResidual(eq); }
-        catch { return double.NaN; }
+        catch (Exception caught) when (caught is not OperationCanceledException) { return double.NaN; }
     }
 
     private double EvalResidual(EquationNode eq)
@@ -1156,7 +1156,7 @@ public sealed class TarjanBlockSolver
             }
             return _evaluator.Evaluate(eq.LeftHandSide) - _evaluator.Evaluate(eq.RightHandSide);
         }
-        catch
+        catch (Exception caught) when (caught is not OperationCanceledException)
         {
             return double.NaN;
         }

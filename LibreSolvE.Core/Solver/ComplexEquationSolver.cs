@@ -161,7 +161,7 @@ public static class ComplexEquationSolver
                         var A = Jt * J + lambda * MathMat.Build.DenseIdentity(m);
                         step = A.Solve(-(Jt * f));
                     }
-                    catch
+                    catch (Exception caught) when (caught is not OperationCanceledException)
                     {
                         lambda *= 10.0;
                         continue;

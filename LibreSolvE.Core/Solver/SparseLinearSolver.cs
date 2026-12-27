@@ -279,7 +279,7 @@ public static class SparseLinearSolver
 
             IPreconditioner<double> precond;
             try { precond = new MILU0Preconditioner(); }
-            catch { precond = new DiagonalPreconditioner(); }
+            catch (Exception caught) when (caught is not OperationCanceledException) { precond = new DiagonalPreconditioner(); }
 
             var solver = new BiCgStab();
             solver.Solve(A, rhsVec, solVec, monitor, precond);
@@ -302,7 +302,7 @@ public static class SparseLinearSolver
             var arr = solVec.ToArray();
             return arr.All(double.IsFinite) ? arr : null;
         }
-        catch
+        catch (Exception caught) when (caught is not OperationCanceledException)
         {
             return null;
         }
@@ -332,7 +332,7 @@ public static class SparseLinearSolver
             var sol = lu.Solve(rhs).ToArray();
             return sol.All(double.IsFinite) ? sol : null;
         }
-        catch
+        catch (Exception caught) when (caught is not OperationCanceledException)
         {
             return null;
         }
