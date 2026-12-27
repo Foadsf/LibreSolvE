@@ -90,6 +90,15 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _statusText = "Ready";
     public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
 
+    private string _windowTitle = "LibreSolvE Studio";
+    public string WindowTitle { get => _windowTitle; set => SetProperty(ref _windowTitle, value); }
+
+    private bool _showShortcutsPanel;
+    public bool ShowShortcutsPanel { get => _showShortcutsPanel; set => SetProperty(ref _showShortcutsPanel, value); }
+
+    private bool _hasNoBlocks;
+    public bool HasNoBlocks { get => _hasNoBlocks; set => SetProperty(ref _hasNoBlocks, value); }
+
     private bool _isSolving;
     public bool IsSolving
     {
@@ -216,10 +225,10 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _formattedEquationsText = "";
     public string FormattedEquationsText { get => _formattedEquationsText; set => SetProperty(ref _formattedEquationsText, value); }
 
-    private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep' to populate the Parametric Table and Plot.";
+    private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep'\nto populate the Parametric Table and Plot.";
     public string ParametricSummaryText { get => _parametricSummaryText; set => SetProperty(ref _parametricSummaryText, value); }
 
-    private string _analysisOutputText = "Configure Optimization or Uncertainty Propagation parameters above and click Run.";
+    private string _analysisOutputText = "Configure Optimization or Uncertainty Propagation parameters\nabove and click Run.";
     public string AnalysisOutputText { get => _analysisOutputText; set => SetProperty(ref _analysisOutputText, value); }
 
     private string _outputText = "";
@@ -352,7 +361,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public string PiVariablesInput { get => _piVariablesInput; set => SetProperty(ref _piVariablesInput, value); }
     private string _piRepeatingInput = "rho, V, D";
     public string PiRepeatingInput { get => _piRepeatingInput; set => SetProperty(ref _piRepeatingInput, value); }
-    private string _thermoLabOutput = "Select any of 70+ fluids and click Lookup/T-s/P-h, or compute exact Buckingham Pi groups above.";
+    private string _thermoLabOutput = "Select any of 130+ fluids and click Lookup / Plot T-s / Plot P-h,\nor compute exact Buckingham Pi groups above.";
     public string ThermoLabOutput { get => _thermoLabOutput; set => SetProperty(ref _thermoLabOutput, value); }
 
     // Child ViewModels & Collections
@@ -440,6 +449,9 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand ZoomOutCommand { get; }
     public ICommand ImportLookupCsvCommand { get; }
     public ICommand PlotLookupTableCommand { get; }
+    public ICommand CopyArraysCsvCommand { get; }
+    public ICommand ToggleShortcutsCommand { get; }
+    public ICommand ToggleCommentCommand { get; }
     public ICommand ExitCommand { get; }
 
     public MainWindowViewModel()
@@ -490,6 +502,9 @@ public partial class MainWindowViewModel : ViewModelBase
         ZoomOutCommand = new RelayCommand(() => EditorFontSize -= 1.0);
         ImportLookupCsvCommand = new AsyncRelayCommand(ImportLookupCsvAsync);
         PlotLookupTableCommand = new RelayCommand(PlotSelectedLookupTable);
+        CopyArraysCsvCommand = new AsyncRelayCommand(CopyArraysCsvAsync);
+        ToggleShortcutsCommand = new RelayCommand(() => ShowShortcutsPanel = !ShowShortcutsPanel);
+        ToggleCommentCommand = new RelayCommand(ToggleCommentEquations);
         ExitCommand = new RelayCommand(() =>
         {
             if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
@@ -564,15 +579,22 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void LoadExample(ExampleItem ex)
     {
+        _loadedEesDocument = null;
+        _useCustomUnitConfig = false;
+        _activeLookupTables = new LookupTableStore();
+        RefreshLookupTableList();
+        VariableInfoRows.Clear();
         if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
             _filePath = ex.FilePath;
             EquationsVM.EquationText = File.ReadAllText(ex.FilePath);
+            WindowTitle = $"{Path.GetFileName(ex.FilePath)} - LibreSolvE";
         }
         else if (ex.EmbeddedCode != null)
         {
             _filePath = "";
             EquationsVM.EquationText = ex.EmbeddedCode.Trim();
+            WindowTitle = $"{ex.Name} - LibreSolvE";
         }
         StatusText = $"Loaded: {ex.Name}";
         RunFile();
@@ -581,9 +603,32 @@ public partial class MainWindowViewModel : ViewModelBase
     private void NewFile()
     {
         _filePath = "";
+        _loadedEesDocument = null;
+        _useCustomUnitConfig = false;
+        _activeLookupTables = new LookupTableStore();
+        RefreshLookupTableList();
+        VariableInfoRows.Clear();
+        WindowTitle = "Untitled - LibreSolvE";
         EquationsVM.EquationText = "{ New LibreSolvE / EES Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
         ErrorBanner = "";
         StatusText = "New model";
+    }
+
+    private void ToggleCommentEquations()
+    {
+        string text = EquationsVM.EquationText ?? "";
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string t = lines[i].Trim();
+            if (string.IsNullOrEmpty(t) || t.StartsWith("$")) continue;
+            if (t.StartsWith("{") && t.EndsWith("}"))
+                lines[i] = t.Length >= 2 ? t[1..^1].Trim() : t;
+            else
+                lines[i] = "{ " + lines[i] + " }";
+            break;
+        }
+        EquationsVM.EquationText = string.Join(Environment.NewLine, lines);
     }
 
     private void InsertSnippet(string? snippet)
@@ -679,13 +724,19 @@ public partial class MainWindowViewModel : ViewModelBase
         IsSolving = true;
         ErrorBanner = "";
 
+        var varUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in VariableInfoRows)
+            if (!string.IsNullOrWhiteSpace(row.Name) && !string.IsNullOrWhiteSpace(row.Units) && row.Units != "-")
+                varUnits[row.Name] = row.Units;
+
         var opts = new LseRunOptions
         {
             SolverSettings = BuildActiveSolverSettings(),
             BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
             LookupTables = _activeLookupTables.HasTables ? _activeLookupTables : null,
             AutoUnits = AutoUnitsEnabled,
-            InitialUnitSystem = BuildCustomUnitSystem()
+            InitialUnitSystem = BuildCustomUnitSystem(),
+            VariableUnits = varUnits.Count > 0 ? varUnits : null
         };
 
         Task.Run(() =>
@@ -736,6 +787,7 @@ public partial class MainWindowViewModel : ViewModelBase
                         ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
                     }
                 }
+                HasNoBlocks = BlockRows.Count == 0;
 
                 SyncVariableInfoRows(res.Store, opts.SolverSettings);
                 SolutionVM.UpdateResults(res.Store);
@@ -1196,25 +1248,30 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
         var cols = byBase.Keys.Take(16).ToList();
-        var sb = new StringBuilder();
-        sb.Append($"{"i",5}");
+        var colHdrs = new List<string>(cols.Count);
+        var colWidths = new List<int>(cols.Count);
         foreach (var c in cols)
         {
             string u = store.GetUnit($"{c}[{indices.First()}]");
             string hdr = string.IsNullOrEmpty(u) ? $"{c}[i]" : $"{c}[i] [{u}]";
-            sb.Append($"  {hdr,16}");
+            colHdrs.Add(hdr);
+            colWidths.Add(Math.Max(hdr.Length, 11));
         }
+        var sb = new StringBuilder();
+        sb.Append($"{"i",4}");
+        for (int ci = 0; ci < cols.Count; ci++)
+            sb.Append("  " + colHdrs[ci].PadLeft(colWidths[ci]));
         sb.AppendLine();
-        sb.AppendLine(new string('-', 5 + cols.Count * 18));
+        sb.AppendLine(new string('-', 4 + colWidths.Sum(w => w + 2)));
         foreach (int idx in indices.Take(500))
         {
-            sb.Append($"{idx,5}");
-            foreach (var c in cols)
+            sb.Append($"{idx,4}");
+            for (int ci = 0; ci < cols.Count; ci++)
             {
-                if (byBase[c].TryGetValue(idx, out double v))
-                    sb.Append($"  {v,16:G7}");
-                else
-                    sb.Append($"  {"",16}");
+                string cell = byBase[cols[ci]].TryGetValue(idx, out double v)
+                    ? v.ToString("G7", CultureInfo.InvariantCulture)
+                    : "";
+                sb.Append("  " + cell.PadLeft(colWidths[ci]));
             }
             sb.AppendLine();
         }
@@ -1325,13 +1382,16 @@ public partial class MainWindowViewModel : ViewModelBase
                     ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
                 });
             }
-            EquationsVM.EquationText = doc.ToLseSource(includeMetadataDirectives: true);
+            // Keep user Equations window clean (just like F-Chart EES); variable guesses, bounds, and units live in Variable Info (F8)
+            EquationsVM.EquationText = doc.EquationsText;
+            WindowTitle = $"{Path.GetFileName(path)} ({doc.VersionTag}) - LibreSolvE";
             StatusText = $"Opened native binary EES ({doc.VersionTag}, {doc.Variables.Count} vars): {Path.GetFileName(path)}";
         }
         else
         {
             _useCustomUnitConfig = false;
             EquationsVM.EquationText = doc.EquationsText;
+            WindowTitle = $"{Path.GetFileName(path)} - LibreSolvE";
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
         RunFile();
@@ -1568,7 +1628,26 @@ public partial class MainWindowViewModel : ViewModelBase
                 if (EesBinaryCodec.IsBinaryEes(bytes))
                 {
                     var doc = EesBinaryCodec.ReadBinary(bytes);
-                    EquationsVM.EquationText = doc.ToLseSource(includeMetadataDirectives: true);
+                    _loadedEesDocument = doc;
+                    _activeLookupTables = new LookupTableStore();
+                    foreach (var tbl in doc.EmbeddedLookupTables.GetAllTables())
+                        _activeLookupTables.AddTable(tbl);
+                    RefreshLookupTableList();
+                    VariableInfoRows.Clear();
+                    foreach (var v in doc.Variables)
+                    {
+                        VariableInfoRows.Add(new VariableInfoRowItem
+                        {
+                            Name = v.Name,
+                            GuessText = v.GuessValue.ToString("G6", CultureInfo.InvariantCulture),
+                            LowerText = v.LowerBound.HasValue ? v.LowerBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
+                            UpperText = v.UpperBound.HasValue ? v.UpperBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
+                            Units = v.Units,
+                            ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
+                        });
+                    }
+                    EquationsVM.EquationText = doc.EquationsText;
+                    WindowTitle = $"{Path.GetFileName(_filePath)} ({doc.VersionTag}) - LibreSolvE";
                 }
                 else
                 {
@@ -1576,6 +1655,7 @@ public partial class MainWindowViewModel : ViewModelBase
                     if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
                         text = RisConverter.ConvertToEes(text);
                     EquationsVM.EquationText = text;
+                    WindowTitle = $"{Path.GetFileName(_filePath)} - LibreSolvE";
                 }
                 RunFile();
             }
@@ -1671,6 +1751,15 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             await _window.Clipboard.SetTextAsync(SolutionVM.ExportCsv());
             StatusText = "Copied Solution CSV to clipboard.";
+        }
+    }
+
+    private async Task CopyArraysCsvAsync()
+    {
+        if (_window?.Clipboard != null && !string.IsNullOrWhiteSpace(ArraysTableText))
+        {
+            await _window.Clipboard.SetTextAsync(ArraysTableText);
+            StatusText = "Copied Arrays Table to clipboard.";
         }
     }
 

@@ -29,6 +29,7 @@ public sealed class LseRunOptions
     public Dictionary<string, double>? Overrides { get; set; }
     public UnitSystemConfig? InitialUnitSystem { get; set; }
     public EesPreprocessContext? PreprocessContext { get; set; }
+    public Dictionary<string, string>? VariableUnits { get; set; }
 }
 
 public sealed class LseExecutionResult
@@ -162,6 +163,14 @@ public static class LseEngine
             string expandedSource = pp.ExpandedSource;
             var superset = SupersetDirectiveParser.Extract(expandedSource);
             var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
+            if (options.VariableUnits != null)
+            {
+                // Authoritative Variable Info table units (e.g., from native .EES binary or GUI F8 table)
+                // take precedence over line-level inline bracket heuristics.
+                foreach (var kvp in options.VariableUnits)
+                    if (!string.IsNullOrWhiteSpace(kvp.Value))
+                        unitsDict[kvp.Key] = kvp.Value;
+            }
 
             var fileNode = ParseToAst(expandedSource);
             result.ParseSucceeded = true;

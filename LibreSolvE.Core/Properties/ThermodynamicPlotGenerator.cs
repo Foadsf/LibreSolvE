@@ -82,25 +82,33 @@ public static class ThermodynamicPlotGenerator
         string fluid = spec.FluidName;
         double tMin = ThermophysicalProperties.GetTTriple(fluid.ToUpperInvariant() is "WATER" or "STEAM" or "STEAM_IAPWS" ? "WATER" : fluid.ToUpperInvariant()) + 1.0;
         double tCrit = ThermophysicalProperties.GetTCrit(fluid.ToUpperInvariant() is "WATER" or "STEAM" or "STEAM_IAPWS" ? "WATER" : fluid.ToUpperInvariant());
-        double tMax = tCrit - 1.5;
+        double tMax = tCrit - 0.25;
         if (fluid.Equals("Water", StringComparison.OrdinalIgnoreCase) || fluid.Equals("Steam", StringComparison.OrdinalIgnoreCase))
             tMax = 623.0; // IAPWS-IF97 Region 1/2 clean boundary
 
-        int nPts = 50;
-        var domeX = new List<double>(nPts * 2 + 2);
-        var domeY = new List<double>(nPts * 2 + 2);
+        int nPts = 72;
+        var domeX = new List<double>(nPts * 2 + 4);
+        var domeY = new List<double>(nPts * 2 + 4);
+
+        // Cosine-clustered sampling near T_crit for a smooth saturation dome crest
+        double SampleTemp(int idx)
+        {
+            double s = (double)idx / nPts;
+            double curved = Math.Sin(s * Math.PI * 0.5);
+            return tMin + (tMax - tMin) * curved;
+        }
 
         // Saturated liquid curve (x = 0) ascending to near-critical
         for (int i = 0; i <= nPts; i++)
         {
-            double tK = tMin + (tMax - tMin) * i / nPts;
+            double tK = SampleTemp(i);
             var (x, y) = SamplePoint(diag, fluid, tK, 0.0, units);
             if (double.IsFinite(x) && double.IsFinite(y)) { domeX.Add(x); domeY.Add(y); }
         }
         // Saturated vapor curve (x = 1) descending back to tMin
         for (int i = nPts; i >= 0; i--)
         {
-            double tK = tMin + (tMax - tMin) * i / nPts;
+            double tK = SampleTemp(i);
             var (x, y) = SamplePoint(diag, fluid, tK, 1.0, units);
             if (double.IsFinite(x) && double.IsFinite(y)) { domeX.Add(x); domeY.Add(y); }
         }

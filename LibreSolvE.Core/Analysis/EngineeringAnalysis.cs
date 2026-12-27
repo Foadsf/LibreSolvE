@@ -414,7 +414,13 @@ public static class FormattedEquationRenderer
             else if (stmt is CallStatementNode call)
                 lines.Add($"call {FormatIdent(call.TargetName)}({string.Join(", ", call.Inputs.Select(FormatExpr))} : {string.Join(", ", call.Outputs.Select(FormatExpr))})");
             else if (stmt is DirectiveNode dir)
-                lines.Add($"▸ {dir.Text.Trim()}");
+            {
+                string dt = dir.Text.Trim();
+                // $VarInfo and $TabStops are GUI/layout metadata, not mathematical equations (EES F10 parity)
+                if (!dt.StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase) &&
+                    !dt.StartsWith("$TabStops", StringComparison.OrdinalIgnoreCase))
+                    lines.Add($"▸ {dt}");
+            }
         }
         return lines;
     }

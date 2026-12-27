@@ -128,7 +128,7 @@ public static class EngineeringReportGenerator
         sb.AppendLine("body{font-family:'Segoe UI',system-ui,sans-serif;max-width:1040px;margin:28px auto;padding:0 20px;color:#0f172a;background:#f8fafc;line-height:1.5}");
         sb.AppendLine("h1{color:#0c4a6e;border-bottom:2px solid #0284c7;padding-bottom:8px;margin-bottom:6px}");
         sb.AppendLine("h2{color:#1e3a5f;margin-top:26px;font-size:1.15rem;border-left:4px solid #0284c7;padding-left:10px}");
-        sb.AppendLine(".kpi{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}");
+        sb.AppendLine(".kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0}");
         sb.AppendLine(".card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;box-shadow:0 1px 2px rgba(0,0,0,.04)}");
         sb.AppendLine(".card .lbl{font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}");
         sb.AppendLine(".card .val{font-size:17px;font-weight:700;color:#0f172a}");

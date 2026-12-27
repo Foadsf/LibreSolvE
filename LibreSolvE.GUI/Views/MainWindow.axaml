@@ -12,9 +12,10 @@
         x:Class="LibreSolvE.GUI.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Icon="/Assets/avalonia-logo.ico"
-        Title="LibreSolvE">
+        Title="{Binding WindowTitle}">
 
     <Window.KeyBindings>
+        <KeyBinding Gesture="F1" Command="{Binding ToggleShortcutsCommand}" />
         <KeyBinding Gesture="F2" Command="{Binding RunCommand}" />
         <KeyBinding Gesture="F3" Command="{Binding ShowParametricWindowCommand}" />
         <KeyBinding Gesture="F4" Command="{Binding ShowOptimizeWindowCommand}" />
@@ -54,7 +55,7 @@
                 BorderBrush="{DynamicResource BorderHairline}"
                 BorderThickness="0,0,0,1"
                 Padding="6,1">
-            <Menu FontSize="12">
+            <Menu FontSize="12" AutomationProperties.Name="Main Menu Bar" AutomationProperties.AutomationId="MainMenuBar">
                 <MenuItem Header="_File">
                     <MenuItem Header="_New Model" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
                     <MenuItem Header="_Open (.lse / .ees / .ris)..." InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
@@ -66,6 +67,13 @@
                     <MenuItem Header="Copy Solution _CSV" Command="{Binding CopySolutionCsvCommand}" />
                     <Separator />
                     <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
+                </MenuItem>
+                <MenuItem Header="_Edit">
+                    <MenuItem Header="_Find &amp; Replace..." InputGesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
+                    <MenuItem Header="Toggle _Comment" InputGesture="Ctrl+OemQuestion" Command="{Binding ToggleCommentCommand}" />
+                    <Separator />
+                    <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
+                    <MenuItem Header="Zoom _Out" InputGesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Options">
                     <MenuItem Header="_Variable Info..." InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
@@ -110,6 +118,10 @@
                     <MenuItem Header="Fluid _Database &amp; Thermo" Command="{Binding ShowThermoWindowCommand}" />
                     <MenuItem Header="_Buckingham Pi Analyzer" Command="{Binding ShowPiWindowCommand}" />
                 </MenuItem>
+                <MenuItem Header="_Help">
+                    <MenuItem Header="EES _Keyboard Shortcuts" InputGesture="F1" Command="{Binding ToggleShortcutsCommand}" />
+                    <MenuItem Header="Fluid &amp; Function _Reference" Command="{Binding ShowThermoWindowCommand}" />
+                </MenuItem>
             </Menu>
         </Border>
 
@@ -148,12 +160,16 @@
                     <Border Width="1" Height="18" Background="{DynamicResource BorderHairline}" Margin="4,0" />
 
                     <Button Classes="accent"
+                            AutomationProperties.Name="Solve Equations"
+                            AutomationProperties.AutomationId="SolveButton"
                             Content="{Binding SolveButtonLabel}"
                             IsEnabled="{Binding !IsSolving}"
                             ToolTip.Tip="Solve Equations &amp; Check Units (F2)"
                             Command="{Binding RunCommand}" />
 
                     <Button Classes="subtle"
+                            AutomationProperties.Name="Export HTML Report"
+                            AutomationProperties.AutomationId="ExportHtmlButton"
                             Content="Export HTML"
                             ToolTip.Tip="Generate standalone engineering HTML report with plots"
                             Command="{Binding ExportHtmlReportCommand}" />
@@ -216,6 +232,23 @@
             </DockPanel>
         </Border>
 
+        <!-- Collapsible EES Keyboard Shortcuts Quick Reference (F1) -->
+        <Border DockPanel.Dock="Top"
+                IsVisible="{Binding ShowShortcutsPanel}"
+                Background="{DynamicResource AccentSoftBg}"
+                BorderBrush="{DynamicResource AccentSoftBorder}"
+                BorderThickness="0,0,0,1"
+                Padding="14,8">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Classes="ghost" Content="✕" Command="{Binding ToggleShortcutsCommand}" Padding="6,2" FontSize="11.5" VerticalAlignment="Center" />
+                <TextBlock Text="EES Shortcuts:  F2 Solve  ·  F3 Parametric  ·  F4 Min/Max  ·  F6 Residuals &amp; Blocks  ·  F7 Check Units  ·  F8 Variable Info  ·  F9 Solution  ·  F10 Formatted  ·  F11 Arrays  ·  F12 Plots  ·  Ctrl+G Update Guesses  ·  Ctrl+F Find  ·  Ctrl+± Zoom  ·  Ctrl+B Sidebar  ·  Esc Close"
+                           Foreground="{DynamicResource TextPrimary}"
+                           TextWrapping="Wrap"
+                           FontSize="11.5"
+                           VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+
         <!-- Error Banner (hidden unless error) -->
         <Border DockPanel.Dock="Top"
                 IsVisible="{Binding HasErrorBanner}"
@@ -245,9 +278,9 @@
                            VerticalAlignment="Center" />
                 <TextBlock DockPanel.Dock="Right"
                            HorizontalAlignment="Right"
-                           Text="F2 Solve  ·  Ctrl+O Open  ·  Ctrl+S Save  ·  Ctrl+B Sidebar"
+                           Text="F1 Shortcuts  ·  F2 Solve  ·  F6 Residuals  ·  F8 VarInfo  ·  F10 Formatted  ·  F11 Arrays  ·  F12 Plots  ·  Ctrl+F Find"
                            Foreground="{DynamicResource TextMuted}"
-                           FontSize="11.5"
+                           FontSize="11"
                            Margin="16,0,0,0"
                            VerticalAlignment="Center" />
             </DockPanel>
@@ -434,6 +467,8 @@
                                                    TextAlignment="Right" />
                                     </Border>
                                     <TextBox Grid.Column="1"
+                                             AutomationProperties.Name="Equations Editor"
+                                             AutomationProperties.AutomationId="EquationsEditor"
                                              Text="{Binding EquationsVM.EquationText}"
                                              Background="{DynamicResource SurfaceBg}"
                                              Foreground="{DynamicResource TextPrimary}"
@@ -461,13 +496,15 @@
                         BorderThickness="1"
                         CornerRadius="10"
                         Padding="10,6,10,10">
-                    <TabControl SelectedIndex="{Binding SelectedTabIndex}">
+                    <TabControl SelectedIndex="{Binding SelectedTabIndex}"
+                                AutomationProperties.Name="Engineering Workbench Tabs"
+                                AutomationProperties.AutomationId="WorkbenchTabs">
                         <!-- Tab 1: Solution & Variable Info (EES TVarInfoDlg + Solution Window) -->
                         <TabItem Header="Solution">
                             <DockPanel Margin="2,10,2,2">
                                 <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
-                                    <DockPanel>
-                                        <Border DockPanel.Dock="Left" Background="{DynamicResource SegBg}" CornerRadius="8" Padding="3">
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Background="{DynamicResource SegBg}" CornerRadius="8" Padding="3" Margin="0,0,10,4">
                                             <StackPanel Orientation="Horizontal" Spacing="2">
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
@@ -475,13 +512,14 @@
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Live Sliders" IsChecked="{Binding ShowLiveSliders}" />
                                             </StackPanel>
                                         </Border>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-                                            <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Update Guesses" ToolTip.Tip="Copy solved values to guess values" Command="{Binding UpdateGuessesCommand}" />
-                                            <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Guesses" Command="{Binding ResetGuessesCommand}" />
-                                            <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Limits" Command="{Binding ResetLimitsCommand}" />
+                                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,0,4">
+                                            <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Update Guesses" ToolTip.Tip="Copy solved values to guess values (Ctrl+G)" Command="{Binding UpdateGuessesCommand}" />
+                                            <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Reset Guesses" Command="{Binding ResetGuessesCommand}" />
+                                            <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Reset Limits" Command="{Binding ResetLimitsCommand}" />
                                             <Button Classes="subtle" IsVisible="{Binding ShowSolutionTable}" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
+                                            <Button Classes="subtle" IsVisible="{Binding ShowArraysTable}" Content="Copy Table" Command="{Binding CopyArraysCsvCommand}" />
                                         </StackPanel>
-                                    </DockPanel>
+                                    </WrapPanel>
                                     <TextBox IsVisible="{Binding ShowSolutionTable}"
                                              Watermark="Filter variables or units..."
                                              Text="{Binding SolutionVM.FilterText}"
@@ -731,6 +769,9 @@
                                         <ScrollViewer>
                                             <StackPanel Spacing="10">
                                                 <TextBlock Text="TARJAN SCC BLOCKS" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" />
+                                                <Border IsVisible="{Binding HasNoBlocks}" Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="7" Padding="10,7">
+                                                    <TextBlock Text="Solved explicitly in sequential order (0 coupled nonlinear blocks)." FontSize="11.5" Foreground="{DynamicResource TextMuted}" />
+                                                </Border>
                                                 <ItemsControl ItemsSource="{Binding BlockRows}">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate x:DataType="vm:BlockRowItem">
@@ -870,7 +911,7 @@
                                                 <Button Classes="accent" Content="Optimize" Command="{Binding RunOptimizeCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True"
+                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
                                     </DockPanel>
@@ -893,7 +934,7 @@
                                                 </WrapPanel>
                                             </StackPanel>
                                         </Border>
-                                        <TextBox Text="{Binding CurveFitOutput}" IsReadOnly="True" AcceptsReturn="True"
+                                        <TextBox Text="{Binding CurveFitOutput}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
                                     </DockPanel>
@@ -913,7 +954,7 @@
                                                 <Button Classes="accent" Content="Propagate" Command="{Binding RunUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True"
+                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
                                     </DockPanel>
@@ -947,7 +988,7 @@
                                         HorizontalAlignment="Left"
                                         Margin="0,0,0,12">
                                     <StackPanel Orientation="Horizontal" Spacing="2">
-                                        <RadioButton Classes="seg" GroupName="ThermoSub" Content="Fluid Properties (70+)" IsChecked="{Binding ShowThermoFluid}" />
+                                        <RadioButton Classes="seg" GroupName="ThermoSub" Content="Fluid Properties (130+)" IsChecked="{Binding ShowThermoFluid}" />
                                         <RadioButton Classes="seg" GroupName="ThermoSub" Content="Buckingham Π" IsChecked="{Binding ShowThermoPi}" />
                                     </StackPanel>
                                 </Border>
@@ -1004,7 +1045,7 @@
                                     </StackPanel>
                                 </Border>
 
-                                <TextBox Text="{Binding ThermoLabOutput}" IsReadOnly="True" AcceptsReturn="True"
+                                <TextBox Text="{Binding ThermoLabOutput}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                          Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                          FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="12" />
                             </DockPanel>

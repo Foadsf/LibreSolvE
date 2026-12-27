@@ -43,7 +43,7 @@
                     <SolidColorBrush x:Key="SidebarBg" Color="#0F172A" />
                     <SolidColorBrush x:Key="GutterBg" Color="#0B1120" />
                     <SolidColorBrush x:Key="CardAltBg" Color="#1E293B" />
-                    <SolidColorBrush x:Key="BorderHairline" Color="#1E293B" />
+                    <SolidColorBrush x:Key="BorderHairline" Color="#334155" />
                     <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="TextSecondary" Color="#CBD5E1" />
                     <SolidColorBrush x:Key="TextMuted" Color="#94A3B8" />
@@ -53,7 +53,7 @@
                     <SolidColorBrush x:Key="AccentSoftBg" Color="#1E293B" />
                     <SolidColorBrush x:Key="AccentSoftBorder" Color="#334155" />
                     <SolidColorBrush x:Key="AccentSoftText" Color="#38BDF8" />
-                    <SolidColorBrush x:Key="ToolbarBtnHover" Color="#1E293B" />
+                    <SolidColorBrush x:Key="ToolbarBtnHover" Color="#273549" />
                     <SolidColorBrush x:Key="SegBg" Color="#1E293B" />
                     <SolidColorBrush x:Key="WarnBg" Color="#451A03" />
                     <SolidColorBrush x:Key="WarnBorder" Color="#D97706" />
