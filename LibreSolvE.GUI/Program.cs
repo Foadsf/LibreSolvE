@@ -25,7 +25,12 @@ sealed class Program
             return 0;
         }
 
-        InitialFilePath = args.FirstOrDefault(a => !a.StartsWith('-') && System.IO.File.Exists(a));
+        InitialFilePath = args.FirstOrDefault(a => !a.StartsWith('-'));
+        if (InitialFilePath != null && !System.IO.File.Exists(InitialFilePath))
+        {
+            Console.Error.WriteLine($"Error: file not found: '{InitialFilePath}'.");
+            return 2;
+        }
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

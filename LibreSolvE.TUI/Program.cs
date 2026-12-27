@@ -53,8 +53,16 @@ internal static class Program
             return 0;
         }
 
-        string? initialFile = args.FirstOrDefault(a => !a.StartsWith('-') && File.Exists(a));
+        string? initialFile = args.FirstOrDefault(a => !a.StartsWith('-'));
+        if (initialFile != null && !File.Exists(initialFile))
+        {
+            Console.Error.WriteLine($"Error: file not found: '{initialFile}'.");
+            return 2;
+        }
 
+        // Terminal.Gui 1.18's ncurses driver throws when a character arrives right behind a Backspace, which ends the program and loses
+        // the model. Its .NET driver reads the same keys correctly and needs no ncurses library.
+        Application.UseSystemConsole = !OperatingSystem.IsWindows();
         Application.Init();
         try
         {
@@ -661,9 +669,12 @@ internal sealed class WorkbenchWindow : Window
                 InBackground("Min/Max Table", (doc, options) => LseEngine.RunMinMaxTable(doc, ModelPath, table, spec, options), result => ShowTable($"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}", result));
             else
                 InBackground("Min/Max", (doc, options) => { var (source, full) = LseEngine.PrepareDocument(doc, ModelPath, options); return LseEngine.RunOptimization(source, spec, full); }, best =>
+                {
+                    if (best.Solution != null) ShowResult(best.Solution);
                     MessageBox.Query("Min/Max", best.Converged
                         ? $"{(best.IsMaximize ? "Maximum" : "Minimum")} {best.ObjectiveVariable} = {TextGrid.Number(best.OptimalObjective)}\nat {string.Join(", ", best.OptimalDecisionVariables.Select(d => $"{d.Key} = {TextGrid.Number(d.Value)}"))}\n{best.Evaluations} solutions"
-                        : Wrap(best.FailureMessage ?? "No optimum found.", 60), "OK"));
+                        : Wrap(best.FailureMessage ?? "No optimum found.", 60), "OK");
+                });
         });
         if (inTable) OnTable(Run);
         else Run(null);

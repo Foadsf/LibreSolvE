@@ -49,9 +49,13 @@ public static class OptimizationEngine
         int d = spec.Bounds.Count;
         int evals = 0;
         double bestRawObj = double.PositiveInfinity;
-        double[] bestPoint = spec.Bounds.Select(b => 0.5 * (b.Lower + b.Upper)).ToArray();
+        foreach (var (name, lower, upper) in spec.Bounds)
+            if (!(lower < upper)) throw new InvalidOperationException($"The lower limit of {name} must be below its upper limit.");
 
         var prepared = LseEngine.PrepareFreeing(sourceText, spec.Bounds.Select(b => b.Variable).ToList(), baseOptions, c => c.InMinMax = true);
+        // As in EES, the search starts at the guess values of the varied variables.
+        double[] start = spec.Bounds.Select(b => prepared.BaseSettings.GetGuessValue(b.Variable, double.NaN) is var g && g >= b.Lower && g <= b.Upper ? g : 0.5 * (b.Lower + b.Upper)).ToArray();
+        double[] bestPoint = (double[])start.Clone();
         string? lastFailure = null;
 
         double EvalNormalizedOrReal(double[] point, bool trackBest = true)
@@ -98,22 +102,59 @@ public static class OptimizationEngine
         }
         else
         {
+            if (algo is OptimizationAlgorithm.NelderMead or OptimizationAlgorithm.VariableMetricBfgs && EvalNormalizedOrReal(start) >= 1e20)
+                start = FirstSolvable(start);
+            // These two search in the unit box, so that variables of very different size count alike.
+            var unit = spec.Bounds.Select(b => (b.Variable, 0.0, 1.0)).ToList();
+            double OfUnit(double[] u) => EvalNormalizedOrReal(u.Select((t, i) => spec.Bounds[i].Lower + t * (spec.Bounds[i].Upper - spec.Bounds[i].Lower)).ToArray());
+            double[] ToUnit(double[] p) => p.Select((v, i) => (v - spec.Bounds[i].Lower) / (spec.Bounds[i].Upper - spec.Bounds[i].Lower)).ToArray();
             switch (algo)
             {
                 case OptimizationAlgorithm.Direct:
                     RunDirect(spec.Bounds, Math.Max(60, spec.MaxEvaluations), p => EvalNormalizedOrReal(p));
                     break;
                 case OptimizationAlgorithm.VariableMetricBfgs:
-                    RunVariableMetricBfgs(spec.Bounds, spec.Tolerance, Math.Max(60, spec.MaxEvaluations), p => EvalNormalizedOrReal(p));
+                    RunVariableMetricBfgs(unit, ToUnit(start), spec.Tolerance, Math.Max(200 * d, spec.MaxEvaluations), OfUnit);
                     break;
                 case OptimizationAlgorithm.Genetic:
                     RunGenetic(spec.Bounds, spec.GeneticPopulation, spec.GeneticGenerations, spec.GeneticMutationRate, p => EvalNormalizedOrReal(p));
                     break;
                 case OptimizationAlgorithm.NelderMead:
                 default:
-                    RunNelderMead(spec.Bounds, spec.Tolerance, Math.Max(150 * d, spec.MaxEvaluations), p => EvalNormalizedOrReal(p));
+                    Simplex(0.1);
                     break;
             }
+            // The global searches find the region of the optimum, and a gradient search can stop at a kink; a simplex then finds the point.
+            if (algo != OptimizationAlgorithm.NelderMead && bestRawObj < 1e20) Simplex(0.02);
+
+            // A simplex can collapse before the optimum, so it is started again from its best point until that no longer helps.
+            void Simplex(double size)
+            {
+                for (int round = 0; round < 6; round++, size *= 0.5)
+                {
+                    double before = bestRawObj;
+                    RunNelderMead(ToUnit(bestRawObj < 1e20 ? bestPoint : start), size, spec.Tolerance * 1e-3, 200 * d, OfUnit);
+                    if (round > 0 && before - bestRawObj <= spec.Tolerance * 1e-2 * Math.Max(1e-12, Math.Abs(bestRawObj))) break;
+                }
+            }
+        }
+
+        // The first solvable point of a sequence that fills the box evenly (Halton).
+        double[] FirstSolvable(double[] fallback)
+        {
+            int[] primes = { 2, 3, 5, 7, 11, 13, 17, 19, 23, 29 };
+            for (int n = 1; n <= 200; n++)
+            {
+                var p = new double[d];
+                for (int i = 0; i < d; i++)
+                {
+                    double u = 0, step = 1;
+                    for (int k = n; k > 0; k /= primes[i % primes.Length]) { step /= primes[i % primes.Length]; u += step * (k % primes[i % primes.Length]); }
+                    p[i] = spec.Bounds[i].Lower + u * (spec.Bounds[i].Upper - spec.Bounds[i].Lower);
+                }
+                if (EvalNormalizedOrReal(p) < 1e20) return p;
+            }
+            return fallback;
         }
 
         // Final verification at best feasible point
@@ -132,6 +173,12 @@ public static class OptimizationEngine
         if (!res.Converged) res.FailureMessage = $"The model solves nowhere in the range. {lastFailure}";
         for (int i = 0; i < d; i++)
             res.OptimalDecisionVariables[spec.Bounds[i].Variable] = bestPoint[i];
+        if (res.Converged)
+        {
+            var best = new Dictionary<string, double>(baseOptions?.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in res.OptimalDecisionVariables) best[name] = value;
+            res.Solution = LseEngine.RunPrepared(prepared, best);
+        }
         return res;
     }
 
@@ -338,12 +385,13 @@ public static class OptimizationEngine
     /// </summary>
     private static void RunVariableMetricBfgs(
         IReadOnlyList<(string Variable, double Lower, double Upper)> bounds,
+        double[] start,
         double tol,
         int maxEvals,
         Func<double[], double> f)
     {
         int d = bounds.Count;
-        var x = Vector<double>.Build.Dense(d, i => 0.5 * (bounds[i].Lower + bounds[i].Upper));
+        var x = Vector<double>.Build.Dense(d, i => start[i]);
         var H = Matrix<double>.Build.DenseIdentity(d);
         int used = 0;
 
@@ -368,7 +416,10 @@ public static class OptimizationEngine
                 if (denom <= 0) { g[i] = 0; continue; }
                 double fp = EvalVec(vp);
                 double fm = EvalVec(vm);
-                g[i] = (double.IsFinite(fp) && double.IsFinite(fm)) ? (fp - fm) / denom : 0.0;
+                // Beside a point that cannot be solved, the difference is taken on the other side.
+                g[i] = fp < 1e20 && fm < 1e20 ? (fp - fm) / denom
+                    : fp < 1e20 && vp[i] > v[i] ? (fp - fv) / (vp[i] - v[i])
+                    : fm < 1e20 && v[i] > vm[i] ? (fv - fm) / (v[i] - vm[i]) : 0.0;
             }
             return g;
         }
@@ -427,17 +478,12 @@ public static class OptimizationEngine
         }
     }
 
-    private static void RunNelderMead(
-        IReadOnlyList<(string Variable, double Lower, double Upper)> bounds,
-        double tol,
-        int maxEvals,
-        Func<double[], double> f)
+    private static void RunNelderMead(double[] start, double size, double tol, int maxEvals, Func<double[], double> f)
     {
-        int d = bounds.Count;
-        var start = Vector<double>.Build.Dense(d, i => 0.5 * (bounds[i].Lower + bounds[i].Upper));
         var obj = MathNet.Numerics.Optimization.ObjectiveFunction.Value(p => f(p.ToArray()));
-        var nm = new MathNet.Numerics.Optimization.NelderMeadSimplex(tol, maxEvals);
-        nm.FindMinimum(obj, start);
+        var step = Vector<double>.Build.Dense(start.Length, i => start[i] + size <= 1 ? size : -size);     // stay in the box
+        try { MathNet.Numerics.Optimization.NelderMeadSimplex.Minimum(obj, Vector<double>.Build.DenseOfArray(start), step, tol, maxEvals); }
+        catch (MathNet.Numerics.Optimization.MaximumIterationsException) { }     // the best point so far is kept
     }
 
     /// <summary>

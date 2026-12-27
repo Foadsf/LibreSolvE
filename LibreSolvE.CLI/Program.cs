@@ -216,7 +216,29 @@ internal static class Program
         if (overrides.Count > 0) loadedDoc.EquationsText = ApplyVariableOverrides(loadedDoc.EquationsText, overrides);
         (source, options) = LseEngine.PrepareDocument(loadedDoc, inputFile, new LseRunOptions { SolverSettings = solverSettings, FailOnUnitMismatch = strictUnits, AutoUnits = autoUnits });
 
-        var result = LseEngine.Run(source, options);
+        // Min/Max comes first: until it has fixed the varied variables, such a model has more unknowns than equations.
+        OptimizationResult? cliOpt = null;
+        if (optSpec != null)
+        {
+            try { cliOpt = LseEngine.RunOptimization(source, ParseOptimization(optSpec, optMaximize, optAlgo), options); }
+            catch (Exception failure) when (failure is InvalidOperationException or FormatException)
+            {
+                Console.Error.WriteLine($"Error: {failure.Message}");
+                return 1;
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException)
+            {
+                var plain = LseEngine.Run(source, options);     // a syntax error is reported best by an ordinary run
+                Console.Error.WriteLine($"Error: {(plain.ParseSucceeded ? failure.Message : plain.FailureMessage)}");
+                return 1;
+            }
+            if (!cliOpt.Converged)
+            {
+                Console.Error.WriteLine($"Error: {cliOpt.FailureMessage}");
+                return 1;
+            }
+        }
+        var result = cliOpt?.Solution ?? LseEngine.Run(source, options);
 
         // Optional CLI Parametric Sweep
         ParametricTableResult? cliSweep = null;
@@ -232,7 +254,6 @@ internal static class Program
         }
 
         IReadOnlyList<UncertaintyResult>? cliUnc = null;
-        OptimizationResult? cliOpt = null;
         try
         {
             if (uncSpec != null && result.Succeeded)
@@ -240,16 +261,22 @@ internal static class Program
                 var (targets, inputs) = ParseUncertainty(uncSpec);
                 cliUnc = LseEngine.RunUncertaintyAnalysis(source, targets, inputs, options);
             }
-            if (optSpec != null && result.ParseSucceeded)
-            {
-                cliOpt = LseEngine.RunOptimization(source, ParseOptimization(optSpec, optMaximize, optAlgo), options);
-                if (!cliOpt.Converged) throw new InvalidOperationException(cliOpt.FailureMessage);
-            }
         }
         catch (Exception failure) when (failure is InvalidOperationException or FormatException)
         {
             Console.Error.WriteLine($"Error: {failure.Message}");
             return 1;
+        }
+
+        // A model that needs the swept variable has a table for a result, but no single solution.
+        if (cliSweep is { ConvergedRuns: > 0 } && result is { ParseSucceeded: true, Succeeded: false })
+        {
+            if (!string.IsNullOrEmpty(csvOut)) File.WriteAllText(csvOut, cliSweep.ToCsv());
+            if (jsonOut)
+                Console.WriteLine(JsonSerializer.Serialize(new { file = Path.GetFileName(inputFile), succeeded = cliSweep.ConvergedRuns == cliSweep.TotalRuns, parametric = new { cliSweep.SweepVariable, cliSweep.Columns, cliSweep.Rows, cliSweep.ConvergedRuns, cliSweep.TotalRuns } },
+                    new JsonSerializerOptions { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+            else if (!quiet) RenderSweep(cliSweep);
+            return cliSweep.ConvergedRuns == cliSweep.TotalRuns ? 0 : 1;
         }
 
         // Export standalone HTML Engineering Report if requested
@@ -548,19 +575,8 @@ internal static class Program
         }
 
         // Parametric Sweep output
-        var sweepsToShow = new List<ParametricTableResult>();
-        if (sweep != null) sweepsToShow.Add(sweep);
-        sweepsToShow.AddRange(result.ParametricTables);
-        foreach (var sw in sweepsToShow)
-        {
-            var pTbl = new Table().Title($"[bold cyan]Parametric Sweep: {Markup.Escape(sw.SweepVariable)} ({sw.ConvergedRuns}/{sw.TotalRuns} converged)[/]")
-                .Border(TableBorder.Rounded);
-            var cols = sw.Columns.Take(8).ToList();
-            foreach (var c in cols) pTbl.AddColumn(Markup.Escape(c));
-            foreach (var row in sw.Rows)
-                pTbl.AddRow(cols.Select(c => row.TryGetValue(c, out double v) ? v.ToString("G6", CultureInfo.InvariantCulture) : "-").ToArray());
-            AnsiConsole.Write(pTbl);
-        }
+        if (sweep != null) RenderSweep(sweep);
+        foreach (var table in result.ParametricTables) RenderSweep(table);
 
         // Uncertainty output
         foreach (var unc in uncertainties ?? Array.Empty<UncertaintyResult>())
@@ -583,6 +599,17 @@ internal static class Program
 
         if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
             AnsiConsole.MarkupLine($"[green]Saved {result.Plots.Count} SVG plot(s) to {Markup.Escape(plotDir)}[/]");
+    }
+
+    private static void RenderSweep(ParametricTableResult sw)
+    {
+        var table = new Table().Title($"[bold cyan]Parametric Sweep: {Markup.Escape(sw.SweepVariable)} ({sw.ConvergedRuns}/{sw.TotalRuns} converged)[/]").Border(TableBorder.Rounded);
+        var cols = sw.Columns.Take(8).ToList();
+        foreach (string c in cols) table.AddColumn(Markup.Escape(c));
+        for (int r = 0; r < sw.Rows.Count; r++)
+            table.AddRow(cols.Select(c => sw.Rows[r].TryGetValue(c, out double v) ? v.ToString("G6", CultureInfo.InvariantCulture) : Markup.Escape(sw.Text.GetValueOrDefault((r, c), "-"))).ToArray());
+        AnsiConsole.Write(table);
+        foreach (var (row, why) in sw.Failures.Take(3)) AnsiConsole.MarkupLine($"[red]Run {row + 1}: {Markup.Escape(why)}[/]");
     }
 
     private static int RunBuckinghamPi(string[] args)

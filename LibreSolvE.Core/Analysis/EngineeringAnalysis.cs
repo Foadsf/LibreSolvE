@@ -931,4 +931,7 @@ public sealed class OptimizationResult
     public string AlgorithmUsed { get; set; } = "";
     public Dictionary<string, double> OptimalDecisionVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int Evaluations { get; set; }
+    /// <summary>All variables at the optimum, as after EES's Min/Max command.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LseExecutionResult? Solution { get; set; }
 }

@@ -222,6 +222,7 @@ public partial class MainWindowViewModel
             InBackground("Min/Max", (doc, path, options) => { var (source, full) = LseEngine.PrepareDocument(doc, path, options); return LseEngine.RunOptimization(source, spec, full); }, best =>
             {
                 if (!best.Converged) { ErrorBanner = best.FailureMessage ?? "No optimum found."; KpiSummary = StatusText = "Min/Max failed"; return; }
+                if (best.Solution != null) ShowSolution(best.Solution, BuildActiveSolverSettings());
                 AnalysisOutputText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}\n" + string.Concat(best.OptimalDecisionVariables.Select(d => $"  at {d.Key} = {TextGrid.Number(d.Value)}\n")) + $"\n{best.Evaluations} solutions, {best.AlgorithmUsed}";
                 KpiSummary = StatusText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}";
             });
