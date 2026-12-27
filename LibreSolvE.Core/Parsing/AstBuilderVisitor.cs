@@ -426,13 +426,27 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
             var end = (ExpressionNode)Visit(specs[0].endExpr);
             return WithLine(new ArrayRangeNode(context.baseName.Text, start, end), context);
         }
-        // Multi-dimensional slice (e.g. X[1, 1..N] or A[1..N, 1..N]): represent via ArrayRangeNode when any dim has DOTDOT
-        if (specs.Any(s => s.endExpr != null))
+        // Multi-dimensional slice (e.g. X[1, 1..N] or A[1..N, 2]): preserve prefix and suffix fixed indices
+        int rangePos = -1;
+        for (int i = 0; i < specs.Count; i++)
         {
-            var firstRange = specs.First(s => s.endExpr != null);
-            return WithLine(new ArrayRangeNode(context.baseName.Text,
-                (ExpressionNode)Visit(firstRange.startExpr),
-                (ExpressionNode)Visit(firstRange.endExpr)), context);
+            if (specs[i].endExpr != null) { rangePos = i; break; }
+        }
+        if (rangePos >= 0)
+        {
+            var prefix = new List<ExpressionNode>();
+            var suffix = new List<ExpressionNode>();
+            for (int i = 0; i < specs.Count; i++)
+            {
+                if (i < rangePos) prefix.Add((ExpressionNode)Visit(specs[i].startExpr));
+                else if (i > rangePos) suffix.Add((ExpressionNode)Visit(specs[i].startExpr));
+            }
+            return WithLine(new ArrayRangeNode(
+                context.baseName.Text,
+                (ExpressionNode)Visit(specs[rangePos].startExpr),
+                (ExpressionNode)Visit(specs[rangePos].endExpr),
+                prefix,
+                suffix), context);
         }
         var indices = specs.Select(s => (ExpressionNode)Visit(s.startExpr)).ToList();
         return WithLine(new ArrayAccessNode(context.baseName.Text, indices), context);

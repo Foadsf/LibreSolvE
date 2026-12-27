@@ -41,15 +41,42 @@ public class ArrayRangeNode : ExpressionNode
     public string BaseName { get; }
     public ExpressionNode Start { get; }
     public ExpressionNode End { get; }
+    public List<ExpressionNode> PrefixIndices { get; }
+    public List<ExpressionNode> SuffixIndices { get; }
 
-    public ArrayRangeNode(string baseName, ExpressionNode start, ExpressionNode end)
+    public ArrayRangeNode(
+        string baseName,
+        ExpressionNode start,
+        ExpressionNode end,
+        List<ExpressionNode>? prefixIndices = null,
+        List<ExpressionNode>? suffixIndices = null)
     {
         BaseName = baseName;
         Start = start;
         End = end;
+        PrefixIndices = prefixIndices ?? new List<ExpressionNode>();
+        SuffixIndices = suffixIndices ?? new List<ExpressionNode>();
     }
 
-    public override string ToString() => $"{BaseName}[{Start}..{End}]";
+    public string FormatElementName(IReadOnlyList<int> prefixVals, int rangeIdx, IReadOnlyList<int> suffixVals)
+    {
+        if (prefixVals.Count == 0 && suffixVals.Count == 0)
+            return $"{BaseName}[{rangeIdx}]";
+        var parts = new List<string>(prefixVals.Count + 1 + suffixVals.Count);
+        foreach (int p in prefixVals) parts.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        parts.Add(rangeIdx.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (int s in suffixVals) parts.Add(s.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return $"{BaseName}[{string.Join(",", parts)}]";
+    }
+
+    public override string ToString()
+    {
+        var parts = new List<string>();
+        foreach (var p in PrefixIndices) parts.Add(p.ToString()!);
+        parts.Add($"{Start}..{End}");
+        foreach (var s in SuffixIndices) parts.Add(s.ToString()!);
+        return $"{BaseName}[{string.Join(", ", parts)}]";
+    }
 }
 
 public class NamedArgNode : ExpressionNode

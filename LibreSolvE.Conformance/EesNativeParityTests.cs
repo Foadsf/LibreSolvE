@@ -480,4 +480,108 @@ y - x = 2
         var dragRes = LseEngine.RunFile(dragPath);
         Assert.True(dragRes.Succeeded, $"drag.ees failed: {dragRes.FailureMessage}");
     }
+
+    [Fact]
+    public void Matrix2DArraySliceUnrolledSumAndMatrixInverse_SolveExact()
+    {
+        string code = @"
+N = 3
+A[1, 1..N] = [10, -1, -1]
+A[2, 1..N] = [-1, 3.33, -1]
+A[3, 1..N] = [-1, -1, 2]
+B[1..N] = [940584, 4725, 0]
+DUPLICATE i = 1, N
+    B[i] = sum(A[i, k] * X[k], k = 1, N)
+END
+DUPLICATE i = 1, N
+    DUPLICATE j = 1, N
+        Id[i, j] = 1 - step(abs(i - j) - 1)
+        Id[i, j] = sum(A[i, k] * Ainv[k, j], k = 1, N)
+    END
+END
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.InRange(res.Store!.GetVariable("Ainv[1,1]"), 0.11, 0.12);
+        Assert.InRange(res.Store.GetVariable("X[1]"), 100000.0, 120000.0);
+    }
+
+    [Fact]
+    public void BuiltInEngineeringLibrary_HxNasaNh3H2oCurveFit1DAndRk4_Work()
+    {
+        string code = @"
+$UnitSystem SI mass C kPa kJ Deg
+eps_cf = HX('counterflow', 2.0, 100, 200, 'epsilon')
+eps_xu = HX('crossflow_both_unmixed', 0.432641, 72.577, 125.452, 'epsilon')
+ntu_inv = HX('counterflow', eps_cf, 100, 200, 'NTU')
+CALL NASA('OH', 1500 : cp_oh, h_oh, s_oh)
+CALL NASA('C', 1000 : cp_c, h_c, s_c)
+CALL NH3H2O(123, 353.15, 13.5, 0.38 : T_1, P_1, x_1, h_1, s_1, u_1, v_1, Qu1)
+CALL NH3H2O(128, 388.15, 13.5, 1.0 : T_2, P_2, x_2, h_2, s_2, u_2, v_2, Qu2)
+Function fRK4(x, y)
+    fRK4 := (y + x)^2
+End
+y_rk4 = RK4(0, 1, 0.05, -1)
+TU$ = UnitSystem$('Temperature')
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.InRange(res.Store!.GetVariable("eps_cf"), 0.77, 0.79);
+        Assert.InRange(res.Store.GetVariable("eps_xu"), 0.31, 0.325);
+        Assert.InRange(res.Store.GetVariable("ntu_inv"), 1.999, 2.001);
+        Assert.True(res.Store.GetVariable("cp_oh") > 1.0 && res.Store.GetVariable("cp_c") > 0.5);
+        Assert.InRange(res.Store.GetVariable("x_2"), 0.80, 0.99);
+        // Exact analytical solution for y' = (y+x)^2, y(0) = -1 is y(x) = tan(x - pi/4) - x
+        Assert.Equal(Math.Tan(1.0 - Math.PI / 4.0) - 1.0, res.Store.GetVariable("y_rk4"), 5);
+        Assert.Equal("C", res.Store.GetStringVariable("TU$"));
+    }
+
+    [Fact]
+    public void EnhancedConvergence_RationalDenominatorClearingAndPoleJump_SolveFromDefaultGuesses()
+    {
+        // Exact runaround_HX + Gas Turbine compressor efficiency pole-jump pattern from default guess=1.0
+        string code = @"
+$UnitSystem SI C kPa kJ mass deg
+C_dot_h = 1.5
+C_dot_c = 0.75
+C_dot_L = 1.0
+T_h_i = 200
+T_c_i = 100
+epsilon_h = 0.8
+epsilon_c = 0.6
+Q_dot = C_dot_c * (T_c_o - T_c_i)
+Q_dot = C_dot_h * (T_h_i - T_h_o)
+Q_dot = C_dot_L * (T_L_1 - T_L_2)
+epsilon_h = Q_dot / (min(C_dot_L, C_dot_h) * (T_h_i - T_L_2))
+epsilon_c = Q_dot / (min(C_dot_c, C_dot_L) * (T_L_1 - T_c_i))
+epsilon = Q_dot / (min(C_dot_h, C_dot_c) * (T_h_i - T_c_i))
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        // Exact analytical solution: Q = 3600/89 kW, epsilon = 48/89 = 0.5393258427
+        Assert.Equal(48.0 / 89.0, res.Store!.GetVariable("epsilon"), 10);
+        Assert.Equal(100.0 + (3600.0 / 89.0) / 0.45, res.Store.GetVariable("T_L_1"), 8);
+    }
+
+    [Fact]
+    public void OfficialEesCorpus_KeyRealWorldBenchmarks_SolveNatively()
+    {
+        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
+            return;
+
+        string[] keyFiles =
+        {
+            "SteamCyc.ees", "Gas Turbine System.EES", "Matrix.ees", "Matrix2.ees",
+            "HX_effectiveness.EES", "Absorp.ees", "curvefit.ees", "Rk4_test.ees",
+            "runaround_HX.EES", "HeatEx.EES", "ChemEq.EES", "sonic_v.EES",
+            "Diagram_graphics_control.EES", "Diagram_window_sliders.EES"
+        };
+        foreach (var fn in keyFiles)
+        {
+            string full = Path.Combine(OfficialEesExamplesDir, fn);
+            if (!File.Exists(full)) continue;
+            var r = LseEngine.RunFile(full);
+            Assert.True(r.Succeeded, $"{fn} failed: {r.FailureMessage}");
+        }
+    }
 }

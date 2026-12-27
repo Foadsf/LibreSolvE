@@ -143,6 +143,17 @@ public class ExpressionEvaluatorVisitor
                 }
                 if (n == "STRING$" && fn.Arguments.Count >= 1)
                     return Evaluate(fn.Arguments[0]).ToString("G6", CultureInfo.InvariantCulture);
+                if (n == "UNITSYSTEM$" && fn.Arguments.Count >= 1)
+                {
+                    string q = ExtractIdentifierOrString(fn.Arguments[0]).Trim().ToLowerInvariant();
+                    var us = _functionRegistry.UnitSystem;
+                    if (q.StartsWith("temp")) return us.TemperatureUnit;
+                    if (q.StartsWith("pres")) return us.PressureUnit;
+                    if (q.StartsWith("ener")) return us.EnergyUnit;
+                    if (q.StartsWith("mass") || q.StartsWith("mol")) return us.MassBasis;
+                    if (q.StartsWith("trig") || q.StartsWith("ang")) return us.TrigInDegrees ? "Deg" : "Rad";
+                    return us.IsSI ? "SI" : "Eng";
+                }
                 if (n == "FLUIDTYPE$" && fn.Arguments.Count >= 1)
                 {
                     string fluid = ExtractIdentifierOrString(fn.Arguments[0]);
@@ -334,6 +345,44 @@ public class ExpressionEvaluatorVisitor
         // 9b. EES Solid-Liquid incompressible property functions: rho_('Iron', 25 [C]), cp_(mat$, T), k_(...), beta_(...), etc.
         if (IsSolidLiquidFunc(fnUpper) && funcCall.Arguments.Count >= 2)
             return EvaluateSolidLiquidCall(fnUpper, funcCall);
+
+        // 9c. Built-in EES Heat Exchanger effectiveness-NTU library: HX(Type$, val, C1, C2, Mode$)
+        if (fnUpper == "HX" && funcCall.Arguments.Count >= 4)
+        {
+            string hxType = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            double val = Evaluate(funcCall.Arguments[1]);
+            double c1 = Evaluate(funcCall.Arguments[2]);
+            double c2 = Evaluate(funcCall.Arguments[3]);
+            string mode = funcCall.Arguments.Count >= 5 ? ExtractIdentifierOrString(funcCall.Arguments[4]) : "epsilon";
+            return EesEngineeringLibrary.EvaluateHX(hxType, val, c1, c2, mode);
+        }
+
+        // 9d. Built-in EES Userlib RK4(LowX, HighX, StepX, Y0) calling user-defined fRK4(x, y)
+        if (fnUpper == "RK4" && funcCall.Arguments.Count == 4 && UserFunctions.TryGetValue("fRK4", out var frk4))
+        {
+            double x0 = Evaluate(funcCall.Arguments[0]);
+            double xEnd = Evaluate(funcCall.Arguments[1]);
+            double hStep = Evaluate(funcCall.Arguments[2]);
+            double yVal = Evaluate(funcCall.Arguments[3]);
+            if (Math.Abs(hStep) < 1e-12) hStep = (xEnd - x0) / 100.0;
+            if ((xEnd - x0) * hStep < 0) hStep = -hStep;
+            double EvalDeriv(double xv, double yv)
+                => ExecuteUserFunction(frk4, new ExpressionNode[] { new NumberNode(xv), new NumberNode(yv) });
+            double xCur = x0;
+            int steps = Math.Clamp((int)Math.Ceiling(Math.Abs((xEnd - x0) / hStep)), 1, 200_000);
+            for (int s = 0; s < steps; s++)
+            {
+                double h = s == steps - 1 ? (xEnd - xCur) : hStep;
+                if (Math.Abs(h) < 1e-15) break;
+                double k1 = EvalDeriv(xCur, yVal);
+                double k2 = EvalDeriv(xCur + 0.5 * h, yVal + 0.5 * h * k1);
+                double k3 = EvalDeriv(xCur + 0.5 * h, yVal + 0.5 * h * k2);
+                double k4 = EvalDeriv(xCur + h, yVal + h * k3);
+                yVal += (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+                xCur += h;
+            }
+            return yVal;
+        }
 
         // 10. Lookup / Interpolate / Differentiate / NTableRuns / TableValue / NRows / LookupCellEmpty / SumLookup
         if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE"
@@ -721,15 +770,41 @@ public class ExpressionEvaluatorVisitor
                     if (assign.Target is ArrayRangeNode range && assign.RightHandSide is ArrayLiteralNode lit)
                     {
                         int startIdx = (int)Math.Round(Evaluate(range.Start));
+                        var prefVals = range.PrefixIndices.Select(p => (int)Math.Round(Evaluate(p))).ToList();
+                        var suffVals = range.SuffixIndices.Select(sf => (int)Math.Round(Evaluate(sf))).ToList();
                         for (int idx = 0; idx < lit.Elements.Count; idx++)
-                            _variableStore.SetVariable($"{range.BaseName}[{startIdx + idx}]", Evaluate(lit.Elements[idx]));
+                            _variableStore.SetVariable(range.FormatElementName(prefVals, startIdx + idx, suffVals), Evaluate(lit.Elements[idx]));
                     }
-                    else if (assign.Target is VariableNode v && v.Name.EndsWith('$'))
+                    else if (assign.Target is VariableNode v && (v.Name.EndsWith('$') || v.Name.Contains("$[")))
                         _variableStore.SetStringVariable(v.Name, EvaluateString(assign.RightHandSide));
                     else if (assign.Target is ArrayAccessNode arr)
-                        _variableStore.SetVariable(ResolveArrayName(arr), Evaluate(assign.RightHandSide));
+                    {
+                        string an = ResolveArrayName(arr);
+                        if (an.Contains("$[")) _variableStore.SetStringVariable(an, EvaluateString(assign.RightHandSide));
+                        else _variableStore.SetVariable(an, Evaluate(assign.RightHandSide));
+                    }
                     else
                         _variableStore.SetVariable(assign.Variable.Name, Evaluate(assign.RightHandSide));
+                    pc++;
+                    break;
+                }
+
+                case EquationNode procEq:
+                {
+                    // Inside FUNCTION/PROCEDURE bodies, EES permits '=' interchangeably with ':=' (e.g. Property_Calculator.EES, Diagram_window_sliders.EES)
+                    if (procEq.LeftHandSide is VariableNode pv)
+                    {
+                        if (pv.Name.EndsWith('$') || pv.Name.Contains("$["))
+                            _variableStore.SetStringVariable(pv.Name, EvaluateString(procEq.RightHandSide));
+                        else
+                            _variableStore.SetVariable(pv.Name, Evaluate(procEq.RightHandSide));
+                    }
+                    else if (procEq.LeftHandSide is ArrayAccessNode pa)
+                    {
+                        string an = ResolveArrayName(pa);
+                        if (an.Contains("$[")) _variableStore.SetStringVariable(an, EvaluateString(procEq.RightHandSide));
+                        else _variableStore.SetVariable(an, Evaluate(procEq.RightHandSide));
+                    }
                     pc++;
                     break;
                 }
@@ -873,6 +948,33 @@ public class ExpressionEvaluatorVisitor
                 msg = tpl.Replace("XXX", val.ToString("G6", CultureInfo.InvariantCulture));
             }
             throw new EesUserAbortException(msg);
+        }
+
+        if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
+        {
+            string sp = ExtractIdentifierOrString(call.Inputs[0]);
+            double tVal = Evaluate(call.Inputs[1]);
+            var (cp, h, s) = EesEngineeringLibrary.EvaluateNasa(sp, tVal, _functionRegistry.UnitSystem);
+            double[] outs = { cp, h, s };
+            for (int i = 0; i < Math.Min(outs.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outs[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outs[i]);
+            }
+            return;
+        }
+
+        if (string.Equals(call.TargetName, "NH3H2O", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 4)
+        {
+            int code = (int)Math.Round(Evaluate(call.Inputs[0]));
+            double[] outs = EesEngineeringLibrary.EvaluateNh3H2o(
+                code, Evaluate(call.Inputs[1]), Evaluate(call.Inputs[2]), Evaluate(call.Inputs[3]));
+            for (int i = 0; i < Math.Min(outs.Length, call.Outputs.Count); i++)
+            {
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outs[i]);
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outs[i]);
+            }
+            return;
         }
 
         if (UserProcedures.TryGetValue(call.TargetName, out var proc))

@@ -171,8 +171,8 @@ public class StatementExecutor
                     break;
 
                 case EquationNode eq:
-                    // String variable assignment: A$ = 'hello' or P$ = Phase$(Water, T=T_2, P=P_2)
-                    if (eq.LeftHandSide is VariableNode sv && sv.Name.EndsWith('$'))
+                    // String variable assignment: A$ = 'hello', Text.Text$[1] = concat$(...), or P$ = Phase$(Water, T=T_2, P=P_2)
+                    if (eq.LeftHandSide is VariableNode sv && IsStringVarName(sv.Name))
                     {
                         try
                         {
@@ -237,18 +237,38 @@ public class StatementExecutor
         if (HasErrors) return false;
 
         // Collect remaining unsolved equations & unknowns
+        // Remove already-satisfied 0-unknown constant equations (e.g. Eta_t = 1 seeded before lhsCount check)
+        // so TarjanBlockSolver receives a clean square system instead of falling into overdetermined LM.
+        var activeEqs = new List<EquationNode>(_algebraicEquations.Count);
         var unknowns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var eq in _algebraicEquations)
         {
+            var eqUnknowns = new List<string>();
             foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
             {
                 if (!_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v))
+                {
                     unknowns.Add(v);
+                    eqUnknowns.Add(v);
+                }
             }
+            if (eqUnknowns.Count == 0)
+            {
+                try
+                {
+                    double l = _evaluator.Evaluate(eq.LeftHandSide);
+                    double r = _evaluator.Evaluate(eq.RightHandSide);
+                    double scale = Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
+                    if (double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * scale)
+                        continue; // Already satisfied constant definition
+                }
+                catch { }
+            }
+            activeEqs.Add(eq);
         }
 
         // Also re-check if any equations remain (for consistency verification)
-        if (_algebraicEquations.Count == 0 && unknowns.Count == 0)
+        if (activeEqs.Count == 0 && unknowns.Count == 0)
         {
             LastSolveReport = new SolveReport { Converged = true, TotalEquations = _allExpandedEquations.Count, TotalUnknowns = 0 };
             PopulateAllEquationResiduals(LastSolveReport);
@@ -256,7 +276,7 @@ public class StatementExecutor
         }
 
         var solver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
-        LastSolveReport = solver.Solve(_algebraicEquations, unknowns.OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList(), CollectVars);
+        LastSolveReport = solver.Solve(activeEqs, unknowns.OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList(), CollectVars);
         PopulateAllEquationResiduals(LastSolveReport);
 
         if (!LastSolveReport.Converged && !string.IsNullOrEmpty(LastSolveReport.DiagnosticsMessage))
@@ -286,7 +306,7 @@ public class StatementExecutor
         double maxRes = 0.0;
         foreach (var eq in _allExpandedEquations)
         {
-            if (eq.LeftHandSide is VariableNode lv && lv.Name.EndsWith('$')) continue;
+            if (eq.LeftHandSide is VariableNode lv && IsStringVarName(lv.Name)) continue;
             try
             {
                 double lhs = _evaluator.Evaluate(eq.LeftHandSide);
@@ -377,6 +397,37 @@ public class StatementExecutor
                 {
                     var lhs = SubstituteExpression(eq.LeftHandSide, loopEnv);
                     var rhs = SubstituteExpression(eq.RightHandSide, loopEnv);
+                    // Expand EES Array-Range assignments: X[1, 1..N] = [1, 2, 3] or B[1..N] = [a, b, c]
+                    if (lhs is ArrayRangeNode lRange && rhs is ArrayLiteralNode rLit)
+                    {
+                        int sIdx = (int)Math.Round(_evaluator.Evaluate(lRange.Start));
+                        var prefVals = lRange.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+                        var suffVals = lRange.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        for (int k = 0; k < rLit.Elements.Count; k++)
+                        {
+                            string elem = lRange.FormatElementName(prefVals, sIdx + k, suffVals);
+                            output.Add(new EquationNode(new VariableNode(elem) { Line = eq.Line }, rLit.Elements[k]) { Line = eq.Line });
+                        }
+                        break;
+                    }
+                    if (lhs is ArrayRangeNode lr2 && rhs is ArrayRangeNode rr2)
+                    {
+                        int sL = (int)Math.Round(_evaluator.Evaluate(lr2.Start));
+                        int eL = (int)Math.Round(_evaluator.Evaluate(lr2.End));
+                        int sR = (int)Math.Round(_evaluator.Evaluate(rr2.Start));
+                        var pL = lr2.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+                        var sfL = lr2.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        var pR = rr2.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+                        var sfR = rr2.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        int count = eL - sL + 1;
+                        for (int k = 0; k < count; k++)
+                        {
+                            output.Add(new EquationNode(
+                                new VariableNode(lr2.FormatElementName(pL, sL + k, sfL)) { Line = eq.Line },
+                                new VariableNode(rr2.FormatElementName(pR, sR + k, sfR)) { Line = eq.Line }) { Line = eq.Line });
+                        }
+                        break;
+                    }
                     output.Add(new EquationNode(lhs, rhs) { Line = eq.Line });
                     break;
                 }
@@ -426,8 +477,13 @@ public class StatementExecutor
                 return new ArrayRangeNode(
                     range.BaseName,
                     SubstituteExpression(range.Start, loopEnv),
-                    SubstituteExpression(range.End, loopEnv))
+                    SubstituteExpression(range.End, loopEnv),
+                    range.PrefixIndices.Select(p => SubstituteExpression(p, loopEnv)).ToList(),
+                    range.SuffixIndices.Select(sf => SubstituteExpression(sf, loopEnv)).ToList())
                 { Line = range.Line };
+            case ArrayLiteralNode lit:
+                return new ArrayLiteralNode(lit.Elements.Select(e => SubstituteExpression(e, loopEnv)).ToList())
+                { Line = lit.Line };
             case NamedArgNode na:
                 return new NamedArgNode(na.Name, SubstituteExpression(na.Value, loopEnv)) { Line = na.Line };
             case UnaryOperationNode u:
@@ -439,10 +495,45 @@ public class StatementExecutor
                     SubstituteExpression(b.Right, loopEnv))
                 { Line = b.Line };
             case FunctionCallNode fn:
+            {
+                // Unroll SUM(body, k=start, end) and PRODUCT(body, k=start, end) whenever bounds are known constants
+                // so Tarjan SCC, CollectVars, and colored Jacobians see every concrete array element (e.g. Matrix2.ees).
+                string fnUp = fn.FunctionName.ToUpperInvariant();
+                if ((fnUp == "SUM" || fnUp == "PRODUCT") && fn.Arguments.Count == 3 && fn.Arguments[1] is NamedArgNode ser)
+                {
+                    var sNode = SubstituteExpression(ser.Value, loopEnv);
+                    var eNode = SubstituteExpression(fn.Arguments[2], loopEnv);
+                    if (CollectVars(sNode).All(v => _variableStore.IsExplicitlySet(v)) &&
+                        CollectVars(eNode).All(v => _variableStore.IsExplicitlySet(v)))
+                    {
+                        try
+                        {
+                            int sVal = (int)Math.Round(_evaluator.Evaluate(sNode));
+                            int eVal = (int)Math.Round(_evaluator.Evaluate(eNode));
+                            if (eVal >= sVal && eVal - sVal <= 200)
+                            {
+                                var op = fnUp == "SUM" ? BinaryOperator.Add : BinaryOperator.Multiply;
+                                ExpressionNode? acc = null;
+                                for (int k = sVal; k <= eVal; k++)
+                                {
+                                    var innerEnv = new Dictionary<string, int>(loopEnv, StringComparer.OrdinalIgnoreCase)
+                                    {
+                                        [ser.Name] = k
+                                    };
+                                    var term = SubstituteExpression(fn.Arguments[0], innerEnv);
+                                    acc = acc == null ? term : new BinaryOperationNode(acc, op, term) { Line = fn.Line };
+                                }
+                                return acc ?? new NumberNode(fnUp == "SUM" ? 0.0 : 1.0) { Line = fn.Line };
+                            }
+                        }
+                        catch { }
+                    }
+                }
                 return new FunctionCallNode(
                     fn.FunctionName,
                     fn.Arguments.Select(a => SubstituteExpression(a, loopEnv)).ToList())
                 { Line = fn.Line };
+            }
             default:
                 return expr;
         }
@@ -491,6 +582,72 @@ public class StatementExecutor
                     var eq = new EquationNode(call.Outputs[k], rhsCall) { Line = call.Line };
                     _algebraicEquations.Add(eq);
                     _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
+            {
+                // Built-in EES CALL NASA(Species$, T : cp, h, s)
+                var nasaProc = new ProcedureDefNode(
+                    "__builtin_NASA",
+                    new List<string> { "Species$", "T" },
+                    new List<string> { "cp", "h", "s" },
+                    new List<StatementNode>
+                    {
+                        new CallStatementNode("NASA",
+                            new List<ExpressionNode> { new VariableNode("Species$"), new VariableNode("T") },
+                            new List<ExpressionNode> { new VariableNode("cp"), new VariableNode("h"), new VariableNode("s") })
+                    });
+                for (int k = 0; k < Math.Min(3, call.Outputs.Count); k++)
+                {
+                    string synthFn = $"__proc_NASA_{callSeq}_{k}";
+                    _evaluator.SyntheticProcCalls[synthFn] = (nasaProc, k);
+                    var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "NH3H2O", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 4)
+            {
+                // Built-in EES CALL NH3H2O(Code, In1, In2, In3 : T, P, x, h, s, u, v, Qu)
+                var nh3Proc = new ProcedureDefNode(
+                    "__builtin_NH3H2O",
+                    new List<string> { "Code", "In1", "In2", "In3" },
+                    new List<string> { "T", "P", "x", "h", "s", "u", "v", "Qu" },
+                    new List<StatementNode>
+                    {
+                        new CallStatementNode("NH3H2O",
+                            new List<ExpressionNode> { new VariableNode("Code"), new VariableNode("In1"), new VariableNode("In2"), new VariableNode("In3") },
+                            new List<ExpressionNode> { new VariableNode("T"), new VariableNode("P"), new VariableNode("x"), new VariableNode("h"), new VariableNode("s"), new VariableNode("u"), new VariableNode("v"), new VariableNode("Qu") })
+                    });
+                for (int k = 0; k < Math.Min(8, call.Outputs.Count); k++)
+                {
+                    string synthFn = $"__proc_NH3H2O_{callSeq}_{k}";
+                    _evaluator.SyntheticProcCalls[synthFn] = (nh3Proc, k);
+                    var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
+            else if (string.Equals(call.TargetName, "CURVEFIT1D", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 3)
+            {
+                // Built-in EES CALL CURVEFIT1D(Model$, X[1..n], Y[1..n] : a[0..m], rms, bias, R2, a_err[0..m])
+                // Defer evaluation until direct pass solves X[..], Y[..] arrays!
+                RunDirectEvaluationPass(_algebraicEquations);
+                try
+                {
+                    string modelSpec = _evaluator.EvaluateString(call.Inputs[0]);
+                    double[] xs = ReadArrayRangeValues(call.Inputs[1]);
+                    double[] ys = ReadArrayRangeValues(call.Inputs[2]);
+                    var (coeffs, rms, bias, r2, errs) = EesEngineeringLibrary.EvaluateCurveFit1D(modelSpec, xs, ys);
+                    if (call.Outputs.Count >= 1) WriteArrayOrScalarOutput(call.Outputs[0], coeffs);
+                    if (call.Outputs.Count >= 2 && call.Outputs[1] is VariableNode vRms) _variableStore.SetVariable(vRms.Name, rms);
+                    if (call.Outputs.Count >= 3 && call.Outputs[2] is VariableNode vBias) _variableStore.SetVariable(vBias.Name, bias);
+                    if (call.Outputs.Count >= 4 && call.Outputs[3] is VariableNode vR2) _variableStore.SetVariable(vR2.Name, r2);
+                    if (call.Outputs.Count >= 5) WriteArrayOrScalarOutput(call.Outputs[4], errs);
+                }
+                catch (Exception ex)
+                {
+                    _executionErrors.Add($"Line {call.Line}: CURVEFIT1D failed: {ex.Message}");
                 }
             }
             else if (string.Equals(call.TargetName, "ERROR", StringComparison.OrdinalIgnoreCase))
@@ -590,17 +747,20 @@ public class StatementExecutor
 
         foreach (var (depVar, call, initOffset, line) in _integralSpecs)
         {
-            if (call.Arguments.Count < 4)
+            if (call.Arguments.Count < 2)
             {
-                _executionErrors.Add($"Line {line}: Integral() requires at least 4 arguments (integrand, var, lower, upper [, step]).");
+                _executionErrors.Add($"Line {line}: Integral() requires at least 2 arguments (integrand, var [, lower, upper [, step]]).");
                 return;
             }
             var integrand = call.Arguments[0];
             string indVar = call.Arguments[1] is VariableNode vn ? vn.Name
                 : throw new InvalidOperationException($"Line {line}: 2nd argument to Integral() must be an integration variable name.");
-            double lower = _evaluator.Evaluate(call.Arguments[2]);
-            double upper = _evaluator.Evaluate(call.Arguments[3]);
+            double lower = call.Arguments.Count >= 3 ? _evaluator.Evaluate(call.Arguments[2]) : 0.0;
+            double upper = call.Arguments.Count >= 4
+                ? _evaluator.Evaluate(call.Arguments[3])
+                : (_variableStore.TryGetVariable(indVar, out double ivUpper) ? ivUpper : 1.0);
             double step = call.Arguments.Count >= 5 ? _evaluator.Evaluate(call.Arguments[4]) : 0.0;
+            if (step < 0.0) step = 0.0;
 
             indVars.Add(indVar);
             depVars.Add(depVar);
@@ -938,6 +1098,41 @@ public class StatementExecutor
         }
     }
 
+    private static bool IsStringVarName(string name)
+        => name.EndsWith('$') || name.Contains("$[");
+
+    private double[] ReadArrayRangeValues(ExpressionNode arg)
+    {
+        if (arg is ArrayRangeNode r)
+        {
+            int s = (int)Math.Round(_evaluator.Evaluate(r.Start));
+            int e = (int)Math.Round(_evaluator.Evaluate(r.End));
+            var pref = r.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+            var suff = r.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+            var vals = new List<double>(Math.Max(0, e - s + 1));
+            for (int k = s; k <= e; k++)
+                vals.Add(_variableStore.GetVariable(r.FormatElementName(pref, k, suff)));
+            return vals.ToArray();
+        }
+        return new[] { _evaluator.Evaluate(arg) };
+    }
+
+    private void WriteArrayOrScalarOutput(ExpressionNode target, double[] values)
+    {
+        if (target is ArrayRangeNode r)
+        {
+            int s = (int)Math.Round(_evaluator.Evaluate(r.Start));
+            var pref = r.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+            var suff = r.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+            for (int k = 0; k < values.Length; k++)
+                _variableStore.SetVariable(r.FormatElementName(pref, s + k, suff), values[k]);
+        }
+        else if (target is VariableNode v && values.Length > 0)
+        {
+            _variableStore.SetVariable(v.Name, values[0]);
+        }
+    }
+
     private HashSet<string> CollectVars(ExpressionNode node)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -950,7 +1145,7 @@ public class StatementExecutor
         switch (node)
         {
             case VariableNode v:
-                if (!v.Name.EndsWith('$') && !VariableStore.IsBuiltInConstant(v.Name))
+                if (!IsStringVarName(v.Name) && !VariableStore.IsBuiltInConstant(v.Name))
                     set.Add(v.Name);
                 break;
             case ArrayAccessNode a:
@@ -959,6 +1154,8 @@ public class StatementExecutor
             case ArrayRangeNode r:
                 CollectVarsInto(r.Start, set);
                 CollectVarsInto(r.End, set);
+                foreach (var p in r.PrefixIndices) CollectVarsInto(p, set);
+                foreach (var sf in r.SuffixIndices) CollectVarsInto(sf, set);
                 try
                 {
                     if (CollectVars(r.Start).All(v => _variableStore.IsExplicitlySet(v)) &&
@@ -966,7 +1163,9 @@ public class StatementExecutor
                     {
                         int s = (int)Math.Round(_evaluator.Evaluate(r.Start));
                         int e = (int)Math.Round(_evaluator.Evaluate(r.End));
-                        for (int k = s; k <= e; k++) set.Add($"{r.BaseName}[{k}]");
+                        var pref = r.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
+                        var suff = r.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        for (int k = s; k <= e; k++) set.Add(r.FormatElementName(pref, k, suff));
                     }
                 }
                 catch { }

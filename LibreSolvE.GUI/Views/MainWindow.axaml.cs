@@ -45,6 +45,7 @@ public partial class MainWindow : Window
                 case Key.Escape:
                     if (vm.ShowFindBar) { vm.ShowFindBar = false; e.Handled = true; return; }
                     if (vm.ShowShortcutsPanel) { vm.ShowShortcutsPanel = false; e.Handled = true; return; }
+                    if (vm.ShowFuncInfoBuilder) { vm.ShowFuncInfoBuilder = false; e.Handled = true; return; }
                     return;
             }
         }
@@ -53,6 +54,16 @@ public partial class MainWindow : Window
             if (e.Key == Key.OemQuestion) // Ctrl+/
             {
                 vm.ToggleCommentCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.I)
+            {
+                vm.ToggleFuncInfoCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.K)
+            {
+                vm.CheckEquationsCommand.Execute(null);
                 e.Handled = true;
             }
         }

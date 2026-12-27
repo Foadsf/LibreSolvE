@@ -309,9 +309,9 @@ public sealed class TarjanBlockSolver
             }
         }
 
-        // Implicit 1D solve: Damped Newton + Secant with multi-start recovery
+        // Implicit 1D solve: Damped Newton + multi-start + multi-scale bracketed Brent fallback (jumps across rational poles)
         double guess = GetInitialGuess(varName);
-        double[] starts = { guess, guess == 0 ? 1.0 : guess * 2.0, 0.5, 10.0, -1.0, 100.0, 300.0 };
+        double[] starts = { guess, guess == 0 ? 1.0 : guess * 2.0, 0.5, 10.0, -1.0, 100.0, 300.0, 1000.0, -100.0 };
         double bestX = guess;
         double bestRes = double.PositiveInfinity;
         int totalIter = 0;
@@ -368,6 +368,45 @@ public sealed class TarjanBlockSolver
                 }
             }
             if (bestRes <= Math.Max(tol, 1e-7)) break;
+        }
+
+        // Fallback: multi-scale sign-change bracket scan + Illinois/Bisection (handles rational poles like eta = (h2s-h1)/(h2-h1))
+        if (bestRes > Math.Max(_settings.Tolerance * 10, 1e-5))
+        {
+            var grid = new List<double>();
+            double[] mag = { 1e-6, 1e-4, 1e-2, 0.1, 0.5, 1, 2, 5, 10, 25, 50, 100, 200, 300, 500, 800, 1200, 2000, 3500, 6000, 1e4, 5e4, 1e5, 1e6 };
+            grid.Add(ClampToBounds(varName, 0.0));
+            foreach (double m in mag)
+            {
+                grid.Add(ClampToBounds(varName, m));
+                grid.Add(ClampToBounds(varName, -m));
+            }
+            var sortedGrid = grid.Distinct().OrderBy(v => v).ToList();
+            double? prevX = null, prevF = null;
+            foreach (double gx in sortedGrid)
+            {
+                double gf = EvalScalarAt(eq, varName, gx);
+                totalIter++;
+                if (!double.IsFinite(gf)) { prevX = null; prevF = null; continue; }
+                if (Math.Abs(gf) < bestRes) { bestRes = Math.Abs(gf); bestX = gx; }
+                if (prevX.HasValue && prevF.HasValue && prevF.Value * gf <= 0.0)
+                {
+                    double a = prevX.Value, fa = prevF.Value, b = gx, fb = gf;
+                    for (int bi = 0; bi < 80; bi++)
+                    {
+                        double mid = 0.5 * (a + b);
+                        double fm = EvalScalarAt(eq, varName, mid);
+                        totalIter++;
+                        if (!double.IsFinite(fm)) break;
+                        if (Math.Abs(fm) < bestRes) { bestRes = Math.Abs(fm); bestX = mid; }
+                        if (Math.Abs(fm) <= tol || Math.Abs(b - a) <= 1e-13 * Math.Max(1.0, Math.Abs(mid))) break;
+                        if (fa * fm <= 0.0) { b = mid; fb = fm; }
+                        else { a = mid; fa = fm; }
+                    }
+                    if (bestRes <= Math.Max(tol * 100, 1e-6)) break;
+                }
+                prevX = gx; prevF = gf;
+            }
         }
 
         _store.SetSolvedVariable(varName, bestX);
@@ -958,7 +997,36 @@ public sealed class TarjanBlockSolver
     }
 
     private double EvalResidual(EquationNode eq)
-        => _evaluator.Evaluate(eq.LeftHandSide) - _evaluator.Evaluate(eq.RightHandSide);
+    {
+        try
+        {
+            // EES Enhanced Convergence: clear top-level rational denominators (L = A/B -> L*B - A)
+            // so equations like `eps = Q/(C*(T_h - T_L))` and `K = y_CO*sqrt(y_O2)/y_CO2` become
+            // pole-free smooth/linear residuals that converge even from poor default guesses.
+            // (VerifyResiduals still checks the exact original |LHS - RHS| to reject any spurious den=0 root.)
+            if (eq.RightHandSide is BinaryOperationNode rDiv && rDiv.Operator == BinaryOperator.Divide)
+            {
+                double l = _evaluator.Evaluate(eq.LeftHandSide);
+                double num = _evaluator.Evaluate(rDiv.Left);
+                double den = _evaluator.Evaluate(rDiv.Right);
+                if (double.IsFinite(l) && double.IsFinite(num) && double.IsFinite(den))
+                    return l * den - num;
+            }
+            if (eq.LeftHandSide is BinaryOperationNode lDiv && lDiv.Operator == BinaryOperator.Divide)
+            {
+                double num = _evaluator.Evaluate(lDiv.Left);
+                double den = _evaluator.Evaluate(lDiv.Right);
+                double r = _evaluator.Evaluate(eq.RightHandSide);
+                if (double.IsFinite(num) && double.IsFinite(den) && double.IsFinite(r))
+                    return num - r * den;
+            }
+            return _evaluator.Evaluate(eq.LeftHandSide) - _evaluator.Evaluate(eq.RightHandSide);
+        }
+        catch
+        {
+            return double.NaN;
+        }
+    }
 
     private bool VerifyResiduals(IReadOnlyList<EquationNode> equations, SolveReport report)
     {

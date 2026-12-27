@@ -99,6 +99,44 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _hasNoBlocks;
     public bool HasNoBlocks { get => _hasNoBlocks; set => SetProperty(ref _hasNoBlocks, value); }
 
+    // EES Signature Function Info Builder (Ctrl+I)
+    private bool _showFuncInfoBuilder;
+    public bool ShowFuncInfoBuilder { get => _showFuncInfoBuilder; set => SetProperty(ref _showFuncInfoBuilder, value); }
+
+    public ObservableCollection<string> BuilderProperties { get; } = new()
+    {
+        "Enthalpy", "Entropy", "Temperature", "Pressure", "Volume", "Density",
+        "Quality", "Cp", "Cv", "Viscosity", "Conductivity", "Prandtl",
+        "SoundSpeed", "Exergy", "Phase$", "HX"
+    };
+    public ObservableCollection<string> BuilderInputPairs { get; } = new()
+    {
+        "T, P", "P, x", "T, x", "P, h", "P, s", "T, s", "h, s", "T (Ideal Gas)"
+    };
+    private string _builderProperty = "Enthalpy";
+    public string BuilderProperty { get => _builderProperty; set { if (SetProperty(ref _builderProperty, value)) UpdateFuncInfoPreview(); } }
+    private string _builderFluid = "Water";
+    public string BuilderFluid { get => _builderFluid; set { if (SetProperty(ref _builderFluid, value)) UpdateFuncInfoPreview(); } }
+    private string _builderInputPair = "T, P";
+    public string BuilderInputPair { get => _builderInputPair; set { if (SetProperty(ref _builderInputPair, value)) UpdateFuncInfoPreview(); } }
+    private string _builderPreview = "h_1 = Enthalpy(Water, T=T_1, P=P_1)";
+    public string BuilderPreview { get => _builderPreview; set => SetProperty(ref _builderPreview, value); }
+
+    // Interactive Plots Toolbar Options (Grid + Log-Y + PNG/SVG Export)
+    private bool _plotShowGrid = true;
+    public bool PlotShowGrid
+    {
+        get => _plotShowGrid;
+        set { if (SetProperty(ref _plotShowGrid, value)) RebuildPlots(_lastResult, _lastSweepPlot); }
+    }
+    private bool _plotLogY;
+    public bool PlotLogY
+    {
+        get => _plotLogY;
+        set { if (SetProperty(ref _plotLogY, value)) RebuildPlots(_lastResult, _lastSweepPlot); }
+    }
+    private (ParametricTableResult Sweep, string YCol)? _lastSweepPlot;
+
     private bool _isSolving;
     public bool IsSolving
     {
@@ -452,6 +490,13 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand CopyArraysCsvCommand { get; }
     public ICommand ToggleShortcutsCommand { get; }
     public ICommand ToggleCommentCommand { get; }
+    public ICommand ToggleFuncInfoCommand { get; }
+    public ICommand PasteFuncInfoCommand { get; }
+    public ICommand CheckEquationsCommand { get; }
+    public ICommand ExportPlotPngCommand { get; }
+    public ICommand ExportPlotSvgCommand { get; }
+    public ICommand ExportSweepCsvCommand { get; }
+    public ICommand ExportLookupCsvCommand { get; }
     public ICommand ExitCommand { get; }
 
     public MainWindowViewModel()
@@ -505,6 +550,13 @@ public partial class MainWindowViewModel : ViewModelBase
         CopyArraysCsvCommand = new AsyncRelayCommand(CopyArraysCsvAsync);
         ToggleShortcutsCommand = new RelayCommand(() => ShowShortcutsPanel = !ShowShortcutsPanel);
         ToggleCommentCommand = new RelayCommand(ToggleCommentEquations);
+        ToggleFuncInfoCommand = new RelayCommand(() => { ShowFuncInfoBuilder = !ShowFuncInfoBuilder; UpdateFuncInfoPreview(); });
+        PasteFuncInfoCommand = new RelayCommand(() => { InsertSnippet(BuilderPreview); ShowFuncInfoBuilder = false; StatusText = $"Inserted: {BuilderPreview}"; });
+        CheckEquationsCommand = new RelayCommand(RunCheckEquations);
+        ExportPlotPngCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: false));
+        ExportPlotSvgCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: true));
+        ExportSweepCsvCommand = new AsyncRelayCommand(ExportSweepCsvAsync);
+        ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
         ExitCommand = new RelayCommand(() =>
         {
             if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
@@ -871,7 +923,8 @@ public partial class MainWindowViewModel : ViewModelBase
             Dispatcher.UIThread.Post(() =>
             {
                 ParametricSummaryText = sb.ToString();
-                RebuildPlots(_lastResult, (sw, yCol));
+                _lastSweepPlot = (sw, yCol);
+                RebuildPlots(_lastResult, _lastSweepPlot);
                 StatusText = $"Parametric sweep complete ({sw.ConvergedRuns}/{sw.TotalRuns} converged). Check Plots tab!";
             });
         });
@@ -1444,8 +1497,9 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         plt.Title(title);
         plt.XLabel(xLbl);
-        plt.YLabel(yLbl);
+        plt.YLabel(PlotLogY ? $"log10({yLbl})" : yLbl);
         plt.ShowLegend(Alignment.UpperRight);
+        plt.Grid.IsVisible = PlotShowGrid;
         if (_isDarkTheme)
         {
             plt.FigureBackground.Color = ScottPlot.Color.FromHex("#0F172A");
@@ -1500,7 +1554,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 : sw.Columns.FirstOrDefault(c => !string.Equals(c, xCol, StringComparison.OrdinalIgnoreCase)) ?? xCol;
 
             var xs = sw.Rows.Select(r => r.GetValueOrDefault(xCol, double.NaN)).ToArray();
-            var ys = sw.Rows.Select(r => r.GetValueOrDefault(yCol, double.NaN)).ToArray();
+            var ys = ApplyLogYIfEnabled(sw.Rows.Select(r => r.GetValueOrDefault(yCol, double.NaN)).ToArray());
             var plt = new Plot();
             var sc = plt.Add.Scatter(xs, ys);
             sc.LegendText = yCol;
@@ -1566,7 +1620,8 @@ public partial class MainWindowViewModel : ViewModelBase
                     var pts = s.XValues.Zip(s.YValues, (x, y) => (x, y))
                         .Where(p => double.IsFinite(p.x) && double.IsFinite(p.y)).ToList();
                     if (pts.Count == 0) continue;
-                    var sc = plt.Add.Scatter(pts.Select(p => p.x).ToArray(), pts.Select(p => p.y).ToArray());
+                    var ys = ApplyLogYIfEnabled(pts.Select(p => p.y).ToArray());
+                    var sc = plt.Add.Scatter(pts.Select(p => p.x).ToArray(), ys);
                     sc.LegendText = s.Name;
                     sc.Color = palette[idx++ % palette.Length];
                     sc.LineWidth = 2.2f;
@@ -1761,6 +1816,153 @@ public partial class MainWindowViewModel : ViewModelBase
             await _window.Clipboard.SetTextAsync(ArraysTableText);
             StatusText = "Copied Arrays Table to clipboard.";
         }
+    }
+
+    private void UpdateFuncInfoPreview()
+    {
+        if (BuilderProperty == "HX")
+        {
+            BuilderPreview = "epsilon = HX('crossflow_both_unmixed', NTU, C_dot_1, C_dot_2, 'epsilon')";
+            return;
+        }
+        string lhs = BuilderProperty switch
+        {
+            "Enthalpy" => "h_1",
+            "Entropy" => "s_1",
+            "Temperature" => "T_1",
+            "Pressure" => "P_1",
+            "Volume" => "v_1",
+            "Density" => "rho_1",
+            "Quality" => "x_1",
+            "Cp" => "cp_1",
+            "Cv" => "cv_1",
+            "Viscosity" => "mu_1",
+            "Conductivity" => "k_1",
+            "Prandtl" => "Pr_1",
+            "SoundSpeed" => "c_1",
+            "Exergy" => "psi_1",
+            "Phase$" => "Phase1$",
+            _ => "prop_1"
+        };
+        string args = BuilderInputPair switch
+        {
+            "P, x" => "P=P_1, x=x_1",
+            "T, x" => "T=T_1, x=x_1",
+            "P, h" => "P=P_1, h=h_1",
+            "P, s" => "P=P_1, s=s_1",
+            "T, s" => "T=T_1, s=s_1",
+            "h, s" => "h=h_1, s=s_1",
+            "T (Ideal Gas)" => "T=T_1",
+            _ => "T=T_1, P=P_1"
+        };
+        if (BuilderProperty == "Exergy") args += ", T_0=T_0, P_0=P_0";
+        BuilderPreview = $"{lhs} = {BuilderProperty}({BuilderFluid}, {args})";
+    }
+
+    private void RunCheckEquations()
+    {
+        string source = EquationsVM.EquationText ?? "";
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            StatusText = "Check Equations: empty model.";
+            return;
+        }
+        try
+        {
+            var pp = LibreSolvE.Core.IO.EesPreprocessor.Process(source, new LibreSolvE.Core.IO.EesPreprocessContext
+            {
+                BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath)
+            });
+            var ast = LseEngine.ParseToAst(pp.ExpandedSource);
+            int eqCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.EquationNode);
+            int dupCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.DuplicateNode);
+            int callCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.CallStatementNode);
+            int fnCount = ast.Functions.Count + ast.Procedures.Count + ast.Subprograms.Count;
+            ErrorBanner = "";
+            KpiSummary = $"Check OK · {eqCount} eqns, {dupCount} DUPLICATE, {callCount} CALL, {fnCount} sub/fn · 0 syntax errors";
+            StatusText = KpiSummary;
+        }
+        catch (Exception ex)
+        {
+            ErrorBanner = $"Check Equations Syntax Error: {ex.Message}";
+            KpiSummary = "Check Failed (Syntax Error)";
+            StatusText = KpiSummary;
+        }
+    }
+
+    private double[] ApplyLogYIfEnabled(double[] ys)
+    {
+        if (!PlotLogY) return ys;
+        return ys.Select(v => v > 0 && double.IsFinite(v) ? Math.Log10(v) : double.NaN).ToArray();
+    }
+
+    private async Task ExportCurrentPlotAsync(bool asSvg)
+    {
+        if (_window == null || PlotViewModels.Count == 0)
+        {
+            StatusText = "No plot available to export.";
+            return;
+        }
+        string ext = asSvg ? ".svg" : ".png";
+        var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = asSvg ? "Export Plot as SVG" : "Export Plot as PNG",
+            SuggestedFileName = $"LibreSolvE_Plot{ext}",
+            DefaultExtension = ext
+        });
+        if (file == null) return;
+        string? path = file.TryGetLocalPath();
+        if (string.IsNullOrEmpty(path)) return;
+        var plt = PlotViewModels[0].Plot;
+        if (asSvg) plt.SaveSvg(path, 960, 540);
+        else plt.SavePng(path, 1280, 720);
+        StatusText = $"Exported plot: {Path.GetFileName(path)}";
+    }
+
+    private async Task ExportSweepCsvAsync()
+    {
+        if (_window == null || !_lastSweepPlot.HasValue)
+        {
+            StatusText = "Run a Parametric Sweep first to export CSV.";
+            return;
+        }
+        var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Parametric Table CSV",
+            SuggestedFileName = "ParametricTable.csv",
+            DefaultExtension = ".csv"
+        });
+        if (file == null) return;
+        var sw = _lastSweepPlot.Value.Sweep;
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",", sw.Columns));
+        foreach (var row in sw.Rows)
+            sb.AppendLine(string.Join(",", sw.Columns.Select(c => row.TryGetValue(c, out double v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
+        await using var stream = await file.OpenWriteAsync();
+        using var w = new StreamWriter(stream);
+        await w.WriteAsync(sb.ToString());
+        StatusText = $"Exported Parametric CSV: {file.Name}";
+    }
+
+    private async Task ExportLookupCsvAsync()
+    {
+        if (_window == null || string.IsNullOrEmpty(SelectedLookupTableName)) return;
+        if (!_activeLookupTables.TryGetTable(SelectedLookupTableName, out var tbl) || tbl == null) return;
+        var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Lookup Table CSV",
+            SuggestedFileName = $"{SelectedLookupTableName.Replace(' ', '_')}.csv",
+            DefaultExtension = ".csv"
+        });
+        if (file == null) return;
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",", tbl.Columns));
+        foreach (var row in tbl.Rows)
+            sb.AppendLine(string.Join(",", row.Select(v => double.IsFinite(v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
+        await using var stream = await file.OpenWriteAsync();
+        using var w = new StreamWriter(stream);
+        await w.WriteAsync(sb.ToString());
+        StatusText = $"Exported Lookup CSV: {file.Name}";
     }
 
     private async Task ExportHtmlReportAsync()

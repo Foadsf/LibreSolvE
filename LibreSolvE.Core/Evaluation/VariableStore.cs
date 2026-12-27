@@ -81,7 +81,28 @@ public class VariableStore
 
     public static IReadOnlyList<BuiltInConstantInfo> GetAllBuiltInConstants() => BuiltInConstantList;
 
-    private double ResolveConstantValue(BuiltInConstantInfo c) => UnitSystem.IsSI ? c.SiValue : c.EngValue;
+    private double ResolveConstantValue(BuiltInConstantInfo c)
+    {
+        double v = UnitSystem.IsSI ? c.SiValue : c.EngValue;
+        // Adjust energy- and pressure-dependent EES constants dynamically to active $UnitSystem
+        if (string.Equals(c.Name, "R#", StringComparison.OrdinalIgnoreCase) && UnitSystem.IsSI &&
+            UnitSystem.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase))
+            return v * 1000.0;
+        if (string.Equals(c.Name, "Po#", StringComparison.OrdinalIgnoreCase))
+        {
+            return UnitSystem.PressureUnit.ToUpperInvariant() switch
+            {
+                "PA" => 101325.0,
+                "KPA" => 101.325,
+                "BAR" => 1.01325,
+                "MPA" => 0.101325,
+                "ATM" => 1.0,
+                "PSIA" => 14.6959488,
+                _ => v
+            };
+        }
+        return v;
+    }
 
     private readonly Dictionary<string, double> _variables = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _stringVariables = new(StringComparer.OrdinalIgnoreCase);
