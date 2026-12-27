@@ -134,6 +134,17 @@ public class ExpressionEvaluatorVisitor
                     return EvaluateString(fn.Arguments[0]).ToUpperInvariant();
                 if (n == "STRING$" && fn.Arguments.Count >= 1)
                     return Evaluate(fn.Arguments[0]).ToString("G6", CultureInfo.InvariantCulture);
+                if (n == "PHASE$" && fn.Arguments.Count >= 1)
+                {
+                    string fluid = ExtractIdentifierOrString(fn.Arguments[0]);
+                    var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 1; i < fn.Arguments.Count; i++)
+                    {
+                        if (fn.Arguments[i] is NamedArgNode na)
+                            named[na.Name] = Evaluate(na.Value);
+                    }
+                    return ThermophysicalProperties.EvaluatePhaseString(fluid, named, _functionRegistry.UnitSystem);
+                }
                 break;
             }
         }

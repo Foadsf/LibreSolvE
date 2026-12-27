@@ -20,7 +20,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "1.2.0";
+    private const string AppVersion = "1.3.0";
 
     public static int Main(string[] args)
     {
@@ -42,6 +42,7 @@ internal static class Program
         if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
+        if (cmd == "prop" || cmd == "props") return RunPropLookup(args.Skip(1).ToArray());
 
         return RunSolve(args);
     }
@@ -537,15 +538,89 @@ internal static class Program
         return 0;
     }
 
+    private static int RunPropLookup(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.Error.WriteLine("Usage: lse prop <Fluid> <Prop1=Val1> [<Prop2=Val2>] [--units \"SI C kPa kJ mass\"] [--json]");
+            return 1;
+        }
+
+        string fluid = args[0];
+        var units = new LibreSolvE.Core.Units.UnitSystemConfig();
+        var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        bool jsonOut = false;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (args[i] == "--json") { jsonOut = true; continue; }
+            if (args[i] == "--units" && i + 1 < args.Length) { units.ApplyDirective("$UnitSystem " + args[++i]); continue; }
+            int eq = args[i].IndexOf('=');
+            if (eq > 0 && double.TryParse(args[i][(eq + 1)..], NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
+                named[args[i][..eq].Trim()] = v;
+        }
+
+        try
+        {
+            var snap = ThermophysicalProperties.GetFullStateSnapshot(fluid, named, units);
+            if (jsonOut)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(snap, new JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+
+            string mBase = units.MassBasis == "molar" ? (units.IsSI ? "kmol" : "lbmol") : (units.IsSI ? "kg" : "lbm");
+            string eUnit = units.EnergyUnit;
+            string tUnit = units.TemperatureUnit;
+            string pUnit = units.PressureUnit;
+            string lUnit = units.IsSI ? "m" : "ft";
+
+            AnsiConsole.MarkupLine($"[bold cyan]{Markup.Escape(snap.Fluid)}[/] [grey]({Markup.Escape(snap.Category)})[/]  |  Phase: [bold green]{Markup.Escape(snap.Phase)}[/]  |  System: [white]{units}[/]");
+            var tbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
+            tbl.AddColumn("[cyan]Property[/]").AddColumn(new TableColumn("[white]Value[/]").RightAligned()).AddColumn("[grey]Unit[/]");
+            tbl.AddRow("Temperature (T)", $"{snap.T:G8}", tUnit);
+            tbl.AddRow("Pressure (P)", $"{snap.P:G8}", pUnit);
+            tbl.AddRow("Specific Volume (v)", $"{snap.V:G8}", $"{lUnit}^3/{mBase}");
+            tbl.AddRow("Density (rho)", $"{snap.Density:G8}", $"{mBase}/{lUnit}^3");
+            tbl.AddRow("Enthalpy (h)", $"{snap.H:G8}", $"{eUnit}/{mBase}");
+            tbl.AddRow("Internal Energy (u)", $"{snap.U:G8}", $"{eUnit}/{mBase}");
+            tbl.AddRow("Entropy (s)", $"{snap.S:G8}", $"{eUnit}/{mBase}-{tUnit}");
+            tbl.AddRow("Cp / Specheat", $"{snap.Cp:G8}", $"{eUnit}/{mBase}-{tUnit}");
+            tbl.AddRow("Cv", $"{snap.Cv:G8}", $"{eUnit}/{mBase}-{tUnit}");
+            tbl.AddRow("Isentropic Exp (gamma)", $"{snap.IsentropicExponent:G6}", "-");
+            tbl.AddRow("Compressibility (Z)", $"{snap.CompressibilityFactor:G6}", "-");
+            tbl.AddRow("Sound Speed (w)", $"{snap.SoundSpeed:G7}", "m/s");
+            tbl.AddRow("Dynamic Viscosity (mu)", $"{snap.Viscosity:E4}", "Pa-s");
+            tbl.AddRow("Kinematic Viscosity (nu)", $"{snap.KinematicViscosity:E4}", "m^2/s");
+            tbl.AddRow("Thermal Cond. (k)", $"{snap.Conductivity:G6}", "W/m-K");
+            tbl.AddRow("Thermal Diff. (alpha)", $"{snap.ThermalDiffusivity:E4}", "m^2/s");
+            tbl.AddRow("Prandtl Number (Pr)", $"{snap.Prandtl:G6}", "-");
+            if (snap.SurfaceTension > 0) tbl.AddRow("Surface Tension (sigma)", $"{snap.SurfaceTension:G6}", "N/m");
+            tbl.AddRow("Vol. Expansion (beta)", $"{snap.VolExpCoef:E4}", "1/K");
+            tbl.AddRow("Joule-Thomson (mu_JT)", $"{snap.JouleThomson:E4}", "K/Pa");
+            AnsiConsole.Write(tbl);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
+    }
+
     private static int RunInfo(string[] args)
     {
         string topic = args.Length > 0 ? args[0].ToLowerInvariant() : "fluids";
         if (topic == "fluids")
         {
-            AnsiConsole.MarkupLine("[bold cyan]Supported Pure-Managed Thermophysical Fluids & Materials:[/]");
-            AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.SupportedFluids));
-            AnsiConsole.MarkupLine("\n[bold cyan]Supported Property Functions:[/]");
-            AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.PropertyFunctionNames.OrderBy(n => n)));
+            var fTbl = new Table().Title($"[bold cyan]LibreSolvE Pure-Managed Thermophysical Database ({ThermophysicalProperties.SupportedFluids.Count} Substances)[/]")
+                .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
+            fTbl.AddColumn("[bold cyan]Category[/]").AddColumn("[white]Substances[/]");
+            foreach (var kvp in ThermophysicalProperties.FluidCatalog)
+                fTbl.AddRow(Markup.Escape(kvp.Key), Markup.Escape(string.Join(", ", kvp.Value)));
+            AnsiConsole.Write(fTbl);
+            AnsiConsole.MarkupLine($"\n[bold cyan]Supported Property Functions ({ThermophysicalProperties.PropertyFunctionNames.Count + 1}):[/]");
+            AnsiConsole.WriteLine(string.Join(", ", ThermophysicalProperties.PropertyFunctionNames.Append("Phase$").OrderBy(n => n)));
             return 0;
         }
         if (topic == "functions")
@@ -614,7 +689,7 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE CLI (lse) v{AppVersion}[/] — Canonical EES-Compatible Engineering Equation Solver\n");
+        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE CLI (lse) v{AppVersion}[/] - Canonical EES-Compatible Engineering Equation Solver\n");
         Console.WriteLine("Usage:");
         Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]");
         Console.WriteLine("  lse -i <file> [options]");

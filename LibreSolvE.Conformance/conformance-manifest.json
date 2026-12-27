@@ -208,6 +208,21 @@
       "file": "036_AutoUnits_MixedSI_Imperial.lse",
       "expectSucceed": true,
       "expectedValues": { "E_tot": 2.30957, "m_air": 116.8443 }
+    },
+    {
+      "file": "037_VaporCompressionCycle_R134a_PhDiagram.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T_evap": -10.0, "T_cond": 40.0 }
+    },
+    {
+      "file": "038_AdiabaticFlameTemp_CH4_JANAF_Molar.lse",
+      "expectSucceed": true,
+      "expectedValues": { "hf_CO2": -393520.0, "hf_H2O": -241820.0, "hf_CH4": -74850.0 }
+    },
+    {
+      "file": "039_ExergyAndOrganicRankineCycle_R245fa.lse",
+      "expectSucceed": true,
+      "expectedValues": { "T_cond": 30.0, "T_evap": 110.0 }
     }
   ]
 }

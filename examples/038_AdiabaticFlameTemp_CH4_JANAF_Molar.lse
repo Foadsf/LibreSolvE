@@ -1,0 +1,28 @@
+{=============================================================================
+  Example 038: Stoichiometric Methane Adiabatic Flame Temperature (JANAF Molar)
+  Reaction: CH4 + 2*(O2 + 3.76*N2) -> CO2 + 2*H2O + 7.52*N2
+  Uses $UnitSystem SI K kPa kJ molar + Enthalpy_JANAF (includes h_f^0 at 298K)
+  and solves the implicit nonlinear energy balance H_react = H_prod for T_ad.
+=============================================================================}
+
+$UnitSystem SI K kPa kJ molar
+
+T_in = 298.15 [K]
+n_O2 = 2.0
+n_N2 = 2.0 * 3.76
+
+H_react = Enthalpy_JANAF(CH4, T=T_in) + n_O2 * Enthalpy_JANAF(O2, T=T_in) + n_N2 * Enthalpy_JANAF(N2, T=T_in)
+H_prod = Enthalpy_JANAF(CO2, T=T_ad) + 2.0 * Enthalpy_JANAF(H2O, T=T_ad) + n_N2 * Enthalpy_JANAF(N2, T=T_ad)
+
+{ Adiabatic flame condition: zero heat loss }
+H_react = H_prod
+
+{ Standard thermochemical benchmarks }
+hf_CO2 = Enthalpy_formation(CO2)
+hf_H2O = Enthalpy_formation(H2O_ig)
+hf_CH4 = Enthalpy_formation(CH4)
+HHV_CH4 = HHV(CH4)
+LHV_CH4 = LHV(CH4)
+
+{$GUESS T_ad=2300}
+{$BOUNDS T_ad=[500, 4500]}

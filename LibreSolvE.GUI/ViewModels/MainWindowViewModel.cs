@@ -206,7 +206,9 @@ public partial class MainWindowViewModel : ViewModelBase
     private void PopulateExamples()
     {
         // Always include embedded flagship models so portable single-file exe works standalone anywhere
-        Examples.Add(new ExampleItem("Steam Rankine Cycle (IAPWS-97)", "Thermo", null, RankineCode));
+        Examples.Add(new ExampleItem("Steam Rankine Cycle (IAPWS-97 + T-s)", "Thermo", null, RankineCode));
+        Examples.Add(new ExampleItem("R134a Vapor-Compression (+ P-h Plot)", "Thermo", null, VcrCycleCode));
+        Examples.Add(new ExampleItem("CH4 Adiabatic Flame (JANAF Molar)", "Combustion", null, CombustionCode));
         Examples.Add(new ExampleItem("R134a Throttling Valve (EES Ch.1)", "Thermo", null, R134aCode));
         Examples.Add(new ExampleItem("1D Fin PDE (DUPLICATE Arrays)", "PDE / Arrays", null, FinPdeCode));
         Examples.Add(new ExampleItem("Burgers Nonlinear PDE (Cole-Hopf)", "Nonlinear PDE", null, BurgersPdeCode));
@@ -886,5 +888,33 @@ P * Vol = m_air * R_air * T
 
 $VarInfo E_tot units='kJ'
 $VarInfo m_air units='g'
+";
+
+    private const string VcrCycleCode = @"
+{ Vapor-Compression Refrigeration Cycle (R134a) + P-h Property Diagram }
+$UnitSystem SI C kPa kJ mass
+
+T_evap = -10 [C]; T_cond = 40 [C]; eta_comp = 0.80
+P_1 = P_sat(R134a, T=T_evap); h_1 = Enthalpy(R134a, T=T_evap, x=1); s_1 = Entropy(R134a, T=T_evap, x=1)
+P_2 = P_sat(R134a, T=T_cond); h_2s = Enthalpy(R134a, P=P_2, s=s_1)
+h_2 = h_1 + (h_2s - h_1) / eta_comp; T_2 = Temperature(R134a, P=P_2, h=h_2)
+P_3 = P_2; h_3 = Enthalpy(R134a, T=T_cond, x=0); T_3 = T_cond
+P_4 = P_1; h_4 = h_3; x_4 = Quality(R134a, P=P_4, h=h_4); T_4 = T_evap
+q_L = h_1 - h_4; w_c = h_2 - h_1; COP = q_L / w_c
+
+{$PROPPLOT P-h R134a states=[1, 2, 3, 4] title=""R134a Vapor-Compression P-h Diagram""}
+";
+
+    private const string CombustionCode = @"
+{ Stoichiometric Methane Adiabatic Flame Temperature (JANAF Molar Basis) }
+$UnitSystem SI K kPa kJ molar
+
+T_in = 298.15 [K]
+{ CH4 + 2*(O2 + 3.76*N2) -> CO2 + 2*H2O + 7.52*N2 }
+H_react = Enthalpy_JANAF(CH4, T=T_in) + 2*Enthalpy_JANAF(O2, T=T_in) + 7.52*Enthalpy_JANAF(N2, T=T_in)
+H_prod = Enthalpy_JANAF(CO2, T=T_ad) + 2*Enthalpy_JANAF(H2O, T=T_ad) + 7.52*Enthalpy_JANAF(N2, T=T_ad)
+H_react = H_prod
+{$GUESS T_ad=2200}
+{$BOUNDS T_ad=[500, 4000]}
 ";
 }

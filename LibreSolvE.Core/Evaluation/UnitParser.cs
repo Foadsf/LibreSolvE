@@ -88,6 +88,14 @@ public static class UnitParser
 
         foreach (var line in lines)
         {
+            string trimmed = line.TrimStart();
+            // Never extract units from comment-channel superset directives ({$BOUNDS ...}, {$PROPPLOT ...}, {$PDE ...}, {$PI ...})
+            if (trimmed.StartsWith("{$", StringComparison.Ordinal))
+            {
+                currentVarForUnit = null;
+                continue;
+            }
+
             var assignmentMatch = AssignmentRegex.Match(line);
             string? unitFound = null;
 
@@ -98,35 +106,32 @@ public static class UnitParser
 
             if (currentVarForUnit != null)
             {
-                // Check for [unit] first
-                var bracketMatch = UnitInBracketsRegex.Match(line);
-                if (bracketMatch.Success)
+                // Strip any trailing {$...} directive on the same line before scanning for [unit]
+                string cleanLine = Regex.Replace(line, @"\{\s*\$[^}]*\}", "");
+                var bracketMatch = UnitInBracketsRegex.Match(cleanLine);
+                if (bracketMatch.Success && !bracketMatch.Groups[1].Value.Contains(','))
                 {
                     unitFound = bracketMatch.Groups[1].Value.Trim();
                 }
                 else
                 {
-                    // If not found, check for //[unit], {"[unit]"}, or ""[unit]""
-                    var commentMatch = UnitInCommentRegex.Match(line);
-                    if (commentMatch.Success)
+                    var commentMatch = UnitInCommentRegex.Match(cleanLine);
+                    if (commentMatch.Success && !commentMatch.Groups[1].Value.Contains(','))
                     {
-                        // Group 1 captures content inside brackets within a comment
                         unitFound = commentMatch.Groups[1].Value.Trim();
                     }
                 }
 
-                if (unitFound != null)
+                if (unitFound != null && Units.DimensionalUnits.TryParse(unitFound, out _))
                 {
                     variableUnits[currentVarForUnit] = unitFound;
-                    currentVarForUnit = null; // Reset after finding unit for this var
+                    currentVarForUnit = null;
                 }
-            }
-
-            // Reset currentVar if line is not empty/comment/whitespace and not an assignment start
-            if (!string.IsNullOrWhiteSpace(line) && !assignmentMatch.Success &&
-                !line.TrimStart().StartsWith("//") && !line.TrimStart().StartsWith("{") && !line.TrimStart().StartsWith("\""))
-            {
-                currentVarForUnit = null;
+                else
+                {
+                    // Do not bleed onto unrelated subsequent lines
+                    currentVarForUnit = null;
+                }
             }
         }
         return variableUnits;

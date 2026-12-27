@@ -439,7 +439,8 @@ public static class DimensionalUnits
         (new(-2, -1, 3, 2, 0, 0, 0), "S", null),
         (new(-3, -1, 3, 2, 0, 0, 0), "S/m", null),
         (new(0, 1, -2, -1, 0, 0, 0), "Tesla", new[] { (1e-3, "mT") }),
-        (new(2, 1, -2, 0, -1, -1, 0), "J/mol-K", null),
+        (new(2, 1, -2, 0, 0, -1, 0), "kJ/kmol", new[] { (1e3, "kJ/mol") }),
+        (new(2, 1, -2, 0, -1, -1, 0), "kJ/kmol-K", new[] { (1e3, "kJ/mol-K") }),
     };
 
     /// <summary>
@@ -1073,7 +1074,9 @@ public static class UnitChecker
 
     private static DimensionVector? GetThermophysicalReturnDimension(string funcUpper, UnitSystemConfig us)
     {
-        string massUnit = us.IsSI ? "kg" : "lbm";
+        string massUnit = us.MassBasis == "molar"
+            ? (us.IsSI ? "kmol" : "lbmol")
+            : (us.IsSI ? "kg" : "lbm");
         string tempUnit = us.TemperatureUnit;
         string pUnit = us.PressureUnit;
         string eUnit = us.EnergyUnit;
@@ -1081,17 +1084,25 @@ public static class UnitChecker
 
         string? unitStr = funcUpper switch
         {
-            "ENTHALPY" or "H" or "INTENERGY" or "U" or "ENTHALPY_VAPORIZATION" => $"{eUnit}/{massUnit}",
-            "ENTROPY" or "S" or "CP" or "CV" or "SPECHEAT" => $"{eUnit}/{massUnit}-{(us.IsSI ? "K" : "R")}",
-            "PRESSURE" or "P" or "P_SAT" => pUnit,
-            "TEMPERATURE" or "T" or "T_SAT" or "DEWPOINT" or "WETBULB" => tempUnit,
-            "VOLUME" or "V" => $"{lenUnit}^3/{massUnit}",
+            "ENTHALPY" or "H" or "INTENERGY" or "U" or "ENTHALPY_VAPORIZATION" or "ENTHALPY_FUSION"
+                or "ENTHALPY_FORMATION" or "ENTHALPY_JANAF" or "GIBBSFREEENERGY" or "HELMHOLTZFREEENERGY"
+                or "EXERGY" or "HIGHERHEATINGVALUE" or "HHV" or "LOWERHEATINGVALUE" or "LHV" => $"{eUnit}/{massUnit}",
+            "ENTROPY" or "S" or "ENTROPY_JANAF" or "CP" or "SPECHEAT" or "CV" => $"{eUnit}/{massUnit}-{(us.IsSI ? "K" : "R")}",
+            "PRESSURE" or "P" or "P_SAT" or "P_CRIT" or "P_TRIPLE" or "FUGACITY" => pUnit,
+            "TEMPERATURE" or "T" or "T_SAT" or "T_CRIT" or "T_TRIPLE" or "T_NBP" or "DEWPOINT" or "WETBULB" => tempUnit,
+            "VOLUME" or "V" or "V_CRIT" => $"{lenUnit}^3/{massUnit}",
             "DENSITY" or "RHO" => $"{massUnit}/{lenUnit}^3",
             "VISCOSITY" or "MU" => us.IsSI ? "Pa-s" : "lbm/ft-s",
+            "KINEMATICVISCOSITY" or "THERMALDIFFUSIVITY" => us.IsSI ? "m^2/s" : "ft^2/s",
             "CONDUCTIVITY" or "K" => us.IsSI ? "W/m-K" : "Btu/hr-ft-R",
             "SOUNDSPEED" => us.IsSI ? "m/s" : "ft/s",
             "SURFACETENSION" => us.IsSI ? "N/m" : "lbf/ft",
-            "QUALITY" or "X" or "PRANDTL" or "RELHUM" or "HUMRAT" or "COMPRESSIBILITYFACTOR" => "-",
+            "VOLEXPCOEF" => us.IsSI ? "1/K" : "1/R",
+            "ISOTHERMALCOMPRESS" => $"1/{pUnit}",
+            "JOULETHOMSON" => us.IsSI ? "K/Pa" : "R/psia",
+            "MOLARMASS" => "kg/kmol",
+            "QUALITY" or "X" or "PRANDTL" or "RELHUM" or "HUMRAT" or "COMPRESSIBILITYFACTOR"
+                or "ISENTROPICEXPONENT" or "ACENTRICFACTOR" => "-",
             _ => null
         };
         return unitStr != null && DimensionalUnits.TryParse(unitStr, out var dv) ? dv : null;

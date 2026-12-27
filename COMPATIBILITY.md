@@ -160,6 +160,32 @@ L-stable Implicit BDF2 engines:
 
 ---
 
-## 10. License
+## 10. Full Thermophysical & Thermodynamic Suite (Pure-Managed, Zero Native DLLs)
+
+- **70+ Built-In Substances**: IAPWS-IF97 Water/Steam, ASHRAE Psychrometrics (`AirH2O`),
+  28 Real Fluids/Refrigerants/HFOs/ORC fluids (`R134a`, `R410a`, `R22`, `R32`, `R1234yf`,
+  `R1234ze`, `R245fa`, `R404a`, `R407c`, `Ammonia`/`R717`, `CO2`/`R744`, `Propane`,
+  `Isobutane`, `Isopentane`, `Ethanol`, `Toluene`, ...), 19 JANAF/NASA Ideal & Combustion
+  Gases (`Air`, `N2`, `O2`, `H2`, `He`, `Ar`, `CH4`, `C2H6`, `C3H8`, `C4H10`, `C8H18`,
+  `CO`, `CO2_ig`, `H2O_ig`, `NO`, `NO2`, `SO2`, `H2S`), 12 temperature-dependent Thermal
+  Oils/Brines/Molten Salts (`Therminol_VP1`, `Dowtherm_A`, `Syltherm_800`, `EG_50`, `PG_50`,
+  `NaCl_20`, `SolarSalt`, `LiquidSodium`, `Mercury`), and 17 Engineering Solids.
+- **50 Built-In Property Functions & All 18 EES State Pairs**: `Enthalpy`, `Entropy`,
+  `IntEnergy`, `Volume`, `Density`, `Temperature`, `Pressure`, `Quality`, `Phase$`,
+  `Cp`/`Specheat`, `Cv`, `SoundSpeed`, `CompressibilityFactor`, `IsentropicExponent`,
+  `VolExpCoef`, `IsothermalCompress`, `JouleThomson`, `Fugacity`, `GibbsFreeEnergy`,
+  `HelmholtzFreeEnergy`, `Exergy`, `Viscosity`, `KinematicViscosity`, `Conductivity`,
+  `ThermalDiffusivity`, `Prandtl`, `SurfaceTension`, `T_sat`, `P_sat`, `T_nbp`,
+  `T_crit`, `P_crit`, `V_crit`, `T_triple`, `P_triple`, `AcentricFactor`, `MolarMass`,
+  `Enthalpy_vaporization`, `Enthalpy_fusion`, `Enthalpy_formation`, `Enthalpy_JANAF`,
+  `Entropy_JANAF`, `HHV`/`HigherHeatingValue`, `LHV`/`LowerHeatingValue`, and full
+  psychrometrics (`HumRat`, `RelHum`, `DewPoint`, `WetBulb`, inverse `(T,h)`, `(h,R)`, `(w,h)`).
+- **Molar & Mass Basis**: Full `$UnitSystem SI/Eng mass/molar` support plus `Fluid$`
+  string variables, instant CLI property tables (`lse prop Water T=500 P=8000`), and
+  vapor-dome/cycle Property Plots (`{$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric ...}`).
+
+---
+
+## 11. License
 
 **LGPL-3.0** (`LICENSE`).

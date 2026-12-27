@@ -35,6 +35,7 @@ public class StatementExecutor
     private readonly List<EquationNode> _allExpandedEquations = new();
     private readonly List<EquationNode> _algebraicEquations = new();
     private readonly List<EquationNode> _odeHelperEquations = new();
+    private readonly List<EquationNode> _deferredStringAssignments = new();
     private readonly List<CallStatementNode> _callStatements = new();
     private readonly Dictionary<string, SubprogramDefNode> _subprograms = new(StringComparer.OrdinalIgnoreCase);
 
@@ -115,6 +116,7 @@ public class StatementExecutor
         _allExpandedEquations.Clear();
         _algebraicEquations.Clear();
         _odeHelperEquations.Clear();
+        _deferredStringAssignments.Clear();
         _callStatements.Clear();
         _integralSpecs.Clear();
         _integralTable.Clear();
@@ -169,11 +171,23 @@ public class StatementExecutor
                     break;
 
                 case EquationNode eq:
-                    // String variable assignment: A$ = 'hello'
+                    // String variable assignment: A$ = 'hello' or P$ = Phase$(Water, T=T_2, P=P_2)
                     if (eq.LeftHandSide is VariableNode sv && sv.Name.EndsWith('$'))
                     {
-                        try { _variableStore.SetStringVariable(sv.Name, _evaluator.EvaluateString(eq.RightHandSide)); }
-                        catch (Exception ex) { _executionErrors.Add($"Line {eq.Line}: {ex.Message}"); }
+                        try
+                        {
+                            _evaluator.ResetEvaluationDependencyFlag();
+                            string sVal = _evaluator.EvaluateString(eq.RightHandSide);
+                            if (_evaluator.DidEvaluationUseNonExplicitVariable())
+                                _deferredStringAssignments.Add(eq);
+                            else
+                                _variableStore.SetStringVariable(sv.Name, sVal);
+                        }
+                        catch
+                        {
+                            // May depend on solved numeric variables (e.g. Phase$(Water, T=T_2, P=P_2)); defer until post-solve
+                            _deferredStringAssignments.Add(eq);
+                        }
                         break;
                     }
 
@@ -246,7 +260,17 @@ public class StatementExecutor
         if (!LastSolveReport.Converged && !string.IsNullOrEmpty(LastSolveReport.DiagnosticsMessage))
             _executionErrors.Add(LastSolveReport.DiagnosticsMessage);
 
-        return LastSolveReport.Converged;
+        // Evaluate any deferred string assignments (e.g. Phase$(Water, T=T_2, P=P_2)) now that all variables are solved
+        foreach (var seq in _deferredStringAssignments)
+        {
+            if (seq.LeftHandSide is VariableNode sv)
+            {
+                try { _variableStore.SetStringVariable(sv.Name, _evaluator.EvaluateString(seq.RightHandSide)); }
+                catch (Exception ex) { _executionErrors.Add($"Line {seq.Line}: {ex.Message}"); }
+            }
+        }
+
+        return LastSolveReport.Converged && !HasErrors;
     }
 
     // =========================================================================

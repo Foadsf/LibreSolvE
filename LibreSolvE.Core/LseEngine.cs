@@ -194,6 +194,16 @@ public static class LseEngine
             result.IntegralTable = executor.GetIntegralTableData();
             result.Plots.AddRange(executor.CreatedPlots);
 
+            // Generate any {$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric ...} thermodynamic property diagrams
+            if (ok)
+            {
+                foreach (var propPlotSpec in Properties.ThermodynamicPlotGenerator.ExtractDirectives(expandedSource))
+                {
+                    try { result.Plots.Add(Properties.ThermodynamicPlotGenerator.Generate(propPlotSpec, store, registry.UnitSystem)); }
+                    catch { /* non-fatal */ }
+                }
+            }
+
             if (options.FailOnUnitMismatch && result.UnitReport != null && result.UnitReport.HasDimensionErrors)
             {
                 ok = false;

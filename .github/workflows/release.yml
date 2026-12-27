@@ -220,6 +220,12 @@ jobs:
           "$cli" -i examples/036_AutoUnits_MixedSI_Imperial.lse -q
           "$cli" pi "t[s], L[m], m[kg], g[m/s^2]" --json > /dev/null
 
+          echo "--- CLI valid Thermodynamics Suite (VCR, JANAF Combustion, ORC, lse prop) ---"
+          "$cli" -i examples/037_VaporCompressionCycle_R134a_PhDiagram.lse -q
+          "$cli" -i examples/038_AdiabaticFlameTemp_CH4_JANAF_Molar.lse -q
+          "$cli" -i examples/039_ExergyAndOrganicRankineCycle_R245fa.lse -q
+          "$cli" prop Water T=500 P=8000 --json > /dev/null
+
           echo "--- CLI negative gate (must reject ':=' at main scope) ---"
           printf 'x := 1\n' > /tmp/invalid_ees_test.lse
           set +e

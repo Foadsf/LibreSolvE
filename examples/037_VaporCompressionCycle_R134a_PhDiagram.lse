@@ -1,0 +1,55 @@
+{=============================================================================
+  Example 037: R134a Vapor-Compression Refrigeration Cycle + P-h Diagram
+  Demonstrates real-fluid saturation, isentropic compression (P, s),
+  enthalpy throttling (P, h), Phase$ classification, Exergy analysis, and
+  canonical {$PROPPLOT P-h} vapor dome + cycle overlay.
+=============================================================================}
+
+$UnitSystem SI C kPa kJ mass
+
+Fluid$ = 'R134a'
+T_0 = 25 [C]
+P_0 = 101.325 [kPa]
+
+T_evap = -10 [C]
+T_cond = 40 [C]
+eta_comp = 0.80
+m_dot = 0.08 [kg/s]
+
+{ State 1: Saturated vapor leaving evaporator }
+T_1 = T_evap
+P_1 = P_sat(Fluid$, T=T_1)
+h_1 = Enthalpy(Fluid$, T=T_1, x=1)
+s_1 = Entropy(Fluid$, T=T_1, x=1)
+psi_1 = Exergy(Fluid$, T=T_1, x=1, T_0=T_0, P_0=P_0)
+
+{ State 2: Superheated vapor leaving compressor }
+P_2 = P_sat(Fluid$, T=T_cond)
+h_2s = Enthalpy(Fluid$, P=P_2, s=s_1)
+h_2 = h_1 + (h_2s - h_1) / eta_comp
+T_2 = Temperature(Fluid$, P=P_2, h=h_2)
+s_2 = Entropy(Fluid$, P=P_2, h=h_2)
+Phase2$ = Phase$(Fluid$, P=P_2, h=h_2)
+
+{ State 3: Saturated liquid leaving condenser }
+P_3 = P_2
+T_3 = T_cond
+h_3 = Enthalpy(Fluid$, T=T_3, x=0)
+s_3 = Entropy(Fluid$, T=T_3, x=0)
+
+{ State 4: Two-phase mixture leaving expansion valve (isenthalpic) }
+P_4 = P_1
+h_4 = h_3
+T_4 = Temperature(Fluid$, P=P_4, h=h_4)
+x_4 = Quality(Fluid$, P=P_4, h=h_4)
+s_4 = Entropy(Fluid$, P=P_4, h=h_4)
+
+{ Cycle performance }
+Q_dot_L = m_dot * (h_1 - h_4)
+W_dot_in = m_dot * (h_2 - h_1)
+Q_dot_H = m_dot * (h_2 - h_3)
+COP_R = Q_dot_L / W_dot_in
+COP_Carnot = (T_evap + 273.15) / (T_cond - T_evap)
+eta_II = COP_R / COP_Carnot
+
+{$PROPPLOT P-h R134a states=[1, 2, 3, 4] title="R134a Vapor-Compression P-h Diagram"}

@@ -1,0 +1,61 @@
+{=============================================================================
+  Example 039: Geothermal Organic Rankine Cycle (R245fa) & Thermal Oil Loop
+  Demonstrates ORC fluid R245fa, Therminol_VP1 heat-transfer oil, second-law
+  Exergy efficiency, surface tension, compressibility factor, and T-s diagram.
+=============================================================================}
+
+$UnitSystem SI C kPa kJ mass
+
+T_0 = 20 [C]
+P_0 = 101.325 [kPa]
+
+{ Thermal oil loop properties (Therminol_VP1 at 140 C) }
+T_oil = 140 [C]
+cp_oil = Specheat(Therminol_VP1, T=T_oil)
+rho_oil = Density(Therminol_VP1, T=T_oil)
+k_oil = Conductivity(Therminol_VP1, T=T_oil)
+Pr_oil = Prandtl(Therminol_VP1, T=T_oil)
+
+{ R245fa critical & transport data }
+T_crit_orc = T_crit(R245fa)
+P_crit_orc = P_crit(R245fa)
+T_nbp_orc = T_nbp(R245fa)
+sigma_30 = SurfaceTension(R245fa, T=30)
+
+{ ORC states: evaporate at 110 C, condense at 30 C }
+T_cond = 30 [C]
+T_evap = 110 [C]
+eta_turb = 0.85
+eta_pump = 0.75
+
+P_1 = P_sat(R245fa, T=T_cond)
+T_1 = T_cond
+h_1 = Enthalpy(R245fa, T=T_1, x=0)
+s_1 = Entropy(R245fa, T=T_1, x=0)
+v_1 = Volume(R245fa, T=T_1, x=0)
+
+P_2 = P_sat(R245fa, T=T_evap)
+w_pump = v_1 * (P_2 - P_1) / eta_pump
+h_2 = h_1 + w_pump
+T_2 = Temperature(R245fa, P=P_2, h=h_2)
+s_2 = Entropy(R245fa, P=P_2, h=h_2)
+
+P_3 = P_2
+T_3 = T_evap + 10
+h_3 = Enthalpy(R245fa, T=T_3, P=P_3)
+s_3 = Entropy(R245fa, T=T_3, P=P_3)
+Z_3 = CompressibilityFactor(R245fa, T=T_3, P=P_3)
+psi_3 = Exergy(R245fa, T=T_3, P=P_3, T_0=T_0, P_0=P_0)
+
+P_4 = P_1
+h_4s = Enthalpy(R245fa, P=P_4, s=s_3)
+h_4 = h_3 - eta_turb * (h_3 - h_4s)
+T_4 = Temperature(R245fa, P=P_4, h=h_4)
+s_4 = Entropy(R245fa, P=P_4, h=h_4)
+
+w_turb = h_3 - h_4
+w_net = w_turb - w_pump
+q_in = h_3 - h_2
+eta_th = w_net / q_in
+
+{$PROPPLOT T-s R245fa states=[1, 2, 3, 4] title="R245fa Organic Rankine Cycle T-s Diagram"}
