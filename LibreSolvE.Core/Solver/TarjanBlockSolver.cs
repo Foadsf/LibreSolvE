@@ -26,7 +26,11 @@ public sealed record BlockDiagnostic(
     string? Warning = null,
     IReadOnlyList<int>? DependsOnBlocks = null);
 
-public sealed record EquationResidual(int Line, string Equation, double Residual, int BlockIndex = -1, double RelativeResidual = 0.0);
+public sealed record EquationResidual(EquationNode Source, double Residual, int BlockIndex = -1, double RelativeResidual = 0.0)
+{
+    public int Line => Source.Line;
+    public string Equation => $"{Source.LeftHandSide} = {Source.RightHandSide}";
+}
 
 public sealed class SolveReport
 {
@@ -1175,7 +1179,7 @@ public sealed class TarjanBlockSolver
             double rhs = _evaluator.Evaluate(eq.RightHandSide);
             double res = Math.Abs(lhs - rhs);
             double scale = Math.Max(1.0, Math.Max(Math.Abs(lhs), Math.Abs(rhs)));
-            report.Residuals.Add(new EquationResidual(eq.Line, eq.ToString(), res));
+            report.Residuals.Add(new EquationResidual(eq, res));
             if (res > maxRes) maxRes = res;
             if (!double.IsFinite(res) || res > tol * scale) ok = false;
         }

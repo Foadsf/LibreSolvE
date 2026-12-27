@@ -78,6 +78,9 @@ public sealed class PreparedLseModel
     internal bool FailOnUnitMismatch { get; init; }
     internal string? BaseDirectory { get; init; }
     internal EesDocument? SourceEesDocument { get; init; }
+
+    /// <summary>The unit check of the first table run; the runs of a table differ in values, not in units.</summary>
+    internal Tuple<int, UnitCheckReport>? TableUnitCheck { get; set; }
 }
 
 /// <summary>
@@ -98,10 +101,26 @@ public static class LseEngine
         var errorListener = new BetterErrorListener();
         parser.RemoveErrorListeners();
         lexer.RemoveErrorListeners();
-        parser.AddErrorListener(errorListener);
         lexer.AddErrorListener(errorListener);
 
-        var parseTree = parser.eesFile();
+        // Two-stage parsing: the fast SLL prediction accepts nearly every valid text, and whatever it accepts is what full LL
+        // prediction gives. Only a text it rejects is parsed again, with full prediction and error reporting.
+        EesParser.EesFileContext parseTree;
+        parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.SLL;
+        parser.ErrorHandler = new BailErrorStrategy();
+        try
+        {
+            parseTree = parser.eesFile();
+        }
+        catch (Antlr4.Runtime.Misc.ParseCanceledException)
+        {
+            tokenStream.Seek(0);
+            parser.Reset();
+            parser.AddErrorListener(errorListener);
+            parser.ErrorHandler = new DefaultErrorStrategy();
+            parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.LL;
+            parseTree = parser.eesFile();
+        }
         var astBuilder = new AstBuilderVisitor();
         var root = astBuilder.VisitEesFile(parseTree);
         if (root is not EesFileNode fileNode)
@@ -511,8 +530,10 @@ public static class LseEngine
 
             var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
+            if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
 
             executor.Execute(model.ExecAst, null);
+            if (inTableRun && executor.LastUnitReport != null) model.TableUnitCheck ??= Tuple.Create(executor.ExpandedEquationCount, executor.LastUnitReport);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
 

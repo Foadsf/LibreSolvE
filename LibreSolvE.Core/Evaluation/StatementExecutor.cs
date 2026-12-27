@@ -69,6 +69,10 @@ public class StatementExecutor
     public IReadOnlyList<string> ExecutionErrors => _executionErrors;
     public SolveReport? LastSolveReport { get; private set; }
     public UnitCheckReport? LastUnitReport { get; private set; }
+
+    /// <summary>The unit check of an earlier run of the same table, reused while the number of equations is the same.</summary>
+    internal Tuple<int, UnitCheckReport>? EarlierUnitCheck { get; set; }
+    internal int ExpandedEquationCount { get; private set; }
     public IReadOnlyList<PlotData> CreatedPlots => _createdPlots;
     public LookupTableStore LookupTables
     {
@@ -231,7 +235,8 @@ public class StatementExecutor
         }
 
         // 7. Static bidirectional dimensional-homogeneity & scale check
-        LastUnitReport = UnitChecker.Check(_allExpandedEquations, _variableStore.GetAllUnits(), _functionRegistry.UnitSystem);
+        ExpandedEquationCount = _allExpandedEquations.Count;
+        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(_allExpandedEquations, _variableStore.GetAllUnits(), _functionRegistry.UnitSystem);
         // Propagate inferred canonical units onto previously unannotated variables
         foreach (var kvp in LastUnitReport.InferredUnits)
         {
@@ -343,7 +348,7 @@ public class StatementExecutor
                 double relRes = double.IsFinite(absRes) ? absRes / scale : double.NaN;
                 if (double.IsFinite(absRes) && absRes > maxRes) maxRes = absRes;
                 int blk = lineToBlock.TryGetValue(eq.Line, out int bi) ? bi : -1;
-                report.Residuals.Add(new EquationResidual(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", absRes, blk, relRes));
+                report.Residuals.Add(new EquationResidual(eq, absRes, blk, relRes));
             }
             catch (Exception caught) when (caught is not OperationCanceledException)
             {
