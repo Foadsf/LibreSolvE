@@ -1,7 +1,7 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.0.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.1.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
 **LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
@@ -33,7 +33,7 @@
 - **Engineering Analysis, Reports & Migration**:
   - Multi-variable N-D bounded Nelder-Mead Optimization (`--maximize` / `--minimize`), 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, and canonical `lse import-ris` converter for `Foadsf/engineeringsuite` `.ris` files
 - **Studio GUI (`lse-gui`) & Terminal Workbench (`lse-tui`)**:
-  - Desktop Studio GUI with Dark/Light Fluent themes, synchronized line-numbered equation editor, Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and interactive `Thermo/Pi` Property Lookup & Buckingham Pi Studio
+  - Desktop Studio GUI with clean Light-default Alabaster theme (optional Dark toggle), collapsible searchable examples sidebar, scroll-synchronized line-numbered editor with `+ Insert` flyout, Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and streamlined 5-tab workbench (`Solution`, `Plots`, `Math`, `Analyze`, `Thermo & Pi`)
   - Interactive Terminal Workbench (`lse-tui`) with Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
 
 ## Portable Monolithic Executables

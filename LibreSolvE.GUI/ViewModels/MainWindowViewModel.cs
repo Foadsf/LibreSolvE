@@ -44,11 +44,63 @@ public partial class MainWindowViewModel : ViewModelBase
 {
     private Window? _window;
     private string _filePath = "";
-    private bool _isDarkTheme = true;
+    private bool _isDarkTheme = false;
     private LseExecutionResult? _lastResult;
 
-    private string _statusText = "Ready — LibreSolvE Studio v1.0.0";
+    private string _statusText = "Ready";
     public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+
+    private bool _isSolving;
+    public bool IsSolving
+    {
+        get => _isSolving;
+        set { if (SetProperty(ref _isSolving, value)) OnPropertyChanged(nameof(SolveButtonLabel)); }
+    }
+    public string SolveButtonLabel => IsSolving ? "Solving..." : "▶ Solve";
+
+    private bool _isSidebarVisible = true;
+    public bool IsSidebarVisible { get => _isSidebarVisible; set => SetProperty(ref _isSidebarVisible, value); }
+
+    private int _selectedTabIndex;
+    public int SelectedTabIndex { get => _selectedTabIndex; set => SetProperty(ref _selectedTabIndex, value); }
+
+    public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
+
+    // Clean segmented sub-views (eliminates 9-tab bloat)
+    private bool _showFormattedMath = true;
+    public bool ShowFormattedMath { get => _showFormattedMath; set => SetProperty(ref _showFormattedMath, value); }
+    private bool _showBlocksMath;
+    public bool ShowBlocksMath { get => _showBlocksMath; set => SetProperty(ref _showBlocksMath, value); }
+    private bool _showIntegralMath;
+    public bool ShowIntegralMath { get => _showIntegralMath; set => SetProperty(ref _showIntegralMath, value); }
+
+    private bool _showSweepAnalyze = true;
+    public bool ShowSweepAnalyze { get => _showSweepAnalyze; set => SetProperty(ref _showSweepAnalyze, value); }
+    private bool _showOptAnalyze;
+    public bool ShowOptAnalyze { get => _showOptAnalyze; set => SetProperty(ref _showOptAnalyze, value); }
+    private bool _showUncAnalyze;
+    public bool ShowUncAnalyze { get => _showUncAnalyze; set => SetProperty(ref _showUncAnalyze, value); }
+
+    private bool _showThermoFluid = true;
+    public bool ShowThermoFluid { get => _showThermoFluid; set => SetProperty(ref _showThermoFluid, value); }
+    private bool _showThermoPi;
+    public bool ShowThermoPi { get => _showThermoPi; set => SetProperty(ref _showThermoPi, value); }
+
+    private string _piSummaryText = "";
+    public string PiSummaryText
+    {
+        get => _piSummaryText;
+        set { if (SetProperty(ref _piSummaryText, value)) OnPropertyChanged(nameof(HasPiSummary)); }
+    }
+    public bool HasPiSummary => !string.IsNullOrWhiteSpace(_piSummaryText);
+
+    private string _exampleSearchText = "";
+    public string ExampleSearchText
+    {
+        get => _exampleSearchText;
+        set { if (SetProperty(ref _exampleSearchText, value)) ApplyExampleFilter(); }
+    }
+    public ObservableCollection<ExampleItem> FilteredExamples { get; } = new();
 
     private string _kpiSummary = "Ready to solve";
     public string KpiSummary { get => _kpiSummary; set => SetProperty(ref _kpiSummary, value); }
@@ -72,7 +124,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _outputText = "";
     public string OutputText { get => _outputText; set => SetProperty(ref _outputText, value); }
 
-    private string _themeButtonLabel = "☀ Light";
+    private string _themeButtonLabel = "Dark";
     public string ThemeButtonLabel { get => _themeButtonLabel; set => SetProperty(ref _themeButtonLabel, value); }
 
     // Solver Selection
@@ -178,6 +230,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand RunCommand { get; }
     public ICommand CheckUnitsCommand { get; }
     public ICommand ToggleThemeCommand { get; }
+    public ICommand ToggleSidebarCommand { get; }
     public ICommand RunParametricCommand { get; }
     public ICommand RunOptimizeCommand { get; }
     public ICommand RunUncertaintyCommand { get; }
@@ -199,6 +252,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RunCommand = new RelayCommand(RunFile);
         CheckUnitsCommand = new RelayCommand(CheckUnits);
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
+        ToggleSidebarCommand = new RelayCommand(() => IsSidebarVisible = !IsSidebarVisible);
         RunParametricCommand = new RelayCommand(RunParametric);
         RunOptimizeCommand = new RelayCommand(RunOptimize);
         RunUncertaintyCommand = new RelayCommand(RunUncertainty);
@@ -263,7 +317,23 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 string fn = Path.GetFileName(f);
                 if (seen.Add(fn))
-                    Examples.Add(new ExampleItem(Path.GetFileNameWithoutExtension(f), "Disk Example", f, null));
+                    Examples.Add(new ExampleItem(Path.GetFileNameWithoutExtension(f), "Library", f, null));
+            }
+        }
+        ApplyExampleFilter();
+    }
+
+    private void ApplyExampleFilter()
+    {
+        FilteredExamples.Clear();
+        string q = (_exampleSearchText ?? "").Trim();
+        foreach (var ex in Examples)
+        {
+            if (string.IsNullOrEmpty(q)
+                || ex.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || ex.Category.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredExamples.Add(ex);
             }
         }
     }
@@ -303,7 +373,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _isDarkTheme = !_isDarkTheme;
         if (Application.Current != null)
             Application.Current.RequestedThemeVariant = _isDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
-        ThemeButtonLabel = _isDarkTheme ? "☀ Light" : "🌙 Dark";
+        ThemeButtonLabel = _isDarkTheme ? "Light" : "Dark";
         if (_lastResult != null) RebuildPlots(_lastResult, null);
     }
 
@@ -323,6 +393,7 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
         StatusText = "Solving...";
+        IsSolving = true;
         ErrorBanner = "";
 
         var opts = new LseRunOptions
@@ -364,39 +435,44 @@ public partial class MainWindowViewModel : ViewModelBase
                 SolutionVM.UpdateResults(res.Store);
                 IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
                 RebuildPlots(res, null);
+                IsSolving = false;
 
                 if (res.Succeeded)
                 {
                     ErrorBanner = "";
                     int blk = res.SolveReport?.BlockCount ?? 0;
                     double maxR = res.SolveReport?.MaxResidual ?? 0.0;
-                    string uStr = res.UnitReport?.IsConsistent == false ? $" • ⚠ {res.UnitReport.Issues.Count} unit issue(s)" : " • Units OK";
-                    KpiSummary = $"✓ Solved in {res.ElapsedMs:F2} ms • {blk} block(s) • Res {maxR:E2}{uStr}";
+                    string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
+                    KpiSummary = $"Solved in {res.ElapsedMs:F2} ms · {blk} block(s) · Res {maxR:E2}{uStr}";
                     StatusText = KpiSummary;
                     var outSb = new StringBuilder();
+                    var piSb = new StringBuilder();
                     outSb.AppendLine($"[SOLVED in {res.ElapsedMs:F2} ms]" + (res.AutoUnitsApplied ? "  [AUTO-UNITS SI]" : ""));
                     outSb.AppendLine($"Unit System: {res.UnitSystem}");
                     outSb.AppendLine($"Variables: {res.Store?.GetAllVariableNames().Count() ?? 0} | Tarjan Blocks: {blk} | Max Residual: {maxR:E3} | Integral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}");
                     foreach (var pi in res.BuckinghamPiResults)
                     {
-                        outSb.AppendLine($"\n=== BUCKINGHAM Π THEOREM (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) ===");
-                        outSb.AppendLine($"Active Dimensions: {string.Join(", ", pi.ActiveDimensions)}");
-                        outSb.AppendLine($"Repeating Basis:   {string.Join(", ", pi.RepeatingVariables)}");
-                        outSb.AppendLine($"Relation:          {pi.FunctionalRelation}");
+                        string hdr = $"Buckingham Π (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) · {pi.FunctionalRelation}";
+                        outSb.AppendLine($"\n{hdr}");
+                        piSb.AppendLine(hdr);
                         foreach (var g in pi.PiGroups)
                         {
                             string tag = g.RecognizedName != null ? $"  [{g.RecognizedName}]" : "";
                             string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
-                            outSb.AppendLine($"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}");
+                            string line = $"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}";
+                            outSb.AppendLine(line);
+                            piSb.AppendLine(line);
                         }
                     }
+                    PiSummaryText = piSb.ToString().Trim();
                     OutputText = outSb.ToString();
                 }
                 else
                 {
                     ErrorBanner = res.FailureMessage ?? "Execution failed.";
-                    KpiSummary = $"✗ {(res.ParseSucceeded ? "Solve Failed" : "Syntax Error")} ({res.ElapsedMs:F1} ms)";
+                    KpiSummary = $"{(res.ParseSucceeded ? "Solve Failed" : "Syntax Error")} ({res.ElapsedMs:F1} ms)";
                     StatusText = KpiSummary;
+                    PiSummaryText = "";
                     OutputText = $"[ERROR]\n{res.FailureMessage}";
                 }
             });
@@ -534,23 +610,37 @@ public partial class MainWindowViewModel : ViewModelBase
         else
         {
             plt.FigureBackground.Color = ScottPlot.Color.FromHex("#FFFFFF");
-            plt.DataBackground.Color = ScottPlot.Color.FromHex("#F8FAFC");
+            plt.DataBackground.Color = ScottPlot.Color.FromHex("#FAFBFD");
             plt.Axes.Color(ScottPlot.Color.FromHex("#1E293B"));
             plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#E2E8F0");
+            plt.Legend.BackgroundColor = ScottPlot.Color.FromHex("#FFFFFF");
+            plt.Legend.FontColor = ScottPlot.Color.FromHex("#0F172A");
+            plt.Legend.OutlineColor = ScottPlot.Color.FromHex("#CBD5E1");
         }
     }
 
-    private void RebuildPlots(LseExecutionResult? res, (ParametricTableResult Sweep, string YCol)? sweepPlot)
-    {
-        PlotViewModels.Clear();
-        var palette = new[]
+    private ScottPlot.Color[] GetPlotPalette() => _isDarkTheme
+        ? new[]
         {
             ScottPlot.Color.FromHex("#38BDF8"),
             ScottPlot.Color.FromHex("#34D399"),
             ScottPlot.Color.FromHex("#F59E0B"),
             ScottPlot.Color.FromHex("#F472B6"),
             ScottPlot.Color.FromHex("#A78BFA")
+        }
+        : new[]
+        {
+            ScottPlot.Color.FromHex("#123A63"),
+            ScottPlot.Color.FromHex("#0C7A6B"),
+            ScottPlot.Color.FromHex("#B86E18"),
+            ScottPlot.Color.FromHex("#2F5D8A"),
+            ScottPlot.Color.FromHex("#6D28D9")
         };
+
+    private void RebuildPlots(LseExecutionResult? res, (ParametricTableResult Sweep, string YCol)? sweepPlot)
+    {
+        PlotViewModels.Clear();
+        var palette = GetPlotPalette();
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
         {
@@ -656,6 +746,7 @@ public partial class MainWindowViewModel : ViewModelBase
             plt.Axes.AutoScale();
             PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "ODE Trajectory" });
         }
+        OnPropertyChanged(nameof(PlotsTabHeader));
     }
 
     private async Task OpenFileAsync()
@@ -784,14 +875,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 new LibreSolvE.Core.Properties.PropertyPlotDirectiveSpec(diag, SelectedFluid, new List<string>(), $"{SelectedFluid} {diag} Saturation Dome", null),
                 _lastResult?.Store ?? new VariableStore(), us);
             var plt = new Plot();
-            var palette = new[]
-            {
-                ScottPlot.Color.FromHex("#38BDF8"),
-                ScottPlot.Color.FromHex("#34D399"),
-                ScottPlot.Color.FromHex("#F59E0B"),
-                ScottPlot.Color.FromHex("#F472B6"),
-                ScottPlot.Color.FromHex("#A78BFA")
-            };
+            var palette = GetPlotPalette();
             int idx = 0;
             foreach (var s in pd.Series)
             {
@@ -804,7 +888,9 @@ public partial class MainWindowViewModel : ViewModelBase
             StylePlot(plt, pd.Settings.Title, pd.Settings.XLabel, pd.Settings.YLabel);
             plt.Axes.AutoScale();
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"{SelectedFluid} {diag}" });
-            StatusText = $"Generated {SelectedFluid} {diag} Property Diagram (open Plots tab).";
+            OnPropertyChanged(nameof(PlotsTabHeader));
+            SelectedTabIndex = 1;
+            StatusText = $"Generated {SelectedFluid} {diag} Property Diagram.";
         }
         catch (Exception ex)
         {

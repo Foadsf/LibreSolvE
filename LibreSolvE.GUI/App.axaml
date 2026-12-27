@@ -2,7 +2,69 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LibreSolvE.GUI.App"
              xmlns:local="using:LibreSolvE.GUI"
-             RequestedThemeVariant="Dark">
+             RequestedThemeVariant="Light">
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <!-- Default Light Studio Theme: Crisp Alabaster + Engineering Navy & Teal -->
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="WindowBg" Color="#F4F6F9" />
+                    <SolidColorBrush x:Key="SurfaceBg" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HeaderBg" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SidebarBg" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="GutterBg" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="CardAltBg" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="BorderHairline" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="TextPrimary" Color="#0F172A" />
+                    <SolidColorBrush x:Key="TextSecondary" Color="#475569" />
+                    <SolidColorBrush x:Key="TextMuted" Color="#64748B" />
+                    <SolidColorBrush x:Key="AccentPrimary" Color="#123A63" />
+                    <SolidColorBrush x:Key="AccentPrimaryHover" Color="#1D4E89" />
+                    <SolidColorBrush x:Key="AccentSecondary" Color="#0C7A6B" />
+                    <SolidColorBrush x:Key="AccentSoftBg" Color="#EFF6FF" />
+                    <SolidColorBrush x:Key="AccentSoftBorder" Color="#BFDBFE" />
+                    <SolidColorBrush x:Key="AccentSoftText" Color="#1E40AF" />
+                    <SolidColorBrush x:Key="ToolbarBtnHover" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="SegBg" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="WarnBg" Color="#FFFBEB" />
+                    <SolidColorBrush x:Key="WarnBorder" Color="#F59E0B" />
+                    <SolidColorBrush x:Key="WarnText" Color="#92400E" />
+                    <SolidColorBrush x:Key="ErrBg" Color="#FEF2F2" />
+                    <SolidColorBrush x:Key="ErrBorder" Color="#EF4444" />
+                    <SolidColorBrush x:Key="ErrText" Color="#991B1B" />
+                </ResourceDictionary>
+
+                <!-- Optional Dark Studio Theme -->
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="WindowBg" Color="#0B1120" />
+                    <SolidColorBrush x:Key="SurfaceBg" Color="#111827" />
+                    <SolidColorBrush x:Key="HeaderBg" Color="#0F172A" />
+                    <SolidColorBrush x:Key="SidebarBg" Color="#0F172A" />
+                    <SolidColorBrush x:Key="GutterBg" Color="#0B1120" />
+                    <SolidColorBrush x:Key="CardAltBg" Color="#1E293B" />
+                    <SolidColorBrush x:Key="BorderHairline" Color="#1E293B" />
+                    <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextSecondary" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="TextMuted" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="AccentPrimary" Color="#0EA5E9" />
+                    <SolidColorBrush x:Key="AccentPrimaryHover" Color="#0284C7" />
+                    <SolidColorBrush x:Key="AccentSecondary" Color="#34D399" />
+                    <SolidColorBrush x:Key="AccentSoftBg" Color="#1E293B" />
+                    <SolidColorBrush x:Key="AccentSoftBorder" Color="#334155" />
+                    <SolidColorBrush x:Key="AccentSoftText" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="ToolbarBtnHover" Color="#1E293B" />
+                    <SolidColorBrush x:Key="SegBg" Color="#1E293B" />
+                    <SolidColorBrush x:Key="WarnBg" Color="#451A03" />
+                    <SolidColorBrush x:Key="WarnBorder" Color="#D97706" />
+                    <SolidColorBrush x:Key="WarnText" Color="#FEF3C7" />
+                    <SolidColorBrush x:Key="ErrBg" Color="#450A0A" />
+                    <SolidColorBrush x:Key="ErrBorder" Color="#DC2626" />
+                    <SolidColorBrush x:Key="ErrText" Color="#FEE2E2" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
 
     <Application.DataTemplates>
         <local:ViewLocator/>
@@ -10,25 +72,78 @@
 
     <Application.Styles>
         <FluentTheme />
+
         <Style Selector="Button.accent">
-            <Setter Property="Background" Value="#0EA5E9" />
+            <Setter Property="Background" Value="{DynamicResource AccentPrimary}" />
             <Setter Property="Foreground" Value="#FFFFFF" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="14,7" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="14,6" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.accent /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentPrimary}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
         <Style Selector="Button.accent:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#0284C7" />
+            <Setter Property="Background" Value="{DynamicResource AccentPrimaryHover}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
-        <Style Selector="Button.toolbar">
+
+        <Style Selector="Button.ghost">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="BorderThickness" Value="0" />
             <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="10,6" />
+            <Setter Property="Padding" Value="9,5" />
             <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Cursor" Value="Hand" />
         </Style>
-        <Style Selector="Button.chip">
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="8,3" />
-            <Setter Property="FontSize" Value="11.5" />
+        <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        </Style>
+
+        <Style Selector="Button.subtle">
+            <Setter Property="Background" Value="{DynamicResource CardAltBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.subtle:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+        </Style>
+
+        <Style Selector="RadioButton.seg">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Padding" Value="12,5" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="PART_Border"
+                            Background="{TemplateBinding Background}"
+                            CornerRadius="{TemplateBinding CornerRadius}"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="RadioButton.seg:checked">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentPrimary}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
     </Application.Styles>
 </Application>

@@ -55,7 +55,7 @@ public class SolutionViewModel : ViewModelBase
                     FormattedSymbol = FormattedEquationRenderer.FormatIdent(name),
                     Value = val,
                     ValueFormatted = val.ToString("G8", CultureInfo.InvariantCulture),
-                    Units = string.IsNullOrEmpty(u) ? "—" : $"[{u}]",
+                    Units = string.IsNullOrEmpty(u) ? "-" : $"[{u}]",
                     Source = src
                 });
             }
@@ -66,7 +66,7 @@ public class SolutionViewModel : ViewModelBase
                     Name = kvp.Key,
                     FormattedSymbol = kvp.Key,
                     ValueFormatted = $"'{kvp.Value}'",
-                    Units = "—",
+                    Units = "-",
                     Source = "String"
                 });
             }
