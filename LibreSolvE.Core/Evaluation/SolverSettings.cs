@@ -6,14 +6,23 @@ namespace LibreSolvE.Core.Evaluation;
 
 public enum SolverType
 {
-    HybridNewton,       // Default: Tarjan SCC block decomposition + Damped Newton-Raphson / LM
+    HybridNewton,       // Default: Tarjan SCC block decomposition + Sparse/Dense Damped Newton-Raphson / LM
     LevenbergMarquardt, // Gradient-based LM
     NelderMead          // Derivative-free simplex method
+}
+
+public enum OdeIntegrationMethod
+{
+    Auto,   // Explicit RK45 with automatic stiffness detection -> L-stable Implicit BDF2
+    Rk45,   // Adaptive Dormand-Prince RK45
+    Rk4,    // Fixed-step classic RK4
+    Bdf2    // L-stable Implicit BDF1/BDF2 with sparse Newton-Raphson (ideal for stiff PDEs)
 }
 
 public class SolverSettings
 {
     public SolverType SolverType { get; set; } = SolverType.HybridNewton;
+    public OdeIntegrationMethod OdeMethod { get; set; } = OdeIntegrationMethod.Auto;
     public double Tolerance { get; set; } = 1e-9;
     public int MaxIterations { get; set; } = 1000;
 
@@ -57,6 +66,7 @@ public class SolverSettings
         var copy = new SolverSettings
         {
             SolverType = SolverType,
+            OdeMethod = OdeMethod,
             Tolerance = Tolerance,
             MaxIterations = MaxIterations
         };

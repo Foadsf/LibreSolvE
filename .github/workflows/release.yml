@@ -209,6 +209,12 @@ jobs:
           echo "--- CLI valid 1D Fin PDE (DUPLICATE arrays) ---"
           "$cli" -i examples/027_HeatTransfer1D_DuplicateArrays.lse -q
 
+          echo "--- CLI valid Burgers Nonlinear PDE (MOL + BDF2) ---"
+          "$cli" -i examples/031_BurgersNonlinearPDE_ColeHopf.lse -q
+
+          echo "--- CLI valid 2D Coupled Nonlinear Elliptic PDE (450 unknowns, SparseNewton-RCM) ---"
+          "$cli" -i examples/033_Coupled2DNonlinearEllipticPDE.lse -q
+
           echo "--- CLI negative gate (must reject ':=' at main scope) ---"
           printf 'x := 1\n' > /tmp/invalid_ees_test.lse
           set +e

@@ -109,9 +109,37 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
   (`Appendix_G.pdf` Eq. G-23) and `y = Integral(...)` for coupled multi-ODE/DAE systems.
 - Thermophysical property functions use canonical EES named keyword arguments:
   `Enthalpy(Water, T=100, P=101.325)` or `Enthalpy('R134a', T=T1, P=P1)`.
+- Newline statement termination matches EES Ch. 1: newlines terminate equations
+  at zero parenthesis/bracket depth after expression-ending tokens, while `&`
+  continues a line.
 
 ---
 
-## 8. License
+## 8. Systems of Non-Linear Partial Differential Equations (Canonical Superset)
+
+LibreSolvE solves systems of steady-state and transient non-linear PDEs through
+two unified, canonical pathways that share the same SparseNewton-RCM and
+L-stable Implicit BDF2 engines:
+
+1. **100% Pure EES Syntax (Zero Superset Directives)**:
+   - Steady-state 1D/2D/3D nonlinear elliptic PDEs via nested `DUPLICATE` loops
+     and multi-dimensional arrays (`T[i,j]`), solved with structural-sparsity
+     Jacobians and RCM bandwidth-reduced Banded LU / BiCGSTAB (`SparseLinearSolver`).
+   - Transient 1D/2D nonlinear parabolic/hyperbolic PDEs via Method of Lines
+     (`DUPLICATE` + `Integral(...)`) with `$IntegralTable t:dt, T[1..N]` range
+     expansion and automatic L-stable variable-step Implicit BDF1/BDF2 (zero CFL barrier).
+2. **Canonical Continuum PDE Superset (Comment-Channel `{$PDE}`, `{$BC}`, `{$IC}`)**:
+   - Declare 1D or 2D domains (`{$PDE domain x=[0,1] Nx=15, y=[0,1] Ny=15}`),
+     optional time integration (`{$PDE time t=[0,0.5] dt=0.05 method=BDF2}`),
+     Dirichlet/Neumann/Robin/periodic BCs (`{$BC ...}`), and initial conditions (`{$IC ...}`).
+   - Write coupled nonlinear PDEs directly with `PD(u, x)`, `PD(u, x, 2)`,
+     `PD(u, x, y)`, `PD(u, t)`, `PD_UPWIND(u, vel, x)`, `DIV(D, u, x)`,
+     `DIV_GRAD(D, u)`, and `LAP(u)`.
+   - `PdeDiscretizer` lowers continuum equations into pure canonical EES ASTs
+     with 2nd-order central/one-sided stencils and conservative FVM midpoint fluxes.
+
+---
+
+## 9. License
 
 **LGPL-3.0** (`LICENSE`).

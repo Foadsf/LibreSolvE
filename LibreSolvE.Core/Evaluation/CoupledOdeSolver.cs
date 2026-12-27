@@ -17,13 +17,14 @@ public sealed record IntegralStateSpec(
     ExpressionNode? InitialOffsetExpr);
 
 /// <summary>
-/// Simultaneous coupled multi-variable ODE/DAE integrator supporting:
+/// Simultaneous coupled multi-variable ODE/DAE/MOL-PDE integrator supporting:
 ///   - Classic 4th-order Runge-Kutta (RK4) for fixed step size
-///   - Dormand-Prince RK45 (5th-order embedded 4th-order) for adaptive step size
-///     honoring $IntegralAutoStep Vary=... Min=... Max=... Reduce=... Increase=...
-///   - Full DAE index-1 algebraic equation resolution at every RK stage
-///     (including implicit state equations like `dydt + 4*t*y = -2*t`)
-///   - $IntegralTable output with optional step interpolation.
+///   - Dormand-Prince RK45 (5th-order embedded 4th-order) for non-stiff adaptive ODEs
+///   - L-stable Variable-Step Implicit BDF1/BDF2 with Sparse Newton-Raphson + RCM Banded LU
+///     for stiff ODEs and 1D/2D Method-of-Lines (MOL) nonlinear PDE systems
+///   - Precompiled O(N) topological helper evaluation + transitive sparse dependency graph
+///   - Automatic stiffness detection (RK45 -> BDF2 handoff) and $IntegralAutoStep support
+///   - $IntegralTable output with uniform step interpolation.
 /// </summary>
 public sealed class CoupledOdeSolver
 {
@@ -34,12 +35,21 @@ public sealed class CoupledOdeSolver
     private readonly List<EquationNode> _helperEquations;
     private readonly Func<ExpressionNode, HashSet<string>> _collectVars;
 
+    // Precompiled fast evaluation plan (built once per Solve)
+    private List<(string Var, ExpressionNode Rhs)> _explicitPlan = new();
+    private List<EquationNode> _implicitEqs = new();
+    private List<string> _implicitUnknowns = new();
+    private int[][] _stateToAffectedHelpers = Array.Empty<int[]>();
+    private int[][] _stateToAffectedDerivs = Array.Empty<int[]>();
+    private bool _hasImplicitHelpers;
+
     // $IntegralAutoStep parameters
     public bool VaryStepSize { get; set; } = true;
     public int MinSteps { get; set; } = 50;
     public int MaxSteps { get; set; } = 5000;
     public double ReduceThreshold { get; set; } = 1e-4;
     public double IncreaseThreshold { get; set; } = 1e-6;
+    public string ActiveMethod { get; private set; } = "RK45";
 
     // Raw trajectory storage: independent var + all tracked variables
     public List<double> TimeHistory { get; } = new();
@@ -107,20 +117,8 @@ public sealed class CoupledOdeSolver
             }
         }
 
-        // Identify all helper unknown variables (solved at every RK stage)
-        var stateVarSet = new HashSet<string>(_states.Select(s => s.DependentVar), StringComparer.OrdinalIgnoreCase);
-        stateVarSet.Add(indVar);
-
-        var helperUnknowns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var eq in _helperEquations)
-        {
-            foreach (var v in _collectVars(eq.LeftHandSide).Concat(_collectVars(eq.RightHandSide)))
-            {
-                if (!stateVarSet.Contains(v) && !_store.IsExplicitlySet(v))
-                    helperUnknowns.Add(v);
-            }
-        }
-        var helperUnknownList = helperUnknowns.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+        // Precompile topological helper plan & sparse state->derivative dependency graph ONCE
+        BuildEvaluationPlan(indVar);
 
         // Prepare trajectory buffers
         TimeHistory.Clear();
@@ -132,99 +130,552 @@ public sealed class CoupledOdeSolver
             if (!Trajectory.ContainsKey(v)) Trajectory[v] = new List<double>();
 
         // Record initial point at t0
-        EvaluateDerivatives(indVar, t0, y, helperUnknownList);
+        EvaluateDerivatives(indVar, t0, y);
         RecordPoint(indVar, t0, y, allTracked);
 
         double span = t1 - t0;
         if (Math.Abs(span) < 1e-15)
         {
-            CommitFinalState(indVar, t1, y, helperUnknownList);
+            CommitFinalState(indVar, t1, y);
             return;
         }
 
         double dir = Math.Sign(span);
-        if (fixedDt > 0)
+        var mode = _solverSettings.OdeMethod;
+
+        if (mode == OdeIntegrationMethod.Bdf2 ||
+            (mode == OdeIntegrationMethod.Auto && n >= 8 && fixedDt <= 0))
         {
-            // Classic RK4 with exact fixed step
-            double dt = dir * Math.Abs(fixedDt);
-            double t = t0;
-            int guard = 0;
-            while (dir * (t1 - t) > 1e-12 && ++guard <= 200_000)
-            {
-                if (dir * (t + dt - t1) > 0) dt = t1 - t;
-                y = StepRk4(indVar, t, y, dt, helperUnknownList);
-                t += dt;
-                EvaluateDerivatives(indVar, t, y, helperUnknownList);
-                RecordPoint(indVar, t, y, allTracked);
-            }
+            ActiveMethod = "BDF2-Sparse";
+            y = IntegrateImplicitBdf2(indVar, t0, t1, y, fixedDt, allTracked);
+        }
+        else if (fixedDt > 0 && mode != OdeIntegrationMethod.Rk45)
+        {
+            ActiveMethod = "RK4";
+            y = IntegrateFixedRk4(indVar, t0, t1, y, dir * Math.Abs(fixedDt), allTracked);
         }
         else
         {
-            // Adaptive Dormand-Prince RK45
-            double hMin = Math.Abs(span) / Math.Max(MaxSteps, 200);
-            double hMax = Math.Abs(span) / Math.Max(MinSteps, 10);
-            double h = Math.Clamp(Math.Abs(span) / Math.Max(MinSteps, 100), hMin, hMax);
-            double tol = Math.Clamp(ReduceThreshold, 1e-10, 1e-2);
-            double t = t0;
-            int steps = 0;
-            int maxAllowed = Math.Max(MaxSteps * 2, 10_000);
-
-            var k1 = EvaluateDerivatives(indVar, t, y, helperUnknownList);
-
-            while (dir * (t1 - t) > 1e-12 && steps < maxAllowed)
+            ActiveMethod = "RK45";
+            var (yOut, tReached, fellBackStiff) = IntegrateDormandPrince(indVar, t0, t1, y, allTracked, allowStiffHandoff: mode == OdeIntegrationMethod.Auto);
+            y = yOut;
+            if (fellBackStiff && dir * (t1 - tReached) > 1e-12)
             {
-                double stepH = Math.Min(h, Math.Abs(t1 - t)) * dir;
-                var (y5, y4, k7) = StepDormandPrince(indVar, t, y, k1, stepH, helperUnknownList);
+                ActiveMethod = "RK45->BDF2-Sparse";
+                y = IntegrateImplicitBdf2(indVar, tReached, t1, y, 0.0, allTracked);
+            }
+        }
 
-                // Scaled RMS error norm
-                double errSq = 0.0;
-                for (int i = 0; i < n; i++)
+        CommitFinalState(indVar, t1, y);
+    }
+
+    private void BuildEvaluationPlan(string indVar)
+    {
+        int n = _states.Count;
+        var stateVarIndex = new Dictionary<string, int>(n, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < n; i++) stateVarIndex[_states[i].DependentVar] = i;
+
+        var stateVarSet = new HashSet<string>(stateVarIndex.Keys, StringComparer.OrdinalIgnoreCase) { indVar };
+        var helperUnknowns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var eq in _helperEquations)
+        {
+            foreach (var v in _collectVars(eq.LeftHandSide).Concat(_collectVars(eq.RightHandSide)))
+            {
+                if (!stateVarSet.Contains(v) && !_store.IsExplicitlySet(v))
+                    helperUnknowns.Add(v);
+            }
+        }
+
+        // Topological sort of explicit helper equations once
+        _explicitPlan = new List<(string Var, ExpressionNode Rhs)>();
+        var remainingEqs = new List<EquationNode>(_helperEquations);
+        var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool progress = true;
+        while (progress && remainingEqs.Count > 0)
+        {
+            progress = false;
+            for (int i = remainingEqs.Count - 1; i >= 0; i--)
+            {
+                var eq = remainingEqs[i];
+                if (eq.LeftHandSide is VariableNode lv &&
+                    helperUnknowns.Contains(lv.Name) &&
+                    !resolved.Contains(lv.Name))
                 {
-                    double sc = tol * Math.Max(1.0, Math.Max(Math.Abs(y[i]), Math.Abs(y5[i])));
-                    double d = (y5[i] - y4[i]) / sc;
-                    errSq += d * d;
-                }
-                double err = Math.Sqrt(errSq / n);
-
-                if (err <= 1.0 || Math.Abs(stepH) <= hMin * 1.05 || !VaryStepSize)
-                {
-                    t += stepH;
-                    y = y5;
-                    k1 = k7;
-                    steps++;
-                    EvaluateDerivatives(indVar, t, y, helperUnknownList);
-                    RecordPoint(indVar, t, y, allTracked);
-
-                    if (VaryStepSize)
+                    var rhsVars = _collectVars(eq.RightHandSide);
+                    if (!rhsVars.Any(v => helperUnknowns.Contains(v) && !resolved.Contains(v)))
                     {
-                        double factor = err < 1e-12 ? 2.0 : 0.9 * Math.Pow(err, -0.2);
-                        h = Math.Clamp(Math.Abs(stepH) * Math.Clamp(factor, 0.25, 2.5), hMin, hMax);
+                        _explicitPlan.Add((lv.Name, eq.RightHandSide));
+                        resolved.Add(lv.Name);
+                        remainingEqs.RemoveAt(i);
+                        progress = true;
+                    }
+                }
+            }
+        }
+
+        _implicitEqs = remainingEqs;
+        _implicitUnknowns = helperUnknowns.Where(u => !resolved.Contains(u))
+            .OrderBy(u => u, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _hasImplicitHelpers = _implicitEqs.Count > 0 && _implicitUnknowns.Count > 0;
+
+        // Build transitive sparse dependency graph: which helpers and which state derivatives depend on y[j]?
+        var helperDepsOnState = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
+        var stateHelpers = new List<int>[n];
+        for (int j = 0; j < n; j++) stateHelpers[j] = new List<int>();
+
+        for (int hIdx = 0; hIdx < _explicitPlan.Count; hIdx++)
+        {
+            var (hVar, rhs) = _explicitPlan[hIdx];
+            var deps = new HashSet<int>();
+            foreach (var v in _collectVars(rhs))
+            {
+                if (stateVarIndex.TryGetValue(v, out int sIdx)) deps.Add(sIdx);
+                else if (helperDepsOnState.TryGetValue(v, out var inherited)) deps.UnionWith(inherited);
+            }
+            helperDepsOnState[hVar] = deps;
+            foreach (int sIdx in deps) stateHelpers[sIdx].Add(hIdx);
+        }
+
+        var stateDerivs = new HashSet<int>[n];
+        for (int j = 0; j < n; j++) stateDerivs[j] = new HashSet<int>();
+
+        for (int i = 0; i < n; i++)
+        {
+            var integrandVars = _collectVars(_states[i].Integrand);
+            if (_hasImplicitHelpers)
+            {
+                // Conservative: implicit DAE helpers can couple all states
+                for (int j = 0; j < n; j++) stateDerivs[j].Add(i);
+                continue;
+            }
+
+            foreach (var v in integrandVars)
+            {
+                if (stateVarIndex.TryGetValue(v, out int depIdx)) stateDerivs[depIdx].Add(i);
+                else if (helperDepsOnState.TryGetValue(v, out var inherited))
+                    foreach (int inhIdx in inherited) stateDerivs[inhIdx].Add(i);
+            }
+        }
+
+        _stateToAffectedHelpers = new int[n][];
+        _stateToAffectedDerivs = new int[n][];
+        for (int j = 0; j < n; j++)
+        {
+            _stateToAffectedHelpers[j] = stateHelpers[j].ToArray();
+            _stateToAffectedDerivs[j] = stateDerivs[j].OrderBy(x => x).ToArray();
+        }
+    }
+
+    private double[] IntegrateFixedRk4(string indVar, double t0, double t1, double[] y, double dt, HashSet<string> allTracked)
+    {
+        double dir = Math.Sign(t1 - t0);
+        double t = t0;
+        int guard = 0;
+        while (dir * (t1 - t) > 1e-12 && ++guard <= 200_000)
+        {
+            if (dir * (t + dt - t1) > 0) dt = t1 - t;
+            y = StepRk4(indVar, t, y, dt);
+            t += dt;
+            EvaluateDerivatives(indVar, t, y);
+            RecordPoint(indVar, t, y, allTracked);
+        }
+        return y;
+    }
+
+    private (double[] y, double tReached, bool stiffFallback) IntegrateDormandPrince(
+        string indVar, double t0, double t1, double[] y, HashSet<string> allTracked, bool allowStiffHandoff)
+    {
+        int n = y.Length;
+        double span = t1 - t0;
+        double dir = Math.Sign(span);
+        double hMin = Math.Abs(span) / Math.Max(MaxSteps, 500);
+        double hMax = Math.Abs(span) / Math.Max(MinSteps, 10);
+        double h = Math.Clamp(Math.Abs(span) / Math.Max(MinSteps, 100), hMin, hMax);
+        double tol = Math.Clamp(ReduceThreshold, 1e-10, 1e-2);
+        double t = t0;
+        int steps = 0;
+        int consecutiveRejects = 0;
+        int totalRejects = 0;
+        int maxAllowed = Math.Max(MaxSteps * 2, 10_000);
+
+        var k1 = EvaluateDerivatives(indVar, t, y);
+
+        while (dir * (t1 - t) > 1e-12 && steps < maxAllowed)
+        {
+            double stepH = Math.Min(h, Math.Abs(t1 - t)) * dir;
+            var (y5, y4, k7) = StepDormandPrince(indVar, t, y, k1, stepH);
+
+            double errSq = 0.0;
+            bool finite = true;
+            for (int i = 0; i < n; i++)
+            {
+                if (!double.IsFinite(y5[i]) || !double.IsFinite(y4[i])) { finite = false; break; }
+                double sc = tol * Math.Max(1.0, Math.Max(Math.Abs(y[i]), Math.Abs(y5[i])));
+                double d = (y5[i] - y4[i]) / sc;
+                errSq += d * d;
+            }
+            double err = finite ? Math.Sqrt(errSq / n) : double.PositiveInfinity;
+
+            if (finite && (err <= 1.0 || Math.Abs(stepH) <= hMin * 1.05 || !VaryStepSize))
+            {
+                t += stepH;
+                y = y5;
+                k1 = k7;
+                steps++;
+                consecutiveRejects = 0;
+                EvaluateDerivatives(indVar, t, y);
+                RecordPoint(indVar, t, y, allTracked);
+
+                if (VaryStepSize)
+                {
+                    double factor = err < 1e-12 ? 2.0 : 0.9 * Math.Pow(err, -0.2);
+                    h = Math.Clamp(Math.Abs(stepH) * Math.Clamp(factor, 0.25, 2.5), hMin, hMax);
+                }
+            }
+            else
+            {
+                consecutiveRejects++;
+                totalRejects++;
+                if (allowStiffHandoff && (consecutiveRejects >= 10 || (totalRejects >= 40 && Math.Abs(stepH) < Math.Abs(span) / 400.0)))
+                {
+                    return (y, t, true);
+                }
+                double factor = double.IsFinite(err) ? Math.Clamp(0.9 * Math.Pow(err, -0.25), 0.1, 0.5) : 0.2;
+                h = Math.Max(hMin, Math.Abs(stepH) * factor);
+            }
+        }
+
+        return (y, t, false);
+    }
+
+    /// <summary>
+    /// L-stable Adaptive Variable-Step Implicit BDF1/BDF2 integrator with Sparse Newton-Raphson.
+    /// Completely eliminates the O(dx^2) diffusive CFL barrier on 1D/2D nonlinear PDE Method-of-Lines systems.
+    /// </summary>
+    private double[] IntegrateImplicitBdf2(
+        string indVar, double t0, double t1, double[] y, double fixedDt, HashSet<string> allTracked)
+    {
+        int n = y.Length;
+        double span = t1 - t0;
+        double dir = Math.Sign(span);
+        double absSpan = Math.Abs(span);
+        double tol = Math.Clamp(ReduceThreshold, 1e-8, 1e-2);
+        double hMin = absSpan / Math.Max(MaxSteps * 20, 100_000);
+        double hMax = fixedDt > 0 ? Math.Abs(fixedDt) : absSpan / Math.Max(MinSteps, 20);
+        double h = fixedDt > 0
+            ? Math.Abs(fixedDt)
+            : Math.Clamp(absSpan / Math.Max(MinSteps * 2, 100), hMin, hMax);
+
+        double t = t0;
+        double[] yCurr = (double[])y.Clone();
+        double[]? yPrev = null;
+        double hPrev = 0.0;
+        var fCurr = EvaluateDerivatives(indVar, t, yCurr);
+
+        int steps = 0;
+        int maxStepsTotal = Math.Max(MaxSteps * 4, 20_000);
+
+        while (dir * (t1 - t) > 1e-12 && steps < maxStepsTotal)
+        {
+            double stepMag = Math.Min(h, Math.Abs(t1 - t));
+            double stepH = stepMag * dir;
+            double tNext = t + stepH;
+            bool useBdf2 = yPrev != null && hPrev > 0;
+
+            // Variable-step BDF coefficients:
+            //   BDF1: yNext - yCurr - h * f(tNext, yNext) = 0
+            //   BDF2: yNext + c1*yCurr + c2*yPrev - beta*h * f(tNext, yNext) = 0
+            double beta, c1, c2;
+            if (!useBdf2)
+            {
+                beta = 1.0;
+                c1 = -1.0;
+                c2 = 0.0;
+            }
+            else
+            {
+                double rho = stepMag / hPrev;
+                double a0 = (1.0 + 2.0 * rho) / (1.0 + rho);
+                double a1 = -(1.0 + rho);
+                double a2 = (rho * rho) / (1.0 + rho);
+                beta = 1.0 / a0;
+                c1 = a1 / a0;
+                c2 = a2 / a0;
+            }
+
+            // Predictor guess (2nd-order linear extrapolation when BDF2, Euler when BDF1)
+            var yPred = new double[n];
+            if (useBdf2 && yPrev != null)
+            {
+                double r = stepMag / hPrev;
+                for (int i = 0; i < n; i++)
+                    yPred[i] = yCurr[i] + r * (yCurr[i] - yPrev[i]);
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                    yPred[i] = yCurr[i] + stepH * fCurr[i];
+            }
+
+            // Solve nonlinear implicit step: G(yNext) = yNext + histTerm - beta * stepH * f(tNext, yNext) = 0
+            var histTerm = new double[n];
+            for (int i = 0; i < n; i++)
+                histTerm[i] = c1 * yCurr[i] + (yPrev != null ? c2 * yPrev[i] : 0.0);
+
+            var (converged, yNext, fNext, newtonIters) = SolveImplicitNewtonStep(
+                indVar, tNext, yPred, histTerm, beta * stepH, tol);
+
+            if (!converged)
+            {
+                if (stepMag <= hMin * 1.1)
+                {
+                    // Last-resort BDF1 fallback from yCurr
+                    var hist1 = new double[n];
+                    for (int i = 0; i < n; i++) hist1[i] = -yCurr[i];
+                    (converged, yNext, fNext, newtonIters) = SolveImplicitNewtonStep(
+                        indVar, tNext, yCurr, hist1, stepH, Math.Max(tol, 1e-4));
+                    if (!converged)
+                    {
+                        throw new InvalidOperationException(
+                            $"Implicit BDF2 failed to converge at {indVar}={tNext:G6} even at minimum step size {stepMag:G4}.");
                     }
                 }
                 else
                 {
-                    double factor = Math.Clamp(0.9 * Math.Pow(err, -0.25), 0.1, 0.5);
-                    h = Math.Max(hMin, Math.Abs(stepH) * factor);
+                    h = Math.Max(hMin, stepMag * 0.4);
+                    continue;
                 }
+            }
+
+            // Adaptive step-size error estimate (Milne / predictor-corrector LTE estimate)
+            double err = 0.0;
+            if (fixedDt <= 0 && VaryStepSize && useBdf2)
+            {
+                double rho = stepMag / hPrev;
+                double lteScale = rho / (3.0 * (1.0 + rho));
+                double errSq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double sc = tol * Math.Max(1.0, Math.Max(Math.Abs(yCurr[i]), Math.Abs(yNext[i])));
+                    double d = lteScale * (yNext[i] - yPred[i]) / sc;
+                    errSq += d * d;
+                }
+                err = Math.Sqrt(errSq / n);
+
+                if (err > 1.5 && stepMag > hMin * 1.1)
+                {
+                    double shrink = Math.Clamp(0.85 * Math.Pow(err, -1.0 / 3.0), 0.2, 0.6);
+                    h = Math.Max(hMin, stepMag * shrink);
+                    continue;
+                }
+            }
+
+            // Accept step
+            yPrev = yCurr;
+            hPrev = stepMag;
+            yCurr = yNext;
+            fCurr = fNext;
+            t = tNext;
+            steps++;
+
+            EvaluateDerivatives(indVar, t, yCurr);
+            RecordPoint(indVar, t, yCurr, allTracked);
+
+            if (fixedDt <= 0 && VaryStepSize)
+            {
+                double factor;
+                if (!useBdf2)
+                    factor = newtonIters <= 4 ? 1.5 : 1.0;
+                else if (err < 1e-9)
+                    factor = 2.0;
+                else
+                    factor = Math.Clamp(0.9 * Math.Pow(err, -1.0 / 3.0), 0.4, newtonIters <= 5 ? 2.0 : 1.2);
+                h = Math.Clamp(stepMag * factor, hMin, hMax);
             }
         }
 
-        CommitFinalState(indVar, t1, y, helperUnknownList);
+        return yCurr;
     }
 
-    private double[] StepRk4(string indVar, double t, double[] y, double dt, List<string> helperUnknowns)
+    private (bool Converged, double[] Y, double[] F, int Iterations) SolveImplicitNewtonStep(
+        string indVar,
+        double tNext,
+        double[] yInit,
+        double[] histTerm,
+        double betaH,
+        double odeTol)
+    {
+        int n = yInit.Length;
+        var y = (double[])yInit.Clone();
+        var g = new double[n];
+        double newtonTol = Math.Min(odeTol * 0.05, 1e-9);
+        int maxNewton = 18;
+
+        var f = EvaluateDerivatives(indVar, tNext, y);
+        double maxG = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            g[i] = y[i] + histTerm[i] - betaH * f[i];
+            if (!double.IsFinite(g[i])) return (false, y, f, 0);
+            double ag = Math.Abs(g[i]);
+            if (ag > maxG) maxG = ag;
+        }
+        if (maxG <= newtonTol) return (true, y, f, 0);
+
+        for (int iter = 1; iter <= maxNewton; iter++)
+        {
+            // Assemble sparse Newton matrix M = I - betaH * (df/dy)
+            var entries = AssembleSparseImplicitJacobian(indVar, tNext, y, f, betaH);
+            var rhs = new double[n];
+            for (int i = 0; i < n; i++) rhs[i] = -g[i];
+
+            var dy = SparseLinearSolver.Solve(n, entries, rhs);
+            if (dy == null)
+                dy = SparseLinearSolver.Solve(n, entries, rhs, 1e-3);
+            if (dy == null)
+                return (false, y, f, iter);
+
+            // Backtracking line search to guarantee monotone residual drop
+            double alpha = 1.0;
+            bool accepted = false;
+            var yCand = new double[n];
+            double[] fCand = f;
+            double candMaxG = double.PositiveInfinity;
+
+            for (int ls = 0; ls < 8; ls++)
+            {
+                for (int i = 0; i < n; i++) yCand[i] = y[i] + alpha * dy[i];
+                fCand = EvaluateDerivatives(indVar, tNext, yCand);
+                candMaxG = 0.0;
+                bool ok = true;
+                for (int i = 0; i < n; i++)
+                {
+                    double gi = yCand[i] + histTerm[i] - betaH * fCand[i];
+                    if (!double.IsFinite(gi)) { ok = false; break; }
+                    g[i] = gi;
+                    double ag = Math.Abs(gi);
+                    if (ag > candMaxG) candMaxG = ag;
+                }
+                if (ok && (candMaxG < maxG * 0.999 || candMaxG <= newtonTol))
+                {
+                    accepted = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+
+            if (!accepted) return (false, y, f, iter);
+
+            y = yCand;
+            f = fCand;
+            maxG = candMaxG;
+
+            double maxDy = 0.0, maxY = 1.0;
+            for (int i = 0; i < n; i++)
+            {
+                maxDy = Math.Max(maxDy, Math.Abs(alpha * dy[i]));
+                maxY = Math.Max(maxY, Math.Abs(y[i]));
+            }
+
+            if (maxG <= newtonTol || (maxDy <= newtonTol * maxY && maxG <= Math.Max(newtonTol * 100, 1e-6)))
+                return (true, y, f, iter);
+        }
+
+        return (maxG <= Math.Max(odeTol * 0.25, 1e-5), y, f, maxNewton);
+    }
+
+    private List<SparseLinearSolver.SparseEntry> AssembleSparseImplicitJacobian(
+        string indVar, double t, double[] y, double[] f0, double betaH)
     {
         int n = y.Length;
-        var k1 = EvaluateDerivatives(indVar, t, y, helperUnknowns);
+        var entries = new List<SparseLinearSolver.SparseEntry>(n * 7);
+
+        // Ensure store is synced at base state (t, y)
+        EvaluateDerivatives(indVar, t, y);
+
+        if (_hasImplicitHelpers)
+        {
+            // Conservative full column evaluation when implicit algebraic helpers exist
+            var yPert = (double[])y.Clone();
+            for (int j = 0; j < n; j++)
+            {
+                double yj = y[j];
+                double eps = Math.Max(1e-7, 1e-6 * Math.Abs(yj));
+                yPert[j] = yj + eps;
+                var fp = EvaluateDerivatives(indVar, t, yPert);
+                yPert[j] = yj;
+                for (int i = 0; i < n; i++)
+                {
+                    double df = (fp[i] - f0[i]) / eps;
+                    double mVal = (i == j ? 1.0 : 0.0) - betaH * df;
+                    if (i == j || Math.Abs(mVal) > 1e-15)
+                        entries.Add(new SparseLinearSolver.SparseEntry(i, j, mVal));
+                }
+            }
+            return entries;
+        }
+
+        // Fast sparse perturbation: only re-evaluate helpers & derivatives downstream of y[j]!
+        var savedHelperVals = new double[_explicitPlan.Count];
+        for (int hIdx = 0; hIdx < _explicitPlan.Count; hIdx++)
+            savedHelperVals[hIdx] = _store.GetVariable(_explicitPlan[hIdx].Var);
+
+        for (int j = 0; j < n; j++)
+        {
+            double yj = y[j];
+            double eps = Math.Max(1e-7, 1e-6 * Math.Abs(yj));
+            var affectedHelpers = _stateToAffectedHelpers[j];
+            var affectedDerivs = _stateToAffectedDerivs[j];
+
+            _store.SetSolvedVariable(_states[j].DependentVar, yj + eps);
+            for (int k = 0; k < affectedHelpers.Length; k++)
+            {
+                int hIdx = affectedHelpers[k];
+                double hv = _evaluator.Evaluate(_explicitPlan[hIdx].Rhs);
+                _store.SetSolvedVariable(_explicitPlan[hIdx].Var, hv);
+            }
+
+            bool diagWritten = false;
+            for (int k = 0; k < affectedDerivs.Length; k++)
+            {
+                int row = affectedDerivs[k];
+                double fp = _evaluator.Evaluate(_states[row].Integrand);
+                double df = (fp - f0[row]) / eps;
+                double mVal = (row == j ? 1.0 : 0.0) - betaH * df;
+                if (row == j) diagWritten = true;
+                if (row == j || Math.Abs(mVal) > 1e-15)
+                    entries.Add(new SparseLinearSolver.SparseEntry(row, j, mVal));
+            }
+            if (!diagWritten)
+                entries.Add(new SparseLinearSolver.SparseEntry(j, j, 1.0));
+
+            // Restore y[j] and affected helper values
+            _store.SetSolvedVariable(_states[j].DependentVar, yj);
+            for (int k = 0; k < affectedHelpers.Length; k++)
+            {
+                int hIdx = affectedHelpers[k];
+                _store.SetSolvedVariable(_explicitPlan[hIdx].Var, savedHelperVals[hIdx]);
+            }
+        }
+
+        return entries;
+    }
+
+    private double[] StepRk4(string indVar, double t, double[] y, double dt)
+    {
+        int n = y.Length;
+        var k1 = EvaluateDerivatives(indVar, t, y);
         var y2 = new double[n];
         for (int i = 0; i < n; i++) y2[i] = y[i] + 0.5 * dt * k1[i];
-        var k2 = EvaluateDerivatives(indVar, t + 0.5 * dt, y2, helperUnknowns);
+        var k2 = EvaluateDerivatives(indVar, t + 0.5 * dt, y2);
         var y3 = new double[n];
         for (int i = 0; i < n; i++) y3[i] = y[i] + 0.5 * dt * k2[i];
-        var k3 = EvaluateDerivatives(indVar, t + 0.5 * dt, y3, helperUnknowns);
+        var k3 = EvaluateDerivatives(indVar, t + 0.5 * dt, y3);
         var y4 = new double[n];
         for (int i = 0; i < n; i++) y4[i] = y[i] + dt * k3[i];
-        var k4 = EvaluateDerivatives(indVar, t + dt, y4, helperUnknowns);
+        var k4 = EvaluateDerivatives(indVar, t + dt, y4);
 
         var yNext = new double[n];
         for (int i = 0; i < n; i++)
@@ -233,40 +684,32 @@ public sealed class CoupledOdeSolver
     }
 
     private (double[] y5, double[] y4, double[] k7) StepDormandPrince(
-        string indVar, double t, double[] y, double[] k1, double h, List<string> helperUnknowns)
+        string indVar, double t, double[] y, double[] k1, double h)
     {
         int n = y.Length;
         var yt = new double[n];
 
-        // Stage 2
         for (int i = 0; i < n; i++) yt[i] = y[i] + h * (1.0 / 5.0 * k1[i]);
-        var k2 = EvaluateDerivatives(indVar, t + h / 5.0, yt, helperUnknowns);
+        var k2 = EvaluateDerivatives(indVar, t + h / 5.0, yt);
 
-        // Stage 3
         for (int i = 0; i < n; i++) yt[i] = y[i] + h * (3.0 / 40.0 * k1[i] + 9.0 / 40.0 * k2[i]);
-        var k3 = EvaluateDerivatives(indVar, t + 3.0 / 10.0 * h, yt, helperUnknowns);
+        var k3 = EvaluateDerivatives(indVar, t + 3.0 / 10.0 * h, yt);
 
-        // Stage 4
         for (int i = 0; i < n; i++) yt[i] = y[i] + h * (44.0 / 45.0 * k1[i] - 56.0 / 15.0 * k2[i] + 32.0 / 9.0 * k3[i]);
-        var k4 = EvaluateDerivatives(indVar, t + 4.0 / 5.0 * h, yt, helperUnknowns);
+        var k4 = EvaluateDerivatives(indVar, t + 4.0 / 5.0 * h, yt);
 
-        // Stage 5
         for (int i = 0; i < n; i++) yt[i] = y[i] + h * (19372.0 / 6561.0 * k1[i] - 25360.0 / 2187.0 * k2[i] + 64448.0 / 6561.0 * k3[i] - 212.0 / 729.0 * k4[i]);
-        var k5 = EvaluateDerivatives(indVar, t + 8.0 / 9.0 * h, yt, helperUnknowns);
+        var k5 = EvaluateDerivatives(indVar, t + 8.0 / 9.0 * h, yt);
 
-        // Stage 6
         for (int i = 0; i < n; i++) yt[i] = y[i] + h * (9017.0 / 3168.0 * k1[i] - 355.0 / 33.0 * k2[i] + 46732.0 / 5247.0 * k3[i] + 49.0 / 176.0 * k4[i] - 5103.0 / 18656.0 * k5[i]);
-        var k6 = EvaluateDerivatives(indVar, t + h, yt, helperUnknowns);
+        var k6 = EvaluateDerivatives(indVar, t + h, yt);
 
-        // 5th-order solution
         var y5 = new double[n];
         for (int i = 0; i < n; i++)
             y5[i] = y[i] + h * (35.0 / 384.0 * k1[i] + 500.0 / 1113.0 * k3[i] + 125.0 / 192.0 * k4[i] - 2187.0 / 6784.0 * k5[i] + 11.0 / 84.0 * k6[i]);
 
-        // Stage 7 (FSAL)
-        var k7 = EvaluateDerivatives(indVar, t + h, y5, helperUnknowns);
+        var k7 = EvaluateDerivatives(indVar, t + h, y5);
 
-        // 4th-order embedded estimate
         var y4 = new double[n];
         for (int i = 0; i < n; i++)
             y4[i] = y[i] + h * (5179.0 / 57600.0 * k1[i] + 7571.0 / 16695.0 * k3[i] + 393.0 / 640.0 * k4[i] - 92097.0 / 339200.0 * k5[i] + 187.0 / 2100.0 * k6[i] + 1.0 / 40.0 * k7[i]);
@@ -274,53 +717,24 @@ public sealed class CoupledOdeSolver
         return (y5, y4, k7);
     }
 
-    private double[] EvaluateDerivatives(string indVar, double t, double[] y, List<string> helperUnknowns)
+    private double[] EvaluateDerivatives(string indVar, double t, double[] y)
     {
         _store.SetSolvedVariable(indVar, t);
         for (int i = 0; i < _states.Count; i++)
             _store.SetSolvedVariable(_states[i].DependentVar, y[i]);
 
-        // Solve algebraic helper equations for this stage (fast O(1) direct pass + Tarjan fallback for implicit DAE)
-        if (_helperEquations.Count > 0 && helperUnknowns.Count > 0)
+        // Precompiled O(N) explicit topological evaluation
+        for (int i = 0; i < _explicitPlan.Count; i++)
         {
-            var remainingEqs = new List<EquationNode>(_helperEquations);
-            var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            double val = _evaluator.Evaluate(_explicitPlan[i].Rhs);
+            _store.SetSolvedVariable(_explicitPlan[i].Var, val);
+        }
 
-            // Fast explicit topological sweep
-            bool progress = true;
-            while (progress && remainingEqs.Count > 0)
-            {
-                progress = false;
-                for (int i = remainingEqs.Count - 1; i >= 0; i--)
-                {
-                    var eq = remainingEqs[i];
-                    if (eq.LeftHandSide is VariableNode lv &&
-                        helperUnknowns.Contains(lv.Name, StringComparer.OrdinalIgnoreCase) &&
-                        !resolved.Contains(lv.Name))
-                    {
-                        var rhsVars = _collectVars(eq.RightHandSide);
-                        if (!rhsVars.Any(v => helperUnknowns.Contains(v, StringComparer.OrdinalIgnoreCase) && !resolved.Contains(v)))
-                        {
-                            double val = _evaluator.Evaluate(eq.RightHandSide);
-                            _store.SetSolvedVariable(lv.Name, val);
-                            resolved.Add(lv.Name);
-                            remainingEqs.RemoveAt(i);
-                            progress = true;
-                        }
-                    }
-                }
-            }
-
-            // Implicit helper equations (e.g., `dydt + 4*t*y = -2*t`)
-            if (remainingEqs.Count > 0)
-            {
-                var remUnknowns = helperUnknowns.Where(u => !resolved.Contains(u)).ToList();
-                if (remUnknowns.Count > 0)
-                {
-                    var subSolver = new TarjanBlockSolver(_store, _evaluator, _solverSettings);
-                    subSolver.Solve(remainingEqs, remUnknowns, _collectVars);
-                }
-            }
+        // Implicit DAE algebraic helpers (if any)
+        if (_hasImplicitHelpers)
+        {
+            var subSolver = new TarjanBlockSolver(_store, _evaluator, _solverSettings);
+            subSolver.Solve(_implicitEqs, _implicitUnknowns, _collectVars);
         }
 
         var dy = new double[_states.Count];
@@ -340,9 +754,9 @@ public sealed class CoupledOdeSolver
         }
     }
 
-    private void CommitFinalState(string indVar, double t1, double[] y, List<string> helperUnknowns)
+    private void CommitFinalState(string indVar, double t1, double[] y)
     {
-        EvaluateDerivatives(indVar, t1, y, helperUnknowns);
+        EvaluateDerivatives(indVar, t1, y);
         _store.SetSolvedVariable(indVar, t1);
         for (int i = 0; i < _states.Count; i++)
             _store.SetSolvedVariable(_states[i].DependentVar, y[i]);

@@ -110,7 +110,7 @@ public sealed class TarjanBlockSolver
                 report.ElapsedMs = sw.Elapsed.TotalMilliseconds;
                 return report;
             }
-            var lsDiag = SolveCoupledBlock(0, equations, unknowns);
+            var lsDiag = SolveCoupledBlock(0, equations, unknowns, collectVars);
             report.Blocks.Add(lsDiag);
             report.Converged = lsDiag.Converged && VerifyResiduals(equations, report);
             report.ElapsedMs = sw.Elapsed.TotalMilliseconds;
@@ -133,7 +133,7 @@ public sealed class TarjanBlockSolver
         if (matched < n)
         {
             // Structurally singular subset — attempt full coupled block fallback before reporting
-            var fallback = SolveCoupledBlock(0, equations, unknowns);
+            var fallback = SolveCoupledBlock(0, equations, unknowns, collectVars);
             report.Blocks.Add(fallback);
             report.Converged = fallback.Converged && VerifyResiduals(equations, report);
             if (!report.Converged)
@@ -172,7 +172,7 @@ public sealed class TarjanBlockSolver
             }
             else
             {
-                diag = SolveCoupledBlock(bIdx, blockEqs, blockVars);
+                diag = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars);
             }
 
             report.Blocks.Add(diag);
@@ -355,7 +355,8 @@ public sealed class TarjanBlockSolver
     private BlockDiagnostic SolveCoupledBlock(
         int blockIdx,
         IReadOnlyList<EquationNode> blockEqs,
-        IReadOnlyList<string> blockVars)
+        IReadOnlyList<string> blockVars,
+        Func<ExpressionNode, HashSet<string>> collectVars)
     {
         var sw = Stopwatch.StartNew();
         int m = blockEqs.Count;
@@ -363,20 +364,46 @@ public sealed class TarjanBlockSolver
         double tol = Math.Min(_settings.Tolerance, 1e-10);
         int maxIter = Math.Max(120, _settings.MaxIterations);
 
+        // Precompute exact structural sparsity map: varToEqs[j] = equation indices touching blockVars[j]
+        var varIndex = new Dictionary<string, int>(n, StringComparer.OrdinalIgnoreCase);
+        for (int j = 0; j < n; j++) varIndex[blockVars[j]] = j;
+
+        var varToEqLists = new List<int>[n];
+        for (int j = 0; j < n; j++) varToEqLists[j] = new List<int>();
+        long nnz = 0;
+        for (int i = 0; i < m; i++)
+        {
+            var varsInEq = collectVars(blockEqs[i].LeftHandSide);
+            varsInEq.UnionWith(collectVars(blockEqs[i].RightHandSide));
+            foreach (var v in varsInEq)
+            {
+                if (varIndex.TryGetValue(v, out int col))
+                {
+                    varToEqLists[col].Add(i);
+                    nnz++;
+                }
+            }
+        }
+        var varToEqs = new int[n][];
+        for (int j = 0; j < n; j++) varToEqs[j] = varToEqLists[j].ToArray();
+        double density = m > 0 && n > 0 ? (double)nnz / ((double)m * n) : 1.0;
+        bool useSparse = (m == n && n > 40 && density < 0.35);
+
         var x = Vector<double>.Build.Dense(n);
         for (int j = 0; j < n; j++) x[j] = ClampToBounds(blockVars[j], GetInitialGuess(blockVars[j]));
 
-        // If user explicitly requested Nelder-Mead, honor it
-        if (_settings.SolverType == SolverType.NelderMead)
+        // If user explicitly requested Nelder-Mead, honor it (for small blocks)
+        if (_settings.SolverType == SolverType.NelderMead && n <= 30)
         {
             return SolveBlockNelderMead(blockIdx, blockEqs, blockVars, x, sw);
         }
 
-        // Hybrid Damped Newton-Raphson + Levenberg-Marquardt regularization
+        // Hybrid Sparse/Dense Damped Newton-Raphson + Levenberg-Marquardt regularization
         double lambdaLM = 1e-6;
         Vector<double> bestX = x.Clone();
         double bestInfNorm = double.PositiveInfinity;
         int iterUsed = 0;
+        string methodLabel = useSparse ? "SparseNewton-RCM" : "Newton-LM";
 
         for (int iter = 0; iter < maxIter; iter++)
         {
@@ -395,38 +422,54 @@ public sealed class TarjanBlockSolver
             {
                 CommitVariables(blockVars, x);
                 return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
-                    "Newton-LM", iterUsed, infNorm, sw.Elapsed.TotalMilliseconds, true);
+                    methodLabel, iterUsed, infNorm, sw.Elapsed.TotalMilliseconds, true);
             }
-
-            // Central-difference Jacobian J (m x n)
-            var J = ComputeJacobian(blockEqs, blockVars, x, f);
 
             Vector<double>? dx = null;
-            // Try pure Newton if square and well-conditioned (lambda small)
-            if (m == n && lambdaLM <= 1e-5)
+            if (useSparse)
             {
-                try
-                {
-                    var lu = J.LU();
-                    if (Math.Abs(lu.Determinant) > 1e-24)
-                        dx = lu.Solve(-f);
-                }
-                catch { dx = null; }
-            }
+                var entries = ComputeSparseJacobian(blockEqs, blockVars, x, f, varToEqs);
+                var negF = new double[n];
+                for (int i = 0; i < n; i++) negF[i] = -f[i];
 
-            // Levenberg-Marquardt damped normal equations: (J^T J + lambda * diag) dx = -J^T f
-            if (dx == null || dx.Any(v => !double.IsFinite(v)))
+                double? damp = lambdaLM > 1e-5 ? lambdaLM : null;
+                var dxArr = SparseLinearSolver.Solve(n, entries, negF, damp);
+                if (dxArr == null && !damp.HasValue)
+                    dxArr = SparseLinearSolver.Solve(n, entries, negF, Math.Max(1e-4, lambdaLM));
+                if (dxArr != null)
+                    dx = Vector<double>.Build.DenseOfArray(dxArr);
+            }
+            else
             {
-                var jt = J.Transpose();
-                var jtj = jt * J;
-                var rhs = -(jt * f);
-                for (int j = 0; j < n; j++)
+                // Sparsity-accelerated dense Jacobian J (m x n): only evaluates varToEqs[j] per column!
+                var J = ComputeDenseJacobianSparseEval(blockEqs, blockVars, x, f, varToEqs);
+
+                // Try pure Newton if square and well-conditioned (lambda small)
+                if (m == n && lambdaLM <= 1e-5)
                 {
-                    double diag = Math.Max(1.0, jtj[j, j]);
-                    jtj[j, j] += lambdaLM * diag;
+                    try
+                    {
+                        var lu = J.LU();
+                        if (Math.Abs(lu.Determinant) > 1e-24)
+                            dx = lu.Solve(-f);
+                    }
+                    catch { dx = null; }
                 }
-                try { dx = jtj.Solve(rhs); }
-                catch { dx = null; }
+
+                // Levenberg-Marquardt damped normal equations: (J^T J + lambda * diag) dx = -J^T f
+                if (dx == null || dx.Any(v => !double.IsFinite(v)))
+                {
+                    var jt = J.Transpose();
+                    var jtj = jt * J;
+                    var rhs = -(jt * f);
+                    for (int j = 0; j < n; j++)
+                    {
+                        double diag = Math.Max(1.0, jtj[j, j]);
+                        jtj[j, j] += lambdaLM * diag;
+                    }
+                    try { dx = jtj.Solve(rhs); }
+                    catch { dx = null; }
+                }
             }
 
             if (dx == null || dx.Any(v => !double.IsFinite(v)))
@@ -471,10 +514,16 @@ public sealed class TarjanBlockSolver
         if (bestInfNorm <= Math.Max(_settings.Tolerance * 10, 1e-5))
         {
             return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
-                "Newton-LM", iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, true);
+                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, true);
         }
 
-        // Last-resort Nelder-Mead polish from bestX
+        if (n > 30)
+        {
+            return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
+                methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, false);
+        }
+
+        // Last-resort Nelder-Mead polish from bestX (small blocks only)
         return SolveBlockNelderMead(blockIdx, blockEqs, blockVars, bestX, sw);
     }
 
@@ -515,40 +564,77 @@ public sealed class TarjanBlockSolver
         }
     }
 
-    private Matrix<double> ComputeJacobian(
+    private List<SparseLinearSolver.SparseEntry> ComputeSparseJacobian(
         IReadOnlyList<EquationNode> eqs,
         IReadOnlyList<string> vars,
         Vector<double> x,
-        Vector<double> f0)
+        Vector<double> f0,
+        int[][] varToEqs)
     {
-        int m = eqs.Count, n = vars.Count;
-        var J = Matrix<double>.Build.Dense(m, n);
-        var xPert = x.Clone();
+        int n = vars.Count;
+        // Ensure store holds base vector x
+        for (int j = 0; j < n; j++) _store.SetSolvedVariable(vars[j], x[j]);
+
+        var entries = new List<SparseLinearSolver.SparseEntry>(n * 6);
 
         for (int j = 0; j < n; j++)
         {
+            var touched = varToEqs[j];
+            if (touched.Length == 0) continue;
+
             double xj = x[j];
             double h = Math.Max(1e-7, 1e-6 * Math.Abs(xj));
 
-            xPert[j] = xj + h;
-            var fp = EvalResidualVector(eqs, vars, xPert);
-
-            xPert[j] = xj - h;
-            var fm = EvalResidualVector(eqs, vars, xPert);
-
-            xPert[j] = xj;
-
-            bool fpOk = fp.All(double.IsFinite);
-            bool fmOk = fm.All(double.IsFinite);
-
-            for (int i = 0; i < m; i++)
+            _store.SetSolvedVariable(vars[j], xj + h);
+            var fp = new double[touched.Length];
+            for (int k = 0; k < touched.Length; k++)
             {
-                if (fpOk && fmOk) J[i, j] = (fp[i] - fm[i]) / (2.0 * h);
-                else if (fpOk) J[i, j] = (fp[i] - f0[i]) / h;
-                else if (fmOk) J[i, j] = (f0[i] - fm[i]) / h;
-                else J[i, j] = 0.0;
+                try { fp[k] = EvalResidual(eqs[touched[k]]); }
+                catch { fp[k] = double.NaN; }
+            }
+
+            _store.SetSolvedVariable(vars[j], xj - h);
+            var fm = new double[touched.Length];
+            for (int k = 0; k < touched.Length; k++)
+            {
+                try { fm[k] = EvalResidual(eqs[touched[k]]); }
+                catch { fm[k] = double.NaN; }
+            }
+
+            // Restore x[j] before moving to next column
+            _store.SetSolvedVariable(vars[j], xj);
+
+            for (int k = 0; k < touched.Length; k++)
+            {
+                int row = touched[k];
+                double val;
+                if (double.IsFinite(fp[k]) && double.IsFinite(fm[k]))
+                    val = (fp[k] - fm[k]) / (2.0 * h);
+                else if (double.IsFinite(fp[k]))
+                    val = (fp[k] - f0[row]) / h;
+                else if (double.IsFinite(fm[k]))
+                    val = (f0[row] - fm[k]) / h;
+                else
+                    val = 0.0;
+
+                if (val != 0.0 && double.IsFinite(val))
+                    entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
             }
         }
+        return entries;
+    }
+
+    private Matrix<double> ComputeDenseJacobianSparseEval(
+        IReadOnlyList<EquationNode> eqs,
+        IReadOnlyList<string> vars,
+        Vector<double> x,
+        Vector<double> f0,
+        int[][] varToEqs)
+    {
+        int m = eqs.Count, n = vars.Count;
+        var J = Matrix<double>.Build.Dense(m, n);
+        var entries = ComputeSparseJacobian(eqs, vars, x, f0, varToEqs);
+        foreach (var e in entries) J[e.Row, e.Col] = e.Value;
         return J;
     }
 
@@ -615,12 +701,24 @@ public sealed class TarjanBlockSolver
         if (_store.HasGuessValue(varName)) return _store.GetGuessValue(varName);
         if (_store.HasVariable(varName) && double.IsFinite(_store.GetVariable(varName)))
             return _store.GetVariable(varName);
+        int br = varName.IndexOf('[');
+        if (br > 0)
+        {
+            string baseName = varName[..br];
+            if (_settings.HasGuessValue(baseName)) return _settings.GetGuessValue(baseName);
+            if (_store.HasGuessValue(baseName)) return _store.GetGuessValue(baseName);
+        }
         return 1.0;
     }
 
     private double ClampToBounds(string varName, double value)
     {
         var vs = _settings.GetVariableSettings(varName);
+        if (!vs.HasLowerBound && !vs.HasUpperBound)
+        {
+            int br = varName.IndexOf('[');
+            if (br > 0) vs = _settings.GetVariableSettings(varName[..br]);
+        }
         if (vs.HasLowerBound && value < vs.LowerBound) value = vs.LowerBound;
         if (vs.HasUpperBound && value > vs.UpperBound) value = vs.UpperBound;
         return value;

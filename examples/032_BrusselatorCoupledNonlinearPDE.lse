@@ -1,0 +1,24 @@
+{=============================================================================
+  Example 032: Coupled 1D Nonlinear Reaction-Diffusion System (Brusselator PDE)
+  Governing System:
+    du/dt = D_u * d^2u/dx^2 + A - (B + 1)*u + u^2 * v
+    dv/dt = D_v * d^2v/dx^2 + B*u - u^2 * v
+  Solved via Method of Lines + L-stable Implicit BDF2 (zero CFL barrier)
+=============================================================================}
+
+{$PDE domain x=[0, 1] N=31}
+{$PDE time t=[0, 2.0] dt=0.2 method=BDF2}
+
+D_u = 0.01
+D_v = 0.02
+A = 1.0
+B = 1.8
+
+PD(u, t) = D_u * PD(u, x, 2) + A - (B + 1) * u + u^2 * v
+PD(v, t) = D_v * PD(v, x, 2) + B * u - u^2 * v
+
+{$IC t=0: u = A + 0.3 * sin(pi * x), v = B / A - 0.2 * sin(pi * x)}
+{$BC x=0: u = A, v = B / A}
+{$BC x=1: u = A, v = B / A}
+
+{$PLOT x=t y=u[16],v[16] title="Brusselator Coupled PDE Midpoint"}

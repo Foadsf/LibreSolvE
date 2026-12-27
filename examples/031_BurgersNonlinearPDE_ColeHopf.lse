@@ -1,0 +1,21 @@
+{=============================================================================
+  Example 031: 1D Viscous Burgers' Nonlinear PDE (Exact Cole-Hopf Travelling Wave)
+  Governing PDE:  d(u)/dt + u * d(u)/dx = nu * d^2(u)/dx^2
+  Solved canonically via Method of Lines + L-stable Implicit BDF2 (SparseNewton)
+=============================================================================}
+
+{$PDE domain x=[0, 1] N=41}
+{$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+
+nu = 0.05
+x0 = 0.25
+
+{ Canonical continuum nonlinear PDE }
+PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)
+
+{ Exact Cole-Hopf initial and time-varying Dirichlet boundary conditions }
+{$IC t=0: u = 1 / (1 + exp((x - x0) / (2 * nu)))}
+{$BC x=0: u = 1 / (1 + exp((0 - 0.5 * t - x0) / (2 * nu)))}
+{$BC x=1: u = 1 / (1 + exp((1 - 0.5 * t - x0) / (2 * nu)))}
+
+{$PLOT x=t y=u[21] title="Burgers Shock Midpoint u(0.5, t)"}

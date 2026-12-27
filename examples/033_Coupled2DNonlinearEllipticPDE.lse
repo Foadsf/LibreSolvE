@@ -1,0 +1,24 @@
+{=============================================================================
+  Example 033: 2D Coupled Nonlinear Elliptic PDE System (Manufactured Solution)
+  Governing System on [0, 1] x [0, 1]:
+    -LAP(u) + u^2 - v = f1(x, y)
+    -LAP(v) + u * v   = f2(x, y)
+  Exact analytical solution:
+    u*(x, y) = 1 + sin(pi*x)*sin(pi*y)
+    v*(x, y) = 1 + 0.5*sin(pi*x)*sin(pi*y)
+  Solved via SparseNewton-RCM (450 coupled nonlinear equations on 15x15 grid)
+=============================================================================}
+
+{$PDE domain x=[0, 1] Nx=15, y=[0, 1] Ny=15}
+{$GUESS u=1.2, v=1.1}
+
+u_ex = 1 + sin(pi * x) * sin(pi * y)
+v_ex = 1 + 0.5 * sin(pi * x) * sin(pi * y)
+
+f1 = 2 * pi^2 * sin(pi * x) * sin(pi * y) + u_ex^2 - v_ex
+f2 = pi^2 * sin(pi * x) * sin(pi * y) + u_ex * v_ex
+
+-LAP(u) + u^2 - v = f1
+-LAP(v) + u * v = f2
+
+{$BC boundary: u = 1, v = 1}

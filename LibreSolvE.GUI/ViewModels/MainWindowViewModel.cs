@@ -128,7 +128,10 @@ public partial class MainWindowViewModel : ViewModelBase
         "CONVERT(ft^2/s^2, Btu/lbm)",
         "CONVERTTEMP(C, K, 25)",
         "DUPLICATE i = 1, 10\n  X[i] = i^2\nEND",
-        "$UnitSystem SI C kPa kJ mass"
+        "$UnitSystem SI C kPa kJ mass",
+        "PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)",
+        "DIV_GRAD(k, T) = eps * sigma * (T^4 - T_inf^4)",
+        "-LAP(u) + u^2 - v = f1"
     };
 
     private ExampleItem? _selectedExample;
@@ -204,6 +207,8 @@ public partial class MainWindowViewModel : ViewModelBase
         Examples.Add(new ExampleItem("Steam Rankine Cycle (IAPWS-97)", "Thermo", null, RankineCode));
         Examples.Add(new ExampleItem("R134a Throttling Valve (EES Ch.1)", "Thermo", null, R134aCode));
         Examples.Add(new ExampleItem("1D Fin PDE (DUPLICATE Arrays)", "PDE / Arrays", null, FinPdeCode));
+        Examples.Add(new ExampleItem("Burgers Nonlinear PDE (Cole-Hopf)", "Nonlinear PDE", null, BurgersPdeCode));
+        Examples.Add(new ExampleItem("2D Coupled Nonlinear Elliptic PDE", "2D PDE System", null, Coupled2DPdeCode));
         Examples.Add(new ExampleItem("Lorenz Chaotic Attractor (RK45)", "Coupled ODE", null, LorenzCode));
         Examples.Add(new ExampleItem("Psychrometrics HVAC Coil", "AirH2O", null, PsychroCode));
         Examples.Add(new ExampleItem("Heat Exchanger LMTD", "Heat Transfer", null, HxCode));
@@ -514,6 +519,49 @@ public partial class MainWindowViewModel : ViewModelBase
             PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"Parametric: {yCol} vs {xCol}" });
         }
 
+        if (res != null && res.PdeInfo != null && res.Store != null)
+        {
+            if (res.PdeInfo.Dimensions == 1)
+            {
+                int nx = res.PdeInfo.GridCounts[0];
+                string ax = res.PdeInfo.Axes[0];
+                var xs = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{ax}[{i}]")).ToArray();
+                var plt = new Plot();
+                int idx = 0;
+                foreach (var field in res.PdeInfo.Fields)
+                {
+                    var ys = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{field}[{i}]")).ToArray();
+                    var sc = plt.Add.Scatter(xs, ys);
+                    sc.LegendText = field;
+                    sc.Color = palette[idx++ % palette.Length];
+                    sc.LineWidth = 2.4f;
+                    sc.MarkerSize = 4f;
+                }
+                StylePlot(plt, $"1D PDE Spatial Solution ({string.Join(", ", res.PdeInfo.Fields)})", ax, "Field Value");
+                plt.Axes.AutoScale();
+                PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "1D PDE Spatial Profile" });
+            }
+            else if (res.PdeInfo.Dimensions == 2)
+            {
+                int nx = res.PdeInfo.GridCounts[0];
+                int ny = res.PdeInfo.GridCounts[1];
+                foreach (var field in res.PdeInfo.Fields)
+                {
+                    var grid = new double[ny, nx];
+                    for (int j = 0; j < ny; j++)
+                        for (int i = 0; i < nx; i++)
+                            grid[ny - 1 - j, i] = res.Store.GetVariable($"{field}[{i + 1},{j + 1}]");
+                    var plt = new Plot();
+                    var hm = plt.Add.Heatmap(grid);
+                    hm.Colormap = new ScottPlot.Colormaps.Turbo();
+                    plt.Add.ColorBar(hm);
+                    StylePlot(plt, $"2D PDE Field: {field}({res.PdeInfo.Axes[0]}, {res.PdeInfo.Axes[1]})", res.PdeInfo.Axes[0], res.PdeInfo.Axes[1]);
+                    plt.Axes.AutoScale();
+                    PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"2D Heatmap: {field}" });
+                }
+            }
+        }
+
         if (res != null && res.Plots.Count > 0)
         {
             foreach (var pd in res.Plots)
@@ -751,5 +799,35 @@ LMTD = (DeltaT1 - DeltaT2) / LN(DeltaT1 / DeltaT2)
 Q = UA * LMTD
 
 {$GUESS T_out_h=330, T_out_c=306, Q=40, DeltaT1=67, DeltaT2=37, LMTD=50}
+";
+
+    private const string BurgersPdeCode = @"
+{ 1D Viscous Burgers Nonlinear PDE (Cole-Hopf Travelling Shock, MOL + BDF2) }
+{$PDE domain x=[0, 1] N=41}
+{$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+
+nu = 0.05; x0 = 0.25
+PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)
+
+{$IC t=0: u = 1 / (1 + exp((x - x0) / (2 * nu)))}
+{$BC x=0: u = 1 / (1 + exp((0 - 0.5 * t - x0) / (2 * nu)))}
+{$BC x=1: u = 1 / (1 + exp((1 - 0.5 * t - x0) / (2 * nu)))}
+";
+
+    private const string Coupled2DPdeCode = @"
+{ 2D Coupled Nonlinear Elliptic PDE System (450 Coupled Unknowns, SparseNewton-RCM) }
+{$PDE domain x=[0, 1] Nx=15, y=[0, 1] Ny=15}
+{$GUESS u=1.2, v=1.1}
+
+u_ex = 1 + sin(pi * x) * sin(pi * y)
+v_ex = 1 + 0.5 * sin(pi * x) * sin(pi * y)
+
+f1 = 2 * pi^2 * sin(pi * x) * sin(pi * y) + u_ex^2 - v_ex
+f2 = pi^2 * sin(pi * x) * sin(pi * y) + u_ex * v_ex
+
+-LAP(u) + u^2 - v = f1
+-LAP(v) + u * v = f2
+
+{$BC boundary: u = 1, v = 1}
 ";
 }

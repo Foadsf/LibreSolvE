@@ -548,11 +548,14 @@ public class StatementExecutor
             stateSpecs.Add(new IntegralStateSpec(depVar, integrand, indVar, lower, upper, step, initOffset));
         }
 
+        // Expand any array range columns in $IntegralTable (e.g., `T[1..N]` or `u[1..10,1..5]`)
+        var expandedCols = ExpandIntegralTableColumns(_integralTableColumns);
+
         // Partition _algebraicEquations: any equation referencing t, a state var, or transitively used by an integrand is an ODE helper!
         var needed = new HashSet<string>(depVars, StringComparer.OrdinalIgnoreCase);
         needed.UnionWith(indVars);
         foreach (var st in stateSpecs) needed.UnionWith(CollectVars(st.Integrand));
-        foreach (var col in _integralTableColumns) needed.Add(col);
+        foreach (var col in expandedCols) needed.Add(col);
 
         bool grew = true;
         var helperIdx = new HashSet<int>();
@@ -599,7 +602,7 @@ public class StatementExecutor
             IncreaseThreshold = _increaseThreshold
         };
 
-        var tracked = new HashSet<string>(_integralTableColumns, StringComparer.OrdinalIgnoreCase);
+        var tracked = new HashSet<string>(expandedCols, StringComparer.OrdinalIgnoreCase);
         foreach (var st in stateSpecs) tracked.Add(st.DependentVar);
         foreach (var eq in helperEqs)
             if (eq.LeftHandSide is VariableNode lv) tracked.Add(lv.Name);
@@ -610,7 +613,73 @@ public class StatementExecutor
         double outStep = _integralTableOutputStep;
         if (outStep <= 0 && !string.IsNullOrEmpty(_integralTableOutputStepVar) && _variableStore.TryGetVariable(_integralTableOutputStepVar, out double varStep))
             outStep = varStep;
-        _integralTable = odeSolver.BuildIntegralTable(mainIndVar, outStep, _integralTableColumns);
+        _integralTable = odeSolver.BuildIntegralTable(mainIndVar, outStep, expandedCols);
+    }
+
+    private List<string> ExpandIntegralTableColumns(List<string> rawCols)
+    {
+        var expanded = new List<string>();
+        var rangeRx = new Regex(@"^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$", RegexOptions.Compiled);
+        foreach (var col in rawCols)
+        {
+            var m = rangeRx.Match(col);
+            if (!m.Success || !m.Groups[2].Value.Contains(".."))
+            {
+                expanded.Add(col);
+                continue;
+            }
+            string baseName = m.Groups[1].Value;
+            var dimSpecs = m.Groups[2].Value.Split(',');
+            var dimRanges = new List<List<int>>();
+            bool ok = true;
+            foreach (var ds in dimSpecs)
+            {
+                var trimmed = ds.Trim();
+                if (trimmed.Contains(".."))
+                {
+                    var ab = trimmed.Split("..", 2);
+                    if (TryResolveIntToken(ab[0].Trim(), out int s) && TryResolveIntToken(ab[1].Trim(), out int e) && e >= s && e - s <= 2000)
+                        dimRanges.Add(Enumerable.Range(s, e - s + 1).ToList());
+                    else { ok = false; break; }
+                }
+                else if (TryResolveIntToken(trimmed, out int single))
+                {
+                    dimRanges.Add(new List<int> { single });
+                }
+                else { ok = false; break; }
+            }
+
+            if (!ok) { expanded.Add(col); continue; }
+
+            if (dimRanges.Count == 1)
+            {
+                foreach (int i in dimRanges[0]) expanded.Add($"{baseName}[{i}]");
+            }
+            else if (dimRanges.Count == 2)
+            {
+                foreach (int i in dimRanges[0])
+                    foreach (int j in dimRanges[1])
+                        expanded.Add($"{baseName}[{i},{j}]");
+            }
+            else
+            {
+                expanded.Add(col);
+            }
+        }
+        return expanded;
+    }
+
+    private bool TryResolveIntToken(string token, out int value)
+    {
+        if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            return true;
+        if (_variableStore.TryGetVariable(token, out double d) && double.IsFinite(d))
+        {
+            value = (int)Math.Round(d);
+            return true;
+        }
+        value = 0;
+        return false;
     }
 
     private bool TryExtractIntegralSpec(
@@ -706,8 +775,8 @@ public class StatementExecutor
         _integralTableOutputStep = 0.0;
         _integralTableOutputStepVar = null;
 
-        // Format: VarName[:Step], v1, v2, ...
-        var parts = rest.Split(new[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        // Split only on commas/semicolons/whitespace OUTSIDE [...] so `T[1..Nx, 1..Ny]` stays intact!
+        var parts = SplitOutsideBrackets(rest);
         if (parts.Length == 0) return;
 
         string first = parts[0];
@@ -745,6 +814,26 @@ public class StatementExecutor
             if (!string.IsNullOrEmpty(clean) && !double.TryParse(clean, out _))
                 _integralTableColumns.Add(clean);
         }
+    }
+
+    private static string[] SplitOutsideBrackets(string input)
+    {
+        var list = new List<string>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '[') depth++;
+            else if (c == ']') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && (c == ',' || c == ';' || c == ' ' || c == '\t'))
+            {
+                if (i > start) list.Add(input[start..i]);
+                start = i + 1;
+            }
+        }
+        if (start < input.Length) list.Add(input[start..]);
+        return list.ToArray();
     }
 
     private void ParseVarInfo(string text)

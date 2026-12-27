@@ -5,12 +5,27 @@ lexer grammar EesLexer;
 
 @lexer::members {
     private int _lastNonHiddenType = -1;
+    private int _parenDepth = 0;
+
+    private bool ShouldEmitImplicitSemi()
+    {
+        if (_parenDepth > 0) return false;
+        return _lastNonHiddenType == ID
+            || _lastNonHiddenType == NUMBER
+            || _lastNonHiddenType == STRING_LITERAL
+            || _lastNonHiddenType == UNIT_ANNOTATION
+            || _lastNonHiddenType == RPAREN
+            || _lastNonHiddenType == RBRACK
+            || _lastNonHiddenType == RETURN;
+    }
 
     public override Antlr4.Runtime.IToken Emit()
     {
         var token = base.Emit();
         if (token.Channel == Antlr4.Runtime.TokenConstants.DefaultChannel)
         {
+            if (token.Type == LPAREN || token.Type == LBRACK) _parenDepth++;
+            else if ((token.Type == RPAREN || token.Type == RBRACK) && _parenDepth > 0) _parenDepth--;
             _lastNonHiddenType = token.Type;
         }
         return token;
@@ -87,6 +102,13 @@ ID : [a-zA-Z] [a-zA-Z0-9_]* ('$' | '#')? ;
 // '//' and '/* */' are deliberately NOT lexed as comments (strict EES compliance).
 COMMENT_BRACE : '{' BRACE_CONTENT* '}' -> channel(HIDDEN) ;
 COMMENT_QUOTE : '"' ( '""' | ~'"' )* '"' -> channel(HIDDEN) ;
+
+// --- Line Continuation & Newline Statement Termination (canonical EES) ---
+// EES equations end at newline (unless inside parens/brackets, after '&', or
+// after a binary operator) so a following line starting with `-x + y = 0` or
+// `-LAP(u) = f` is NEVER concatenated onto the previous equation's RHS.
+LINE_CONT : '&' [ \t]* '\r'? '\n' -> channel(HIDDEN) ;
+NL_SEMI   : {ShouldEmitImplicitSemi()}? ('\r'? '\n')+ -> type(SEMI) ;
 
 // --- Whitespace ---
 WS : [ \t\r\n]+ -> channel(HIDDEN) ;

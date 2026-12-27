@@ -17,15 +17,15 @@ topLevelItem
 
 // --- Subroutine Definitions ---
 functionDef
-    : FUNCTION name=ID LPAREN params=paramList? RPAREN body+=procStatement* END
+    : FUNCTION name=ID LPAREN params=paramList? RPAREN SEMI* body+=procStatement* END SEMI*
     ;
 
 procedureDef
-    : PROCEDURE name=ID LPAREN inputs=paramList? COLON outputs=paramList RPAREN body+=procStatement* END
+    : PROCEDURE name=ID LPAREN inputs=paramList? COLON outputs=paramList RPAREN SEMI* body+=procStatement* END SEMI*
     ;
 
 subprogramDef
-    : kind=(SUBPROGRAM | MODULE) name=ID LPAREN inputs=paramList? (COLON outputs=paramList)? RPAREN body+=statement* END
+    : kind=(SUBPROGRAM | MODULE) name=ID LPAREN inputs=paramList? (COLON outputs=paramList)? RPAREN SEMI* body+=statement* END SEMI*
     ;
 
 paramList
@@ -42,21 +42,21 @@ statement
     ;
 
 duplicateStatement
-    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression body+=statement* END
+    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression SEMI* body+=statement* END SEMI*
     ;
 
 callStatement
-    : CALL name=ID LPAREN inputs=callArgList? (COLON outputs=callArgList)? RPAREN SEMI?
+    : CALL name=ID LPAREN inputs=callArgList? (COLON outputs=callArgList)? RPAREN SEMI*
     ;
 
 // Explicit assignment (`:=`) at main scope: parsed so AstBuilderVisitor can
 // report a precise, EES-faithful diagnostic error (COMPATIBILITY.md Rule 3).
 explicitAssignment
-    : target=lvalue ASSIGN rhs=expression SEMI?
+    : target=lvalue ASSIGN rhs=expression SEMI*
     ;
 
 equation
-    : lhs=expression EQ rhs=expression SEMI?
+    : lhs=expression EQ rhs=expression SEMI*
     ;
 
 // --- Procedural Statements (inside FUNCTION and PROCEDURE bodies) ---
@@ -72,23 +72,23 @@ procStmtBody
     ;
 
 procSimpleStatement
-    : target=lvalue op=(ASSIGN | EQ) rhs=expression SEMI?   # ProcAssignStmt
+    : target=lvalue op=(ASSIGN | EQ) rhs=expression SEMI*   # ProcAssignStmt
     | callStatement                                         # ProcCallStmt
-    | GOTO target=NUMBER SEMI?                              # ProcGotoStmt
-    | RETURN SEMI?                                          # ProcReturnStmt
+    | GOTO target=NUMBER SEMI*                              # ProcGotoStmt
+    | RETURN SEMI*                                          # ProcReturnStmt
     ;
 
 ifStatement
-    : IF cond=condition THEN thenBody+=procStatement* (ELSE elseBody+=procStatement*)? ENDIF     # MultiLineIfStmt
-    | IF cond=condition THEN thenStmt=procSimpleStatement (ELSE elseStmt=procSimpleStatement)?   # SingleLineIfStmt
+    : IF cond=condition THEN SEMI* thenBody+=procStatement* (ELSE SEMI* elseBody+=procStatement*)? ENDIF SEMI*     # MultiLineIfStmt
+    | IF cond=condition THEN thenStmt=procSimpleStatement (ELSE elseStmt=procSimpleStatement)?                      # SingleLineIfStmt
     ;
 
 repeatStatement
-    : REPEAT body+=procStatement* UNTIL cond=condition SEMI?
+    : REPEAT SEMI* body+=procStatement* UNTIL cond=condition SEMI*
     ;
 
 procDuplicate
-    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression body+=procStatement* END
+    : DUPLICATE indexVar=ID EQ startExpr=expression COMMA endExpr=expression SEMI* body+=procStatement* END SEMI*
     ;
 
 // --- Boolean Conditions (IF / UNTIL) ---

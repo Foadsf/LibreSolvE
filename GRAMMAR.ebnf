@@ -137,3 +137,30 @@ directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
 (* Comments (ignored by parser; nested braces allowed; NO // line comments) *)
 comment_brace    = "{" , { comment_brace | ? any char except { or } ? } , "}" ;
 comment_quote    = '"' , { '""' | ? any char except " ? } , '"' ;
+
+(* --- Newline Statement Termination & Line Continuation (Canonical EES) ---
+   Newlines terminate statements at paren/bracket depth 0 after expression-ending
+   tokens (ID, NUMBER, STRING_LITERAL, UNIT_ANNOTATION, ')', ']', RETURN),
+   preventing a following `-x + y = 0` or `-LAP(u) = f` from concatenating onto
+   the previous equation's RHS. Explicit '&' before newline continues a line.
+
+   --- Comment-Channel Superset Directives (100% Legacy EES-Compatible) ---
+   Embedded inside `{ ... }` comments so legacy EES ignores them cleanly:
+     {$PDE domain x=[a, b] N=41}
+     {$PDE domain x=[a, b] Nx=15, y=[c, d] Ny=15}
+     {$PDE time t=[t0, t1] dt=0.05 method=BDF2|RK45|RK4|Auto}
+     {$PDE fields u, v}
+     {$BC x=0: u = 1, v = 0} | {$BC x=1: PD(u, x) = 0} | {$BC x=periodic: u} | {$BC boundary: u = 0}
+     {$IC t=0: u = sin(pi*x), v = 1}
+     {$GUESS u=1.2} | {$BOUNDS T=[250, 2000]} | {$SOLVER ode=BDF2 tol=1e-10}
+     {$PARAMETRIC Var=start..end:steps} | {$PLOT ...}
+
+   Canonical continuum PDE operators (standard function_call syntax):
+     PD(expr, x [, 1|2])       - 1st or 2nd partial derivative
+     PD(expr, x, y)            - mixed 2nd partial derivative d^2/(dx dy)
+     PD(u, t)                  - time derivative (lowers to MOL Integral + BDF2)
+     PD_UPWIND(u, vel, x)      - smooth flux-split upwind advection derivative
+     DIV(D, u, x)              - conservative FVM d/dx(D * du/dx)
+     DIV_GRAD(D, u)            - conservative div(D * grad(u)) in 1D/2D
+     LAP(u)                    - Laplacian nabla^2(u) in 1D/2D
+*)

@@ -20,7 +20,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "1.0.0";
+    private const string AppVersion = "1.1.0";
 
     public static int Main(string[] args)
     {
@@ -33,7 +33,7 @@ internal static class Program
         }
         if (args.Contains("--version") || args.Contains("-v"))
         {
-            Console.WriteLine($"LibreSolvE CLI (lse) v{AppVersion} — Canonical EES-Compatible Superset Engine");
+            Console.WriteLine($"LibreSolvE CLI (lse) v{AppVersion} - Canonical EES-Compatible Superset Engine");
             return 0;
         }
 
@@ -234,6 +234,7 @@ internal static class Program
                         source = result.Store.IsUserExplicitlySet(k) ? "Explicit" : "Solved"
                     }),
                 blocks = result.SolveReport?.Blocks,
+                pdeInfo = result.PdeInfo,
                 maxResidual = result.SolveReport?.MaxResidual ?? 0.0,
                 unitCheckConsistent = result.UnitReport?.IsConsistent ?? true,
                 unitIssues = result.UnitReport?.Issues,
@@ -291,6 +292,16 @@ internal static class Program
             $"Blocks: [white]{blocks}[/] (max {maxBlk})  [grey]|[/]  " +
             $"Max Residual: [white]{maxRes:E2}[/]  [grey]|[/]  " +
             $"System: [white]{Markup.Escape(result.UnitSystem.ToString())}[/]  [grey]|[/]  {unitBadge}");
+
+        if (result.PdeInfo != null)
+        {
+            string kind = result.PdeInfo.IsTransient ? "Transient MOL (BDF2)" : "Steady Elliptic/BVP";
+            string grid = string.Join("x", result.PdeInfo.GridCounts);
+            AnsiConsole.MarkupLine(
+                $"[bold magenta]PDE[/] {result.PdeInfo.Dimensions}D {kind}  [grey]|[/]  " +
+                $"Fields: [white]{Markup.Escape(string.Join(", ", result.PdeInfo.Fields))}[/]  [grey]|[/]  " +
+                $"Grid: [white]{grid}[/]  [grey]|[/]  Lowered Eqs: [white]{result.PdeInfo.LoweredEquationCount}[/]");
+        }
 
         if (showFormatted && result.FormattedEquations.Count > 0)
         {

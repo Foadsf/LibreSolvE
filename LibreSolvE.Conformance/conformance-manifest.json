@@ -178,6 +178,26 @@
       "file": "030_HeatExchanger_LMTD_Units.lse",
       "expectSucceed": true,
       "expectedValues": { "UA": 1.5, "T_in_h": 373.15, "T_in_c": 293.15 }
+    },
+    {
+      "file": "031_BurgersNonlinearPDE_ColeHopf.lse",
+      "expectSucceed": true,
+      "expectedValues": { "nu": 0.05, "u[21]": 0.49855 }
+    },
+    {
+      "file": "032_BrusselatorCoupledNonlinearPDE.lse",
+      "expectSucceed": true,
+      "expectedValues": { "A": 1.0, "B": 1.8 }
+    },
+    {
+      "file": "033_Coupled2DNonlinearEllipticPDE.lse",
+      "expectSucceed": true,
+      "expectedValues": { "u[8,8]": 2.00363, "v[8,8]": 1.5018 }
+    },
+    {
+      "file": "034_2DNonlinearConductionRadiation_PureEES.lse",
+      "expectSucceed": true,
+      "expectedValues": { "Nx": 13.0, "Ny": 13.0, "T[1,7]": 650.0 }
     }
   ]
 }

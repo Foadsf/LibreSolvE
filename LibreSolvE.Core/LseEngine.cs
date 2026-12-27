@@ -11,6 +11,7 @@ using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.Parsing;
+using LibreSolvE.Core.Pde;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Solver;
 using LibreSolvE.Core.Units;
@@ -33,6 +34,8 @@ public sealed class LseExecutionResult
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
     public string? FailureMessage { get; set; }
     public EesFileNode? Ast { get; set; }
+    public EesFileNode? DiscretizedAst { get; set; }
+    public PdeDiscretizationInfo? PdeInfo { get; set; }
     public VariableStore? Store { get; set; }
     public SolveReport? SolveReport { get; set; }
     public UnitCheckReport? UnitReport { get; set; }
@@ -107,8 +110,15 @@ public static class LseEngine
             result.Ast = fileNode;
             result.FormattedEquations.AddRange(FormattedEquationRenderer.RenderUnicode(fileNode));
 
+            // Canonical Continuum PDE lowering (if {$PDE ...} directives are present)
+            var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, options.Overrides);
+            result.PdeInfo = pdeInfo;
+            result.DiscretizedAst = pdeInfo != null ? execAst : null;
+
             var settings = options.SolverSettings.Clone();
             if (superset.RequestedSolver.HasValue) settings.SolverType = superset.RequestedSolver.Value;
+            if (pdeInfo?.RequestedOdeMethod.HasValue == true) settings.OdeMethod = pdeInfo.RequestedOdeMethod.Value;
+            if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
             if (superset.RequestedTolerance.HasValue) settings.Tolerance = superset.RequestedTolerance.Value;
             if (superset.RequestedMaxIterations.HasValue) settings.MaxIterations = superset.RequestedMaxIterations.Value;
             foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
@@ -125,7 +135,7 @@ public static class LseEngine
             var executor = new StatementExecutor(store, registry, settings);
             if (options.LookupTables != null) executor.LookupTables = options.LookupTables;
 
-            executor.Execute(fileNode, superset.PlotCommands);
+            executor.Execute(execAst, superset.PlotCommands);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
 

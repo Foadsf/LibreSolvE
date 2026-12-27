@@ -152,6 +152,7 @@ public sealed class SupersetDirectives
     public Dictionary<string, (double? Min, double? Max)> Bounds { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ParametricSweepSpec> ParametricSweeps { get; } = new();
     public SolverType? RequestedSolver { get; set; }
+    public OdeIntegrationMethod? RequestedOdeMethod { get; set; }
     public double? RequestedTolerance { get; set; }
     public int? RequestedMaxIterations { get; set; }
 }
@@ -213,6 +214,17 @@ public static class SupersetDirectiveParser
                     var iterM = Regex.Match(args, @"maxiter\s*=\s*([0-9]+)", RegexOptions.IgnoreCase);
                     if (iterM.Success && int.TryParse(iterM.Groups[1].Value, out int mi))
                         result.RequestedMaxIterations = mi;
+                    var odeM = Regex.Match(args, @"(?:ode|time_method)\s*=\s*([A-Za-z0-9_]+)", RegexOptions.IgnoreCase);
+                    if (odeM.Success)
+                    {
+                        result.RequestedOdeMethod = odeM.Groups[1].Value.ToUpperInvariant() switch
+                        {
+                            "BDF" or "BDF2" or "STIFF" or "IMPLICIT" => OdeIntegrationMethod.Bdf2,
+                            "RK45" or "DOPRI" or "EXPLICIT" => OdeIntegrationMethod.Rk45,
+                            "RK4" => OdeIntegrationMethod.Rk4,
+                            _ => OdeIntegrationMethod.Auto
+                        };
+                    }
                     break;
             }
         }
@@ -390,6 +402,24 @@ public static class FormattedEquationRenderer
             {
                 string up = fn.FunctionName.ToUpperInvariant();
                 if (up == "SQRT" && fn.Arguments.Count == 1) return $"√({FormatExpr(fn.Arguments[0])})";
+                if (up == "PD" && fn.Arguments.Count >= 2)
+                {
+                    string f = FormatExpr(fn.Arguments[0]);
+                    string ax = FormatExpr(fn.Arguments[1]);
+                    if (fn.Arguments.Count == 3 && fn.Arguments[2] is NumberNode ord && Math.Abs(ord.Value - 2.0) < 1e-9)
+                        return $"∂²{f}/∂{ax}²";
+                    if (fn.Arguments.Count == 3 && fn.Arguments[2] is VariableNode ax2)
+                        return $"∂²{f}/(∂{ax}∂{FormatExpr(ax2)})";
+                    return $"∂{f}/∂{ax}";
+                }
+                if (up == "LAP" && fn.Arguments.Count == 1)
+                    return $"∇²{FormatExpr(fn.Arguments[0])}";
+                if (up == "DIV" && fn.Arguments.Count >= 3)
+                    return $"∂/∂{FormatExpr(fn.Arguments[2])}({FormatExpr(fn.Arguments[0])}·∂{FormatExpr(fn.Arguments[1])}/∂{FormatExpr(fn.Arguments[2])})";
+                if (up == "DIV_GRAD" && fn.Arguments.Count >= 2)
+                    return $"∇·({FormatExpr(fn.Arguments[0])}·∇{FormatExpr(fn.Arguments[1])})";
+                if (up == "PD_UPWIND" && fn.Arguments.Count >= 3)
+                    return $"{FormatExpr(fn.Arguments[1])}·∂{FormatExpr(fn.Arguments[0])}/∂{FormatExpr(fn.Arguments[2])} [upwind]";
                 if (up == "INTEGRAL" && fn.Arguments.Count >= 4)
                     return $"∫[{FormatExpr(fn.Arguments[2])}→{FormatExpr(fn.Arguments[3])}] ({FormatExpr(fn.Arguments[0])}) d{FormatExpr(fn.Arguments[1])}";
                 if (up == "SUM" && fn.Arguments.Count == 3 && fn.Arguments[1] is NamedArgNode na)
