@@ -136,11 +136,11 @@ public class ExpressionEvaluatorVisitor
                     return EvaluateString(fn.Arguments[0]).ToLowerInvariant();
                 if (n is "UPPER$" or "UPPERCASE$" && fn.Arguments.Count == 1)
                     return EvaluateString(fn.Arguments[0]).ToUpperInvariant();
-                if (n == "COPY$" && fn.Arguments.Count == 3)
+                if (n is "COPY$" or "SUBSTRING$" && fn.Arguments.Count is 2 or 3)
                 {
                     string src = EvaluateString(fn.Arguments[0]);
                     int start1 = Math.Max(1, (int)Math.Round(Evaluate(fn.Arguments[1])));
-                    int count = Math.Max(0, (int)Math.Round(Evaluate(fn.Arguments[2])));
+                    int count = fn.Arguments.Count == 3 ? Math.Max(0, (int)Math.Round(Evaluate(fn.Arguments[2]))) : src.Length;
                     if (start1 - 1 >= src.Length) return string.Empty;
                     return src.Substring(start1 - 1, Math.Min(count, src.Length - (start1 - 1)));
                 }
@@ -1065,7 +1065,7 @@ public class ExpressionEvaluatorVisitor
         if (string.Equals(call.TargetName, "NH3H2O", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 4)
         {
             int code = (int)Math.Round(Evaluate(call.Inputs[0]));
-            double[] outs = EesEngineeringLibrary.EvaluateNh3H2o(
+            double[] outs = AmmoniaWater.CallProcedure(
                 code, Evaluate(call.Inputs[1]), Evaluate(call.Inputs[2]), Evaluate(call.Inputs[3]));
             for (int i = 0; i < Math.Min(outs.Length, call.Outputs.Count); i++)
             {

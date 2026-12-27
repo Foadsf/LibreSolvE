@@ -16,14 +16,14 @@ public static class UnitParser
 {
     #region Static Data
 
-    // Regex to find assignment start (ID followed by = or :=)
+    // Regex to find assignment start (ID or array element followed by = or :=)
     private static readonly Regex AssignmentRegex =
-        new Regex(@"^\s*(?<var>[a-zA-Z_][a-zA-Z0-9_]*)\s*(:=|=)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        new Regex(@"^\s*(?<var>[a-zA-Z_][a-zA-Z0-9_]*(?:\[[^\]]+\])?)\s*(?::=|=)(?<rhs>.*)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    // Regex to find units within square brackets (prioritized)
-    private static readonly Regex UnitInBracketsRegex = new Regex(@"\[([^\]]+)\]", RegexOptions.Compiled);
+    // Regex to find unit annotations [unit] (never array subscripts like h[5] or P[1])
+    private static readonly Regex UnitInBracketsRegex = new Regex(@"(?<![a-zA-Z0-9_])\[([^\]]+)\]", RegexOptions.Compiled);
     // Regex to find units within standard EES comments brackets
-    private static readonly Regex UnitInCommentRegex = new Regex(@"(?:\{|\""|//).*?\[([^\]]+)\]", RegexOptions.Compiled);
+    private static readonly Regex UnitInCommentRegex = new Regex(@"(?:\{|\""|//).*?(?<![a-zA-Z0-9_])\[([^\]]+)\]", RegexOptions.Compiled);
 
 
     // Dictionary mapping quantity Types TO THEIR UNIT ENUM TYPES
@@ -102,36 +102,32 @@ public static class UnitParser
             if (assignmentMatch.Success)
             {
                 currentVarForUnit = assignmentMatch.Groups["var"].Value;
-            }
-
-            if (currentVarForUnit != null)
-            {
+                string rhs = assignmentMatch.Groups["rhs"].Value;
                 // Strip any trailing {$...} directive on the same line before scanning for [unit]
-                string cleanLine = Regex.Replace(line, @"\{\s*\$[^}]*\}", "");
-                var bracketMatch = UnitInBracketsRegex.Match(cleanLine);
-                if (bracketMatch.Success && !bracketMatch.Groups[1].Value.Contains(','))
+                string cleanRhs = Regex.Replace(rhs, @"\{\s*\$[^}]*\}", "");
+                // Only extract RHS unit annotation for simple literal assignments or explicit comment units,
+                // never picking up sub-expression units inside arithmetic or function calls.
+                string trimmedRhs = Regex.Replace(cleanRhs, @"\{[^}]*\}|""[^""]*""|//.*$", "").Trim();
+                bool isSimpleLiteral = Regex.IsMatch(trimmedRhs, @"^[+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?\s*\[[^\]]+\]\s*;?$");
+                if (isSimpleLiteral)
                 {
-                    unitFound = bracketMatch.Groups[1].Value.Trim();
+                    var bracketMatch = UnitInBracketsRegex.Match(trimmedRhs);
+                    if (bracketMatch.Success && !bracketMatch.Groups[1].Value.Contains(','))
+                        unitFound = bracketMatch.Groups[1].Value.Trim();
                 }
                 else
                 {
-                    var commentMatch = UnitInCommentRegex.Match(cleanLine);
+                    var commentMatch = UnitInCommentRegex.Match(cleanRhs);
                     if (commentMatch.Success && !commentMatch.Groups[1].Value.Contains(','))
-                    {
                         unitFound = commentMatch.Groups[1].Value.Trim();
-                    }
                 }
 
-                if (unitFound != null && Units.DimensionalUnits.TryParse(unitFound, out _))
+                bool isPureNumber = unitFound != null && double.TryParse(unitFound.Trim('(', ')', ' '), NumberStyles.Any, CultureInfo.InvariantCulture, out _);
+                if (unitFound != null && !isPureNumber && Units.DimensionalUnits.TryParse(unitFound, out _))
                 {
                     variableUnits[currentVarForUnit] = unitFound;
-                    currentVarForUnit = null;
                 }
-                else
-                {
-                    // Do not bleed onto unrelated subsequent lines
-                    currentVarForUnit = null;
-                }
+                currentVarForUnit = null;
             }
         }
         return variableUnits;

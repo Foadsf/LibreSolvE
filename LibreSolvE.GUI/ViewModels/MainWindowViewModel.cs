@@ -1455,10 +1455,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private void LoadModelFromDisk(string path)
+    private void LoadModelFromDisk(string path) => LoadDocument(EesBinaryCodec.ReadFile(path), path);
+
+    private void LoadDocument(EesDocument doc, string path)
     {
         _filePath = path;
-        var doc = EesBinaryCodec.ReadFile(path);
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
         _activeLookupTables = new LookupTableStore();
         foreach (var tbl in doc.EmbeddedLookupTables.GetAllTables())
@@ -1479,15 +1480,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StopMaxIter = doc.MaxIterations.ToString(CultureInfo.InvariantCulture);
             foreach (var v in doc.Variables)
             {
-                VariableInfoRows.Add(new VariableInfoRowItem
-                {
-                    Name = v.Name,
-                    GuessText = v.GuessValue.ToString("G6", CultureInfo.InvariantCulture),
-                    LowerText = v.LowerBound.HasValue ? v.LowerBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
-                    UpperText = v.UpperBound.HasValue ? v.UpperBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
-                    Units = v.Units,
-                    ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
-                });
+                VariableInfoRows.Add(ToRow(v));
             }
             // Keep user Equations window clean (just like F-Chart EES); variable guesses, bounds, and units live in Variable Info (F8)
             EquationsVM.EquationText = doc.EquationsText;
@@ -1716,7 +1709,7 @@ public partial class MainWindowViewModel : ViewModelBase
             AllowMultiple = false,
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("Equation Models (*.lse, *.ees, *.EES, *.ris)") { Patterns = new[] { "*.lse", "*.ees", "*.EES", "*.ris" } },
+                new FilePickerFileType("Equation Models (*.ees, *.eez, *.lse, *.ris)") { Patterns = new[] { "*.lse", "*.ees", "*.EES", "*.eez", "*.EEZ", "*.ris" } },
                 FilePickerFileTypes.All
             }
         });
@@ -1729,89 +1722,66 @@ public partial class MainWindowViewModel : ViewModelBase
             }
             else
             {
-                _filePath = res[0].Name;
                 await using var stream = await res[0].OpenReadAsync();
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
-                byte[] bytes = ms.ToArray();
-                if (EesBinaryCodec.IsBinaryEes(bytes))
-                {
-                    var doc = EesBinaryCodec.ReadBinary(bytes);
-                    _loadedEesDocument = doc;
-                    _activeLookupTables = new LookupTableStore();
-                    foreach (var tbl in doc.EmbeddedLookupTables.GetAllTables())
-                        _activeLookupTables.AddTable(tbl);
-                    RefreshLookupTableList();
-                    VariableInfoRows.Clear();
-                    foreach (var v in doc.Variables)
-                    {
-                        VariableInfoRows.Add(new VariableInfoRowItem
-                        {
-                            Name = v.Name,
-                            GuessText = v.GuessValue.ToString("G6", CultureInfo.InvariantCulture),
-                            LowerText = v.LowerBound.HasValue ? v.LowerBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
-                            UpperText = v.UpperBound.HasValue ? v.UpperBound.Value.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
-                            Units = v.Units,
-                            ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
-                        });
-                    }
-                    EquationsVM.EquationText = doc.EquationsText;
-                    WindowTitle = $"{Path.GetFileName(_filePath)} ({doc.VersionTag}) - LibreSolvE";
-                }
-                else
-                {
-                    string text = Encoding.UTF8.GetString(bytes);
-                    if (_filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
-                        text = RisConverter.ConvertToEes(text);
-                    EquationsVM.EquationText = text;
-                    WindowTitle = $"{Path.GetFileName(_filePath)} - LibreSolvE";
-                }
-                RunFile();
+                LoadDocument(EesBinaryCodec.ReadBytes(ms.ToArray(), res[0].Name), res[0].Name);
             }
         }
     }
 
     private async Task ImportRisAsync() => await OpenFileAsync();
 
+    private static string FormatGuess(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
+    private static string FormatBound(double? v, string unbounded) => v.HasValue ? FormatGuess(v.Value) : unbounded;
+
+    private static VariableInfoRowItem ToRow(EesVariableInfo v) => new()
+    {
+        Name = v.Name,
+        GuessText = FormatGuess(v.GuessValue),
+        LowerText = FormatBound(v.LowerBound, "-inf"),
+        UpperText = FormatBound(v.UpperBound, "+inf"),
+        Units = v.Units,
+        ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
+    };
+
+    /// <summary>
+    /// The document to save. An opened .EES keeps its variable order (tables refer to variables by index) and full
+    /// precision: the grid shows rounded text, so a field is written back only when the user changed that text.
+    /// </summary>
     private EesDocument BuildCurrentEesDocument()
     {
-        var doc = new EesDocument
-        {
-            VersionTag = _loadedEesDocument?.VersionTag ?? "X10.561",
-            EquationsText = EquationsVM.EquationText ?? "",
-            UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? new UnitSystemConfig(),
-            ResidualTolerance = double.TryParse(StopResidTol, NumberStyles.Any, CultureInfo.InvariantCulture, out double r) ? r : 1e-6,
-            ChangeTolerance = double.TryParse(StopChangeTol, NumberStyles.Any, CultureInfo.InvariantCulture, out double c) ? c : 1e-9,
-            MaxIterations = int.TryParse(StopMaxIter, out int m) ? m : 100,
-            RawHeaderMeta = _loadedEesDocument?.RawHeaderMeta,
-            RawPreVarTrailer = _loadedEesDocument?.RawPreVarTrailer,
-            RawPostVarTrailer = _loadedEesDocument?.RawPostVarTrailer
-        };
+        var doc = _loadedEesDocument?.CloneForEditing() ?? new EesDocument();
+        doc.EquationsText = EquationsVM.EquationText ?? "";
+        doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
+        static bool Num(string t, out double v) => double.TryParse(t, NumberStyles.Any, CultureInfo.InvariantCulture, out v) && double.IsFinite(v);
+        if (Num(StopResidTol, out double rt) && StopResidTol != doc.ResidualTolerance.ToString("G4", CultureInfo.InvariantCulture)) doc.ResidualTolerance = rt;
+        if (Num(StopChangeTol, out double ct) && StopChangeTol != doc.ChangeTolerance.ToString("G4", CultureInfo.InvariantCulture)) doc.ChangeTolerance = ct;
+        if (int.TryParse(StopMaxIter, out int mi)) doc.MaxIterations = mi;
+        if (_lastResult is { Succeeded: true, Store: not null }) doc.SetSolution(_lastResult.Store);
+
+        var byName = doc.Variables.GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         foreach (var row in VariableInfoRows)
         {
-            double? solved = double.TryParse(row.ValueFormatted, NumberStyles.Any, CultureInfo.InvariantCulture, out double sv) ? sv : null;
-            double guess = double.TryParse(row.GuessText, NumberStyles.Any, CultureInfo.InvariantCulture, out double gv) ? gv : 1.0;
-            double? lo = !row.LowerText.Contains("inf", StringComparison.OrdinalIgnoreCase) && double.TryParse(row.LowerText, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) ? lv : null;
-            double? hi = !row.UpperText.Contains("inf", StringComparison.OrdinalIgnoreCase) && double.TryParse(row.UpperText, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) ? uv : null;
-            doc.Variables.Add(new EesVariableInfo
-            {
-                Name = row.Name,
-                SolvedValue = solved,
-                GuessValue = guess,
-                LowerBound = lo,
-                UpperBound = hi,
-                Units = row.Units
-            });
+            if (!byName.TryGetValue(row.Name, out var v))
+                doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
+            if (row.GuessText != FormatGuess(v.GuessValue) && Num(row.GuessText, out double g)) v.GuessValue = g;
+            if (row.LowerText != FormatBound(v.LowerBound, "-inf")) v.LowerBound = Num(row.LowerText, out double lo) ? lo : null;
+            if (row.UpperText != FormatBound(v.UpperBound, "+inf")) v.UpperBound = Num(row.UpperText, out double hi) ? hi : null;
+            v.Units = row.Units;
         }
         return doc;
     }
 
+    private static bool IsEesPath(string path) =>
+        path.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".eez", StringComparison.OrdinalIgnoreCase);
+
     private async Task SaveFileAsync()
     {
         if (string.IsNullOrEmpty(_filePath)) { await SaveFileAsAsync(); return; }
-        if (_filePath.EndsWith(".ees", StringComparison.OrdinalIgnoreCase))
+        if (IsEesPath(_filePath))
         {
-            await File.WriteAllBytesAsync(_filePath, EesBinaryCodec.WriteBinary(BuildCurrentEesDocument()));
+            EesBinaryCodec.WriteFile(BuildCurrentEesDocument(), _filePath);
             StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}";
         }
         else
@@ -1832,25 +1802,22 @@ public partial class MainWindowViewModel : ViewModelBase
             FileTypeChoices = new[]
             {
                 new FilePickerFileType("LibreSolvE Model (*.lse)") { Patterns = new[] { "*.lse" } },
-                new FilePickerFileType("F-Chart EES Binary (*.ees)") { Patterns = new[] { "*.ees" } }
+                new FilePickerFileType("EES Binary (*.ees, *.eez)") { Patterns = new[] { "*.ees", "*.eez" } }
             }
         });
         if (file != null)
         {
-            _filePath = file.TryGetLocalPath() ?? file.Name;
-            await using var s = await file.OpenWriteAsync();
-            if (_filePath.EndsWith(".ees", StringComparison.OrdinalIgnoreCase))
-            {
-                byte[] bin = EesBinaryCodec.WriteBinary(BuildCurrentEesDocument());
-                await s.WriteAsync(bin);
-                StatusText = $"Exported native binary EES: {Path.GetFileName(_filePath)} ({bin.Length} B)";
-            }
+            string? local = file.TryGetLocalPath();
+            _filePath = local ?? file.Name;
+            if (local != null && IsEesPath(local))
+                EesBinaryCodec.WriteFile(BuildCurrentEesDocument(), local);
             else
             {
+                await using var s = await file.OpenWriteAsync();
                 using var w = new StreamWriter(s);
                 await w.WriteAsync(EquationsVM.EquationText);
-                StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
             }
+            StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
         }
     }
 

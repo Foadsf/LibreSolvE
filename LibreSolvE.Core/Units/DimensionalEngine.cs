@@ -20,6 +20,7 @@ public sealed class UnitSystemConfig
     public string EnergyUnit { get; set; } = "kJ";       // J, kJ, MJ, Btu
     public string MassBasis { get; set; } = "mass";      // mass, molar
     public bool TrigInDegrees { get; set; } = false;     // Rad default for corpus compat; $UnitSystem Deg switches to Deg
+    public bool NasaMode { get; set; } = false;          // Enabled by $Load NASA (JANAF absolute formation enthalpy/Gibbs)
 
     public void ApplyDirective(string directiveLine)
     {
@@ -295,6 +296,8 @@ public static class DimensionalUnits
 
             // Mass
             ["kg"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
+            ["kg_m"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
+            ["kgm"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
             ["g"] = new(0, 1, 0, 0, 0, 0, 0, 1e-3),
             ["mg"] = new(0, 1, 0, 0, 0, 0, 0, 1e-6),
             ["ug"] = new(0, 1, 0, 0, 0, 0, 0, 1e-9),
@@ -604,6 +607,8 @@ public static class DimensionalUnits
             .Replace("°", "");
 
         if (s.StartsWith('[') && s.EndsWith(']')) s = s[1..^1].Trim();
+        while (s.StartsWith('(') && s.EndsWith(')') && IsBalancedParens(s[1..^1]))
+            s = s[1..^1].Trim();
         if (string.IsNullOrEmpty(s)) return false;
 
         // Direct lookup first (preserves affine temperature flags)
@@ -698,7 +703,7 @@ public static class DimensionalUnits
         ExactRational exp = ExactRational.One;
         string basePart = factor;
 
-        int caret = factor.IndexOf('^');
+        int caret = FindTopLevelChar(factor, '^');
         if (caret >= 0)
         {
             basePart = factor[..caret].Trim();
@@ -738,7 +743,7 @@ public static class DimensionalUnits
             }
         }
 
-        if (basePart.StartsWith('(') && basePart.EndsWith(')'))
+        if (basePart.StartsWith('(') && basePart.EndsWith(')') && IsBalancedParens(basePart[1..^1]))
         {
             if (!TryParse(basePart[1..^1], out var inner)) return false;
             result = inner.Power(exp);
@@ -782,6 +787,18 @@ public static class DimensionalUnits
         }
         list.Add((currentOp, s[start..]));
         return list;
+    }
+
+    private static int FindTopLevelChar(string s, char target)
+    {
+        int depth = 0;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '(') depth++;
+            else if (s[i] == ')') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && s[i] == target) return i;
+        }
+        return -1;
     }
 
     private static List<string> SplitTopLevel(string s, char sep)

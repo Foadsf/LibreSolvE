@@ -39,7 +39,7 @@ public static class ThermophysicalProperties
     {
         // Primary state properties
         "Enthalpy", "Entropy", "Density", "Volume", "IntEnergy",
-        "Temperature", "Pressure", "Quality",
+        "Temperature", "Pressure", "Quality", "MassFraction",
         // Specific heats & thermodynamic derivatives
         "Cp", "Specheat", "Cv", "SoundSpeed", "CompressibilityFactor", "IsentropicExponent",
         "VolExpCoef", "IsothermalCompress", "JouleThomson",
@@ -63,6 +63,7 @@ public static class ThermophysicalProperties
     private static readonly Dictionary<string, string[]> FluidCatalogBacking = new()
     {
         ["Water / Steam (IAPWS-IF97)"] = new[] { "Water", "Steam", "Steam_IAPWS", "Steam_NBS", "H2O" },
+        ["Binary Absorption Mixtures"] = new[] { "NH3H2O", "LiBrH2O" },
         ["Psychrometrics (ASHRAE)"] = new[] { "AirH2O" },
         ["Refrigerants & HFOs"] = new[]
         {
@@ -314,6 +315,19 @@ public static class ThermophysicalProperties
         // JANAF Ideal-Gas Enthalpy/Entropy (includes standard enthalpy of formation h_f0 at 298.15 K!)
         if (prop == "ENTHALPY_JANAF" || prop == "ENTROPY_JANAF")
             return EvaluateJanaf(prop, fluid, namedInputs, units);
+
+        // Binary Absorption Mixtures (NH3H2O & LiBrH2O)
+        if (fluid == "NH3H2O" || fluid == "AMMONIAWATER")
+            return BinaryMixtures.EvaluateNh3H2O(prop, namedInputs, units);
+        if (fluid == "LIBRH2O" || fluid == "LIBR")
+            return BinaryMixtures.EvaluateLiBrH2O(prop, namedInputs, units);
+
+        // NASA / JANAF mode ($Load NASA): use absolute formation enthalpy & standard-state Gibbs energy
+        if (units.NasaMode && prop is "ENTHALPY" or "ENTROPY" or "CP" or "GIBBSFREEENERGY" or "INTENERGY" &&
+            TryMapNasaSpecies(fluid, out string nasaKey))
+        {
+            return EvaluateNasaProperty(prop, nasaKey, namedInputs, units);
+        }
 
         // Psychrometrics
         if (fluid == "AIRH2O")
@@ -831,6 +845,8 @@ public static class ThermophysicalProperties
     internal static double GetMolarMass(string fluid)
     {
         if (fluid == "WATER" || fluid == "H2O_IG" || fluid == "WATER_LIQ" || fluid == "ICE") return 18.015268;
+        if (fluid == "NH3H2O" || fluid == "AMMONIAWATER") return 17.52;
+        if (fluid == "LIBRH2O" || fluid == "LIBR") return 50.0;
         if (RealFluids.TryGetValue(fluid, out var rf)) return rf.MolarMass;
         if (IdealGases.TryGetValue(fluid, out var ig)) return ig.MolarMass;
         if (SolidData.TryGetValue(fluid, out var s)) return s.MolarMass;
@@ -939,6 +955,60 @@ public static class ThermophysicalProperties
         ("AMMONIA", true) => 22500000.0,  ("AMMONIA", false) => 18600000.0,
         _ => throw new ArgumentException($"Heating value not defined for non-fuel '{fluid}'.")
     };
+
+    private static bool TryMapNasaSpecies(string fluid, out string igKey)
+    {
+        igKey = fluid switch
+        {
+            "WATER" or "H2O" => "H2O_IG",
+            "CO2" => "CO2_IG",
+            "PROPANE" => "C3H8",
+            "BUTANE" => "C4H10",
+            "ETHANE" => "C2H6",
+            "OCTANE" => "C8H18",
+            _ => fluid
+        };
+        return IdealGases.ContainsKey(igKey);
+    }
+
+    /// <summary>
+    /// Evaluates F-Chart's external NASA library procedure: CALL nasa(S$, T : cp, h, s)
+    /// returning molar or mass cp, total enthalpy (including h_f^0 at 298.15 K), and standard-state entropy at 1 bar.
+    /// </summary>
+    public static (double Cp, double H, double S) EvaluateNasaTuple(string species, double T_input, UnitSystemConfig units)
+    {
+        string fluid = CanonicalFluid(species);
+        if (!TryMapNasaSpecies(fluid, out string igKey))
+            throw new ArgumentException($"NASA/JANAF species '{species}' is not available.");
+        double T = ToKelvin(T_input, units);
+        var st = ComputeIdealGasState(igKey, T, 100000.0);
+        double mm = GetMolarMass(igKey);
+        double hSensible = st.H - ComputeIdealGasState(igKey, 298.15, 100000.0).H;
+        double hTotal = GetEnthalpyFormationSI(igKey) + hSensible;
+        return (FromJPerKgK(st.Cp, units, mm), FromJPerKg(hTotal, units, mm), FromJPerKgK(st.S, units, mm));
+    }
+
+    private static double EvaluateNasaProperty(string prop, string igKey, Dictionary<string, double> inputs, UnitSystemConfig units)
+    {
+        double T = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
+        double P = inputs.TryGetValue("P", out double pIn) ? ToPa(pIn, units) : 100000.0;
+        var st = ComputeIdealGasState(igKey, T, P);
+        double mm = GetMolarMass(igKey);
+        double R = 8314.462618 / mm;
+        double hSensible = st.H - ComputeIdealGasState(igKey, 298.15, 100000.0).H;
+        double hTotal = GetEnthalpyFormationSI(igKey) + hSensible;
+        // Standard-state reference pressure 1 bar (100,000 Pa) per JANAF/NASA
+        double sBar = st.S + R * Math.Log(101325.0 / 100000.0);
+        return prop switch
+        {
+            "ENTHALPY" => FromJPerKg(hTotal, units, mm),
+            "INTENERGY" => FromJPerKg(hTotal - R * T, units, mm),
+            "ENTROPY" => FromJPerKgK(sBar, units, mm),
+            "CP" => FromJPerKgK(st.Cp, units, mm),
+            "GIBBSFREEENERGY" => FromJPerKg(hTotal - T * sBar, units, mm),
+            _ => FromJPerKg(hTotal, units, mm)
+        };
+    }
 
     private static double EvaluateJanaf(string prop, string fluid, Dictionary<string, double> inputs, UnitSystemConfig units)
     {

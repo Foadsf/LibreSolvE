@@ -25,6 +25,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -46,12 +47,31 @@ public sealed class EesVariableInfo
     public bool IsFixedInput { get; set; }
     /// <summary>True when VarRec+74 == 4 (EES string variable, e.g. G$, P$, Stroke$).</summary>
     public bool IsStringVariable { get; set; }
+    /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
+    internal int RecordIndex { get; set; } = -1;
+}
+
+public enum EesContainerKind
+{
+    /// <summary>Plain-text .lse / .ees / .txt</summary>
+    PlainText,
+    /// <summary>Native binary .EES</summary>
+    BinaryEes,
+    /// <summary>.EEZ: a zip archive holding one binary .EES</summary>
+    CompressedEez
 }
 
 public sealed class EesDocument
 {
     public string VersionTag { get; set; } = "X10.561";
     public bool IsBinarySource { get; set; }
+    public EesContainerKind Container { get; set; } = EesContainerKind.PlainText;
+    /// <summary>Name of the .EES entry inside a .EEZ archive.</summary>
+    public string? EezEntryName { get; set; }
+    /// <summary>Hidden tags EES appends to the equations ({$ID$...}{$PX$...}); kept for saving, never shown to the user.</summary>
+    public string TrailingMetaComments { get; set; } = string.Empty;
+    /// <summary>The file as read. Saving patches this instead of rebuilding it, so nothing LibreSolvE does not model is lost.</summary>
+    internal byte[]? OriginalBytes { get; set; }
     public bool WasRtfEncoded { get; set; }
     public bool ComplexMode { get; set; }
     public string EquationsText { get; set; } = string.Empty;
@@ -72,6 +92,29 @@ public sealed class EesDocument
     public byte[]? RawHeaderMeta { get; set; }
     public byte[]? RawPreVarTrailer { get; set; }
     public byte[]? RawPostVarTrailer { get; set; }
+
+    /// <summary>An independent copy to edit and save; the copy still saves by patching the original file.</summary>
+    public EesDocument CloneForEditing()
+    {
+        if (OriginalBytes == null) throw new InvalidOperationException("Only documents read from a binary .EES file can be cloned.");
+        var copy = EesBinaryCodec.ReadBinary(OriginalBytes);
+        copy.Container = Container;
+        copy.EezEntryName = EezEntryName;
+        return copy;
+    }
+
+    /// <summary>Stores a solution in the Variable Info table, adding variables the file did not have yet.</summary>
+    public void SetSolution(VariableStore store)
+    {
+        var byName = Variables.GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!byName.TryGetValue(name, out var v))
+                Variables.Add(v = new EesVariableInfo { Name = name, GuessValue = store.GetGuessValue(name) });
+            v.SolvedValue = store.GetVariable(name);
+            if (string.IsNullOrWhiteSpace(v.Units)) v.Units = store.GetUnit(name);
+        }
+    }
 
     /// <summary>
     /// Converts this document into canonical LibreSolvE (.lse) source text,
@@ -162,6 +205,9 @@ public sealed class EesDocument
 
 public static class EesBinaryCodec
 {
+    private static readonly Regex TrailingEesMetaRegex =
+        new(@"(?:\{\$(?:NC|WD|ID|PX|ST|FO|DI|TB)\$[^}]*\}\s*)+$", RegexOptions.Compiled);
+
     private const int HeaderSize = 20;
     private const int TrailerVarCountOffset = 0x6C4;
     private const int TrailerRecSizeOffset = 0x6C6;
@@ -229,24 +275,62 @@ public static class EesBinaryCodec
     }
 
     /// <summary>
-    /// Loads either a binary .EES file, a plaintext .lse/.ees/.txt file, or a .ris file.
+    /// Loads a binary .EES, a compressed .EEZ, a plain-text .lse/.ees/.txt, or an EngineeringSuite .ris file.
     /// </summary>
-    public static EesDocument ReadFile(string path)
+    public static EesDocument ReadFile(string path) => ReadBytes(File.ReadAllBytes(path), path);
+
+    public static EesDocument ReadBytes(byte[] bytes, string? path = null)
     {
-        byte[] bytes = File.ReadAllBytes(path);
+        if (IsZip(bytes))
+        {
+            using var zip = new ZipArchive(new MemoryStream(bytes, writable: false), ZipArchiveMode.Read);
+            var entry = zip.Entries.FirstOrDefault(e => e.FullName.EndsWith(".ees", StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidDataException("The .EEZ archive contains no .EES file.");
+            using var inner = new MemoryStream();
+            using (var es = entry.Open()) es.CopyTo(inner);
+            var zipped = ReadBytes(inner.ToArray(), entry.FullName);
+            zipped.Container = EesContainerKind.CompressedEez;
+            zipped.EezEntryName = entry.FullName;
+            return zipped;
+        }
         if (IsBinaryEes(bytes))
             return ReadBinary(bytes);
 
-        string text = Encoding.UTF8.GetString(bytes);
-        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
-        if (path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
+        string text = DecodeText(bytes);
+        if (path != null && path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
             text = Analysis.RisConverter.ConvertToEes(text);
+        return new EesDocument { IsBinarySource = false, EquationsText = text };
+    }
 
-        return new EesDocument
+    /// <summary>
+    /// Saves to .EEZ, binary .EES or text. A document that came from a binary file stays binary
+    /// unless the target has a text extension.
+    /// </summary>
+    public static void WriteFile(EesDocument doc, string path)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".eez")
         {
-            IsBinarySource = false,
-            EquationsText = text
-        };
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            using (var es = zip.CreateEntry(doc.EezEntryName ?? Path.ChangeExtension(Path.GetFileName(path), ".EES"), CompressionLevel.Optimal).Open())
+                es.Write(WriteBinary(doc));
+            File.WriteAllBytes(path, ms.ToArray());
+        }
+        else if (ext == ".ees")
+            File.WriteAllBytes(path, WriteBinary(doc));
+        else
+            File.WriteAllText(path, doc.IsBinarySource ? doc.ToLseSource() : doc.EquationsText, new UTF8Encoding(false));
+    }
+
+    private static bool IsZip(ReadOnlySpan<byte> b) => b.Length > 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
+
+    private static string DecodeText(byte[] raw)
+    {
+        if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
+        int bom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+        try { return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(raw, bom, raw.Length - bom); }
+        catch (DecoderFallbackException) { return DecodeCp1252(raw, 0, raw.Length); } // text saved by EES on Windows
     }
 
     /// <summary>
@@ -257,7 +341,7 @@ public static class EesBinaryCodec
         if (!IsBinaryEes(data))
             throw new InvalidDataException("Data does not start with a valid F-Chart EES binary header.");
 
-        var doc = new EesDocument { IsBinarySource = true };
+        var doc = new EesDocument { IsBinarySource = true, Container = EesContainerKind.BinaryEes, OriginalBytes = data };
         int vlen = data[0];
         doc.VersionTag = Encoding.ASCII.GetString(data, 1, vlen);
         doc.ComplexMode = doc.VersionTag.StartsWith("C", StringComparison.OrdinalIgnoreCase);
@@ -275,6 +359,13 @@ public static class EesBinaryCodec
         else
         {
             doc.EquationsText = NormalizeLineEndings(rawEq);
+        }
+
+        var meta = TrailingEesMetaRegex.Match(doc.EquationsText.TrimEnd());
+        if (meta.Success)
+        {
+            doc.TrailingMetaComments = meta.Value;
+            doc.EquationsText = doc.EquationsText[..meta.Index];
         }
 
         int trOff = HeaderSize + eqLen;
@@ -336,6 +427,7 @@ public static class EesBinaryCodec
                     var vInfo = new EesVariableInfo
                     {
                         Name = name,
+                        RecordIndex = i,
                         SolvedValue = (double.IsFinite(solved) && Math.Abs(solved - (-9999.0)) > 1e-9) ? solved : null,
                         GuessValue = (double.IsFinite(guess) && Math.Abs(guess - (-9999.0)) > 1e-9) ? guess : 1.0,
                         HasNonDefaultGuess = double.IsFinite(guess) && Math.Abs(guess - 1.0) > 1e-12 && Math.Abs(guess - (-9999.0)) > 1e-9,
@@ -369,6 +461,93 @@ public static class EesBinaryCodec
     /// header, CP1252 equations, unit system, stop criteria, and 338-byte variable info records.
     /// </summary>
     public static byte[] WriteBinary(EesDocument doc)
+        => doc.OriginalBytes != null ? PatchOriginal(doc, doc.OriginalBytes) : BuildNew(doc);
+
+    /// <summary>
+    /// Writes an edited document by patching the file it was read from. Only fields that changed are touched:
+    /// an unedited document is reproduced byte for byte, and tables, plots and the Diagram window survive an edit.
+    /// </summary>
+    private static byte[] PatchOriginal(EesDocument doc, byte[] original)
+    {
+        var before = ReadBinary(original);
+        int oldEqLen = (int)BitConverter.ToUInt32(original, 16);
+        byte[] payload;
+        if (doc.EquationsText == before.EquationsText && doc.TrailingMetaComments == before.TrailingMetaComments)
+            payload = original[HeaderSize..(HeaderSize + oldEqLen)];
+        else
+        {
+            string text = NormalizeLineEndings(doc.EquationsText ?? string.Empty) + doc.TrailingMetaComments;
+            payload = EncodeCp1252(doc.WasRtfEncoded ? TextToRtf(text) : text.Replace("\n", "\r\n"));
+            if (oldEqLen > 0 && original[HeaderSize + oldEqLen - 1] == 0) payload = payload.Append((byte)0).ToArray();
+        }
+
+        byte[] tail = original[(HeaderSize + oldEqLen)..];
+        if (tail.Length >= 6 && doc.UnitSystem.ToString() != before.UnitSystem.ToString())
+            EncodeUnitSystem(doc.UnitSystem, tail, 0);
+        if (tail.Length >= 0x3A)
+        {
+            if (doc.ResidualTolerance != before.ResidualTolerance) WriteFloat80(doc.ResidualTolerance, tail, 0x24);
+            if (doc.ChangeTolerance != before.ChangeTolerance) WriteFloat80(doc.ChangeTolerance, tail, 0x2E);
+            if (doc.MaxIterations != before.MaxIterations)
+                BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(tail, 0x38);
+        }
+
+        // Variable records keep their positions (tables refer to them by index); new ones go at the end.
+        var added = new List<EesVariableInfo>();
+        var oldByIndex = before.Variables.ToDictionary(v => v.RecordIndex);
+        foreach (var v in doc.Variables)
+        {
+            if (v.RecordIndex < 0) { added.Add(v); continue; }
+            var o = oldByIndex[v.RecordIndex];
+            int r = TrailerVarRecordsOffset + v.RecordIndex * EesVarRecordSize;
+            if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
+            if (v.SolvedValue != o.SolvedValue) WriteFloat80(v.SolvedValue ?? -9999.0, tail, r + 31);
+            if (v.GuessValue != o.GuessValue) WriteFloat80(v.GuessValue, tail, r + 41);
+            if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
+            if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
+            if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
+        }
+        if (added.Count > 0 && tail.Length >= TrailerVarRecordsOffset &&
+            BitConverter.ToUInt32(tail, TrailerRecSizeOffset) == EesVarRecordSize)
+        {
+            int count = BitConverter.ToUInt16(tail, TrailerVarCountOffset);
+            int insertAt = TrailerVarRecordsOffset + count * EesVarRecordSize;
+            byte[] records = new byte[added.Count * EesVarRecordSize];
+            for (int i = 0; i < added.Count; i++) WriteVariableRecord(added[i], records, i * EesVarRecordSize);
+            BitConverter.GetBytes((ushort)(count + added.Count)).CopyTo(tail, TrailerVarCountOffset);
+            tail = tail[..insertAt].Concat(records).Concat(tail[insertAt..]).ToArray();
+        }
+
+        byte[] result = new byte[HeaderSize + payload.Length + tail.Length];
+        Buffer.BlockCopy(original, 0, result, 0, 16);
+        BitConverter.GetBytes((uint)payload.Length).CopyTo(result, 16);
+        payload.CopyTo(result, HeaderSize);
+        tail.CopyTo(result, HeaderSize + payload.Length);
+        return result;
+    }
+
+    private static void WriteLowerBound(double? value, byte[] buf, int offset)
+    {
+        if (value.HasValue) WriteFloat80(value.Value, buf, offset); else WriteEesNegInfSentinel(buf, offset);
+    }
+
+    private static void WriteUpperBound(double? value, byte[] buf, int offset)
+    {
+        if (value.HasValue) WriteFloat80(value.Value, buf, offset); else WriteEesPosInfSentinel(buf, offset);
+    }
+
+    private static void WriteVariableRecord(EesVariableInfo v, byte[] buf, int r)
+    {
+        WriteShortString(v.Name, buf, r, 30);
+        WriteFloat80(v.SolvedValue ?? -9999.0, buf, r + 31);
+        WriteFloat80(v.GuessValue, buf, r + 41);
+        WriteLowerBound(v.LowerBound, buf, r + 51);
+        WriteUpperBound(v.UpperBound, buf, r + 61);
+        WriteShortString(v.Units, buf, r + 77, 44);
+        WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, r + 122, 30);
+    }
+
+    private static byte[] BuildNew(EesDocument doc)
     {
         string ver = string.IsNullOrWhiteSpace(doc.VersionTag)
             ? (doc.ComplexMode ? "C10.561" : "X10.561")
@@ -414,21 +593,7 @@ public static class EesBinaryCodec
 
         for (int i = 0; i < doc.Variables.Count; i++)
         {
-            var v = doc.Variables[i];
-            int rBase = tr + TrailerVarRecordsOffset + i * EesVarRecordSize;
-            WriteShortString(v.Name, buf, rBase, 30);
-            WriteFloat80(v.SolvedValue ?? -9999.0, buf, rBase + 31);
-            WriteFloat80(v.GuessValue, buf, rBase + 41);
-            if (v.LowerBound.HasValue)
-                WriteFloat80(v.LowerBound.Value, buf, rBase + 51);
-            else
-                WriteEesNegInfSentinel(buf, rBase + 51);
-            if (v.UpperBound.HasValue)
-                WriteFloat80(v.UpperBound.Value, buf, rBase + 61);
-            else
-                WriteEesPosInfSentinel(buf, rBase + 61);
-            WriteShortString(v.Units ?? string.Empty, buf, rBase + 77, 44);
-            WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, rBase + 122, 30);
+            WriteVariableRecord(doc.Variables[i], buf, tr + TrailerVarRecordsOffset + i * EesVarRecordSize);
         }
 
         // Preserve original post-variable trailer bytes (Lookup/Parametric tables, Diagram & Plots) losslessly
@@ -753,6 +918,28 @@ public static class EesBinaryCodec
             }
         }
         return bytes;
+    }
+
+    /// <summary>Encodes EES source text as the RTF that EES v12+ stores for its Equations window.</summary>
+    public static string TextToRtf(string text)
+    {
+        var sb = new StringBuilder(text.Length + 160);
+        sb.Append("{\\rtf1\\ansi\\ansicpg1252\\deff0\\nouicompat{\\fonttbl{\\f0\\fnil\\fcharset0 Arial;}}\r\n");
+        sb.Append("{\\colortbl ;\\red0\\green0\\blue0;}\\viewkind4\\uc1\\pard\\cf1\\f0\\fs20 ");
+        foreach (char ch in NormalizeLineEndings(text))
+        {
+            if (ch == '\n') sb.Append("\\par\r\n");
+            else if (ch is '\\' or '{' or '}') sb.Append('\\').Append(ch);
+            else if (ch == '\t') sb.Append("\\tab ");
+            else if (ch is >= ' ' and <= '~') sb.Append(ch);
+            else
+            {
+                byte b = EncodeCp1252(ch.ToString())[0];
+                if (b != (byte)'?') sb.Append("\\'").Append(b.ToString("x2", CultureInfo.InvariantCulture));
+                else sb.Append("\\u").Append((short)ch).Append('?');
+            }
+        }
+        return sb.Append("}\r\n").ToString();
     }
 
     private static string NormalizeLineEndings(string s)

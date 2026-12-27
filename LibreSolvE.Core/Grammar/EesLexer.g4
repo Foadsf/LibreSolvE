@@ -6,6 +6,9 @@ lexer grammar EesLexer;
 @lexer::members {
     private int _lastNonHiddenType = -1;
     private int _parenDepth = 0;
+    // One entry per open '[': true when it opens an array literal rather than a subscript.
+    private readonly System.Collections.Generic.Stack<bool> _literalBrackets = new();
+    private bool _afterArrayLiteral = false;
 
     private bool ShouldEmitImplicitSemi()
     {
@@ -29,6 +32,9 @@ lexer grammar EesLexer;
         {
             if (token.Type == LPAREN || token.Type == LBRACK) _parenDepth++;
             else if ((token.Type == RPAREN || token.Type == RBRACK) && _parenDepth > 0) _parenDepth--;
+            _afterArrayLiteral = false;
+            if (token.Type == LBRACK) _literalBrackets.Push(_lastNonHiddenType != ID && _lastNonHiddenType != CASE && _lastNonHiddenType != PRINT);
+            else if (token.Type == RBRACK && _literalBrackets.Count > 0) _afterArrayLiteral = _literalBrackets.Pop();
             _lastNonHiddenType = token.Type;
         }
         return token;
@@ -74,7 +80,7 @@ DOTDOT     : '..' ;
 // literal (ignoring whitespace). Array subscripts (`X[5]`, `err[1..M]`)
 // follow an ID. Tracking _lastNonHiddenType disambiguates both with zero
 // conflict and delivers the unit string directly to NumberNode in the AST.
-UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER}? '[' ~[\r\n\]]+ ']' ;
+UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER || _lastNonHiddenType == RPAREN || _afterArrayLiteral}? '[' ~[\r\n\]]+ ']' ;
 
 // --- Single-char Operators & Delimiters ---
 PLUS       : '+' ;
@@ -130,7 +136,7 @@ WS : [ \t\u00A0]+ -> channel(HIDDEN) ;
 // --- Fragments ---
 fragment BRACE_CONTENT : ~[{}] | '{' BRACE_CONTENT* '}' ;
 fragment INT           : [0-9]+ ;
-fragment FLOAT         : INT '.' [0-9]+ EXP? | '.' [0-9]+ EXP? | INT EXP ;
+fragment FLOAT         : INT '.' [0-9]+ EXP? | INT '.' {InputStream.LA(1) != '.'}? EXP? | '.' [0-9]+ EXP? | INT EXP ;
 fragment EXP           : [eE] [+\-]? INT ;
 
 fragment A : [aA] ; fragment B : [bB] ; fragment C : [cC] ; fragment D : [dD] ;

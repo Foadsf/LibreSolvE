@@ -1,6 +1,7 @@
 // LibreSolvE.Core/Parsing/AstBuilderVisitor.cs
 using Antlr4.Runtime;
 using Antlr4.Runtime.Misc;
+using Antlr4.Runtime.Tree;
 using LibreSolvE.Core.Ast;
 using System;
 using System.Collections.Generic;
@@ -122,6 +123,12 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitDirectiveStatement([NotNull] EesParser.DirectiveStatementContext context)
         => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
 
+    public override AstNode VisitEmptyStmt([NotNull] EesParser.EmptyStmtContext context)
+        => WithLine(new DirectiveNode(""), context);
+
+    public override AstNode VisitProcDirectiveStmt([NotNull] EesParser.ProcDirectiveStmtContext context)
+        => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
+
     public override AstNode VisitExplicitAssignStatement([NotNull] EesParser.ExplicitAssignStatementContext context)
         => Visit(context.explicitAssignment());
 
@@ -192,9 +199,6 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
 
     public override AstNode VisitProcDuplicateStmt([NotNull] EesParser.ProcDuplicateStmtContext context)
         => Visit(context.procDuplicate());
-
-    public override AstNode VisitProcDirectiveStmt([NotNull] EesParser.ProcDirectiveStmtContext context)
-        => WithLine(new DirectiveNode(context.DIRECTIVE().GetText()), context);
 
     public override AstNode VisitProcSimpleStmt([NotNull] EesParser.ProcSimpleStmtContext context)
         => Visit(context.procSimpleStatement());
@@ -374,14 +378,7 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         if (!double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double value))
             throw new ParsingException($"Could not parse number '{text}' at line {context.Start.Line}.");
 
-        string? unit = null;
-        if (context.UNIT_ANNOTATION() != null)
-        {
-            string raw = context.UNIT_ANNOTATION().GetText();
-            if (raw.Length >= 2 && raw[0] == '[' && raw[^1] == ']')
-                unit = raw[1..^1].Trim();
-        }
-        return WithLine(new NumberNode(value, unit), context);
+        return WithLine(new NumberNode(value, UnitText(context.UNIT_ANNOTATION())), context);
     }
 
     public override AstNode VisitStringAtom([NotNull] EesParser.StringAtomContext context)
@@ -395,9 +392,15 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
 
     public override AstNode VisitArrayLiteralAtom([NotNull] EesParser.ArrayLiteralAtomContext context)
     {
-        var elems = context._elems.Select(e => (ExpressionNode)Visit(e)).ToList();
+        // A unit after the closing bracket applies to every bare number: [10, 20] [m]
+        string? unit = UnitText(context.UNIT_ANNOTATION());
+        var elems = context._elems.Select(e => (ExpressionNode)Visit(e))
+            .Select(e => unit != null && e is NumberNode { UnitAnnotation: null } n ? new NumberNode(n.Value, unit) { Line = n.Line } : e)
+            .ToList();
         return WithLine(new ArrayLiteralNode(elems), context);
     }
+
+    private static string? UnitText(ITerminalNode? annotation) => annotation?.GetText()[1..^1].Trim();
 
     public override AstNode VisitFuncCallAtom([NotNull] EesParser.FuncCallAtomContext context)
         => Visit(context.functionCall());

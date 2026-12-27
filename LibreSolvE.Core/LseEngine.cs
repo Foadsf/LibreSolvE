@@ -83,7 +83,7 @@ public sealed class PreparedLseModel
 public static class LseEngine
 {
     private static readonly Regex IncludeRegex =
-        new(@"(?mi)^\s*\$Include\s+'([^']+)'\s*$", RegexOptions.Compiled);
+        new(@"(?mi)^\s*\$Include\s+'?([^'\r\n]+?)'?\s*$", RegexOptions.Compiled);
 
     public static EesFileNode ParseToAst(string sourceText)
     {
@@ -117,16 +117,20 @@ public static class LseEngine
             if (!File.Exists(full))
                 throw new FileNotFoundException($"$Include file not found: '{rel}' (resolved to '{full}').");
             if (!visited.Add(full)) return $"{{ Skipped cyclic $Include '{rel}' }}";
-            string included = File.ReadAllText(full);
+            string included = EesBinaryCodec.ReadFile(full).EquationsText;
             return PreprocessIncludes(included, Path.GetDirectoryName(full), visited);
         });
     }
 
     public static EesDocument LoadFile(string path) => EesBinaryCodec.ReadFile(path);
 
+    /// <summary>Opens and solves a binary .EES, compressed .EEZ, text .ees/.lse/.txt or EngineeringSuite .ris file.</summary>
     public static LseExecutionResult RunFile(string path, LseRunOptions? options = null)
+        => RunDocument(EesBinaryCodec.ReadFile(path), path, options);
+
+    /// <summary>Solves a loaded document. <paramref name="path"/> resolves its relative $Include and lookup files.</summary>
+    public static LseExecutionResult RunDocument(EesDocument doc, string path, LseRunOptions? options = null)
     {
-        var doc = EesBinaryCodec.ReadFile(path);
         var opts = options != null
             ? new LseRunOptions
             {
@@ -700,7 +704,15 @@ public static class LseEngine
         IReadOnlyDictionary<string, double> inputUncertainties,
         LseRunOptions? baseOptions = null)
     {
-        var baseRun = Run(sourceText, baseOptions);
+        var uncOpts = new LseRunOptions
+        {
+            BaseDirectory = baseOptions?.BaseDirectory,
+            LookupTables = baseOptions?.LookupTables,
+            SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+            AutoUnits = baseOptions?.AutoUnits ?? false,
+            PreprocessContext = new EesPreprocessContext { InUncertainty = true }
+        };
+        var baseRun = Run(sourceText, uncOpts);
         if (!baseRun.Succeeded || baseRun.Store == null)
             throw new InvalidOperationException($"Base run failed: {baseRun.FailureMessage}");
 
@@ -722,13 +734,15 @@ public static class LseEngine
             {
                 BaseDirectory = baseOptions?.BaseDirectory,
                 SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 + h }
+                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 + h },
+                PreprocessContext = new EesPreprocessContext { InUncertainty = true }
             };
             var optM = new LseRunOptions
             {
                 BaseDirectory = baseOptions?.BaseDirectory,
                 SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 - h }
+                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [inVar] = x0 - h },
+                PreprocessContext = new EesPreprocessContext { InUncertainty = true }
             };
 
             var rP = Run(tpl, optP);
@@ -783,7 +797,8 @@ public static class LseEngine
             {
                 BaseDirectory = baseOptions?.BaseDirectory,
                 SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
-                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [decisionVar] = x }
+                Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { [decisionVar] = x },
+                PreprocessContext = new EesPreprocessContext { InMinMax = true }
             });
             if (!r.Succeeded || r.Store == null) return double.PositiveInfinity;
             double v = r.Store.GetVariable(objectiveVar);
@@ -866,7 +881,8 @@ public static class LseEngine
                 BaseDirectory = baseOptions?.BaseDirectory,
                 SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
                 AutoUnits = baseOptions?.AutoUnits ?? false,
-                Overrides = ov
+                Overrides = ov,
+                PreprocessContext = new EesPreprocessContext { InMinMax = true }
             });
             if (!r.Succeeded || r.Store == null) return 1e30 + penalty;
             double objVal = r.Store.GetVariable(objectiveVar);
@@ -925,7 +941,8 @@ public static class LseEngine
                     {
                         [outerSweep.Variable] = ov,
                         [innerSweep.Variable] = iv
-                    }
+                    },
+                    PreprocessContext = new EesPreprocessContext { InParametricTable = true }
                 });
                 var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
                 {

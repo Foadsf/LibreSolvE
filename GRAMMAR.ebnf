@@ -70,6 +70,7 @@ proc_stmt_body   = if_stmt
                  | proc_simple_stmt ;
 
 proc_simple_stmt = lvalue , ( ":=" | "=" ) , expression , [ ";" ]
+                 | directive
                  | call_stmt
                  | "GOTO" , integer , [ ";" ]
                  | "RETURN" , [ ";" ] ;
@@ -109,7 +110,7 @@ primary          = number , [ unit_annotation ]
                  | array_range
                  | array_access
                  | identifier
-                 | "(" , expression , ")" ;
+                 | "(" , expression , ")" , [ unit_annotation ] ;
 
 lvalue           = array_access | identifier ;
 
@@ -126,13 +127,19 @@ call_arg         = identifier , "=" , expression , "," , expression   (* series:
 
 (* --- Lexical Tokens (case-insensitive keywords & identifiers) --- *)
 
-identifier       = letter , { letter | digit | "_" } , [ "$" | "#" ] ;
-number           = digits , [ "." , digits ] , [ exponent ]
+identifier       = letter , { letter | digit | "_" | "\\" | "&" | "|" | "@" | "%" | "?" | "!" } , [ "$" | "#" ] ;
+number           = digits , [ "." , [ digits ] ] , [ exponent ]
                  | "." , digits , [ exponent ] ;
 exponent         = ( "e" | "E" ) , [ "+" | "-" ] , digits ;
 string_literal   = "'" , { "''" | ? any char except ' ? } , "'" ;
-unit_annotation  = "[" , { ? any char except ] or newline ? } , "]" ;  (* ONLY after number *)
+unit_annotation  = "[" , { ? any char except ] or newline ? } , "]" ;  (* ONLY after number or ')' *)
 directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
+
+(* Preprocessor directives evaluated prior to parsing (preserving 1-based line numbers):
+     $If / $IfNot / $Else / $EndIf (UnitSystem(...), ParametricTable, MinMax, Uncertainty, ...)
+     $Include 'path' (supports plain text, binary .EES, and compressed .EEZ)
+     Array literal list assignments: X[1..N] = [v1, v2, ...] [unit]
+*)
 
 (* Comments (ignored by parser; nested braces allowed; NO // line comments) *)
 comment_brace    = "{" , { comment_brace | ? any char except { or } ? } , "}" ;

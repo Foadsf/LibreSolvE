@@ -40,7 +40,8 @@ internal static class Program
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
-        if (cmd == "convert-ees" || cmd == "import-ees") return RunConvertEes(args.Skip(1).ToArray());
+        if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
+        if (cmd is "convert-ees" or "import-ees" or "extract-ees") return RunConvertEes(args.Skip(1).ToArray());
         if (cmd == "export-ees") return RunExportEes(args.Skip(1).ToArray());
         if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
@@ -637,23 +638,26 @@ internal static class Program
         var doc = EesBinaryCodec.ReadFile(args[0]);
         var res = LseEngine.Run(doc.EquationsText, new LseRunOptions { BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(args[0])) });
         doc.UnitSystem = res.UnitSystem;
-        if (res.Store != null)
+        if (res.Succeeded) doc.SetSolution(res.Store!);
+        else Console.Error.WriteLine($"Warning: exported without a solution, the model does not solve: {res.FailureMessage}");
+        EesBinaryCodec.WriteFile(doc, outPath);
+        Console.WriteLine($"Exported native EES file '{outPath}' ({new FileInfo(outPath).Length} bytes, {doc.Variables.Count} variables).");
+        return 0;
+    }
+
+    private static int RunPatchEes(string[] args)
+    {
+        if (args.Length < 2 || !File.Exists(args[0]) || !File.Exists(args[1]))
         {
-            doc.Variables.Clear();
-            foreach (var vn in res.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
-            {
-                doc.Variables.Add(new EesVariableInfo
-                {
-                    Name = vn,
-                    SolvedValue = res.Store.GetVariable(vn),
-                    GuessValue = res.Store.GetGuessValue(vn, 1.0),
-                    Units = res.Store.GetUnit(vn)
-                });
-            }
+            Console.Error.WriteLine("Usage: lse patch-ees <existing.ees|.eez> <new_equations.lse> [-o <output.ees|.eez>]");
+            return 1;
         }
-        byte[] bin = EesBinaryCodec.WriteBinary(doc);
-        File.WriteAllBytes(outPath, bin);
-        Console.WriteLine($"Exported native EES binary '{outPath}' ({bin.Length} bytes, {doc.Variables.Count} variables).");
+        int outIdx = Array.IndexOf(args, "-o");
+        string outPath = outIdx >= 0 && outIdx + 1 < args.Length ? args[outIdx + 1] : args[0];
+        var doc = EesBinaryCodec.ReadFile(args[0]);
+        doc.EquationsText = EesBinaryCodec.ReadFile(args[1]).EquationsText;
+        EesBinaryCodec.WriteFile(doc, outPath);
+        Console.WriteLine($"Replaced the equations of '{args[0]}' -> '{outPath}' (tables, plots and Diagram window kept).");
         return 0;
     }
 
@@ -811,8 +815,12 @@ internal static class Program
                     ? (srcEl.GetString() ?? "")
                     : "";
                 string? file = root.TryGetProperty("file", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
+                EesDocument? serveDoc = null;
                 if (string.IsNullOrEmpty(source) && !string.IsNullOrEmpty(file) && File.Exists(file))
-                    source = File.ReadAllText(file);
+                {
+                    serveDoc = EesBinaryCodec.ReadFile(file);
+                    source = serveDoc.EquationsText;
+                }
 
                 var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                 if (root.TryGetProperty("overrides", out var ovEl) && ovEl.ValueKind == JsonValueKind.Object)
@@ -836,13 +844,15 @@ internal static class Program
                     ? bdEl.GetString()
                     : (!string.IsNullOrEmpty(file) ? Path.GetDirectoryName(Path.GetFullPath(file)) : null);
 
-                var res = LseEngine.Run(source, new LseRunOptions
+                var serveOpts = new LseRunOptions
                 {
                     SolverSettings = solverSettings,
                     BaseDirectory = baseDir,
                     AutoUnits = autoUnits,
                     FailOnUnitMismatch = strictUnits
-                });
+                };
+                if (serveDoc != null) serveDoc.EquationsText = source;
+                var res = serveDoc != null ? LseEngine.RunDocument(serveDoc, file!, serveOpts) : LseEngine.Run(source, serveOpts);
 
                 if (!res.Succeeded || res.Store == null)
                 {
@@ -1159,7 +1169,9 @@ internal static class Program
         Console.WriteLine("  lse -i <file> [options]");
         Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
         Console.WriteLine("  lse convert-ees <file.ees> [-o <output.lse>]  Decode native binary .EES to canonical .lse");
-        Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES");
+        Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES or .EEZ");
+        Console.WriteLine("  lse patch-ees <file.ees> <new.lse> [-o <out>] Replace the equations, keep tables, plots & diagram");
+        Console.WriteLine("  lse verify-ees <file.ees|dir> [--verbose]     Compare the solution with the one EES saved in the file");
         Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
         Console.WriteLine("\nOptions:");

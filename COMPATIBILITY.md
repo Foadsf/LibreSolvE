@@ -90,7 +90,9 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Common` | Confirmed | `EES-manual.pdf` Ch. 5 pp. 142–144 |
 | `$Complex` | Confirmed | `EES-manual.pdf` Ch. 2 p. 24, Ch. 3 |
 | `$Warnings` | Confirmed | `EES-manual.pdf` Ch. 3 |
-| `$VarInfo` | Confirmed | Modern EES (`mep460.pdf` / F-Chart Professional) |
+| `$If` / `$IfNot` / `$Else` / `$EndIf` | Confirmed | Modern F-Chart EES (`UnitSystem(...)`, `ParametricTable`, `MinMax`, `Uncertainty`) |
+| `$AutoSetUnits` / `$CheckUnits` | Confirmed | Modern F-Chart EES |
+| `$VarInfo` | Confirmed | Modern EES (`mep460.pdf` / F-Chart Professional, incl. array ranges `T[1..N]`) |
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
 | `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
@@ -99,6 +101,16 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$RunMacroAfter` / `$EndMacro` | Confirmed | EES v10.561 |
 | `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
 | `$CheckUnits` | Confirmed | EES v10.561 |
+
+---
+
+## 6a. Native F-Chart Binary `.EES` and Compressed `.EEZ` Container Support
+
+LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart binary files across Core (`EesFileCodec`, `LseEngine.RunFile`), CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`):
+
+- **Binary `.EES` (v10/v11 plain CP1252 and v12+ RTF Equations Window)**: Automatically detects the 16-byte Delphi `ShortString[15]` version header (`X12.196`, `X11.926`, etc.), decodes the `uint32 LE` RTF or CP1252 Equations Window payload, extracts implicit unit-system defaults (including Deg/Rad angle mode) and 338-byte binary Variable Info records (Guesses, Lower/Upper Bounds, Display Units) plus embedded Table titles from the binary tail, and preserves the original 16-byte header, trailing F-Chart metadata tags (`{$NC$...}`, `{$PX$...}`, `{$ST$...}`), and binary workspace tail (plots, tables, diagrams) byte-for-byte on save.
+- **Compressed `.EEZ` (PKZIP)**: Transparently extracts and re-compresses the inner binary `.EES` entry while preserving its original archive member name and binary workspace tail.
+- **Built-in `#` Physical Constants, NASA/JANAF, Binary Mixtures & Real-EES Syntax**: Supports `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, `c#`, `h#`, `k#`, `VM#`, `N_A#`, `e#`, `F#`) honoring active `$UnitSystem`, real EES identifier characters (`\`, internal `&`, superscript `|` such as `g|o_CO2` and `DELTAG|o_1`, `%`, `@`, `?`, `!`), trailing-dot floats (`1.`, `10.`), parenthesized compound units in `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments (`X[1..N] = [v1, v2, ...]`), `$Common` and string parameters (`S$`) in `FUNCTION`/`PROCEDURE`, `$Load NASA` / `CALL nasa(S$, T : cp, h, s)`, binary absorption mixtures `NH3H2O` (Patek & Klomfar 1995, incl. `MassFraction` and `CALL NH3H2O`) and `LiBrH2O` (ASHRAE), and full EES string functions (`Concat$`, `SubString$`, `LowerCase$`, `UpperCase$`, `String$`, `StringLen`, `StringPos`, `StringVal`, `UnitSystem$`).
 
 ---
 

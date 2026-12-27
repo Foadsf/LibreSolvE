@@ -83,6 +83,7 @@ internal sealed class WorkbenchWindow : Window
     private List<string> _entries = new();
     private string _currentDir = Directory.GetCurrentDirectory();
     private string? _currentFile;
+    private EesDocument? _currentDoc; // set while a binary .EES/.EEZ is open, so saving keeps its tables, plots and diagram
     private SolverType _solverType = SolverType.HybridNewton;
     private LseExecutionResult? _lastResult;
 
@@ -330,8 +331,8 @@ internal sealed class WorkbenchWindow : Window
     {
         _currentFile = path;
         var doc = EesBinaryCodec.ReadFile(path);
-        string text = doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText;
-        _editor.Text = text;
+        _currentDoc = doc.IsBinarySource ? doc : null;
+        _editor.Text = doc.EquationsText;
         string tag = doc.IsBinarySource ? $" [EES {doc.VersionTag}]" : "";
         UpdateBanner($" LOADED {Path.GetFileName(path)}{tag}  |  Solver: {_solverType} ");
     }
@@ -339,6 +340,7 @@ internal sealed class WorkbenchWindow : Window
     private void LoadTemplate(string code, string name)
     {
         _currentFile = null;
+        _currentDoc = null;
         _editor.Text = code.Trim();
         UpdateBanner($" TEMPLATE: {name}  |  Solver: {_solverType} ");
     }
@@ -346,6 +348,7 @@ internal sealed class WorkbenchWindow : Window
     private void NewModel()
     {
         _currentFile = null;
+        _currentDoc = null;
         _editor.Text = "{ New EES / LibreSolvE Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
         UpdateBanner(" NEW MODEL  |  Press F2 to Solve ");
     }
@@ -365,7 +368,14 @@ internal sealed class WorkbenchWindow : Window
             BaseDirectory = _currentFile != null ? Path.GetDirectoryName(_currentFile) : _currentDir
         };
 
-        var res = LseEngine.Run(source, opts);
+        LseExecutionResult res;
+        if (_currentDoc != null)
+        {
+            _currentDoc.EquationsText = source;
+            res = LseEngine.RunDocument(_currentDoc, _currentFile!, opts);
+        }
+        else
+            res = LseEngine.Run(source, opts);
         _lastResult = res;
 
         if (!res.Succeeded)
@@ -717,7 +727,7 @@ internal sealed class WorkbenchWindow : Window
 
     private void OpenFileDialog()
     {
-        var dlg = new OpenDialog("Open Model (.lse / .ees / .ris)", "Select an equation file");
+        var dlg = new OpenDialog("Open Model (.ees / .eez / .lse / .ris)", "Select an equation file");
         Application.Run(dlg);
         if (!dlg.Canceled && dlg.FilePath != null && File.Exists(dlg.FilePath.ToString()))
         {
@@ -735,6 +745,8 @@ internal sealed class WorkbenchWindow : Window
             string converted = RisConverter.ConvertToEes(File.ReadAllText(dlg.FilePath.ToString()!));
             _editor.Text = converted;
             _currentFile = null;
+            _currentDoc = null;
+        _currentDoc = null;
             UpdateBanner($" Imported & converted {Path.GetFileName(dlg.FilePath.ToString())} to canonical EES ");
         }
     }
@@ -748,7 +760,10 @@ internal sealed class WorkbenchWindow : Window
             if (dlg.Canceled || dlg.FilePath == null) return;
             _currentFile = dlg.FilePath.ToString();
         }
-        File.WriteAllText(_currentFile!, _editor.Text.ToString() ?? "");
+        var doc = _currentDoc?.CloneForEditing() ?? new EesDocument();
+        doc.EquationsText = _editor.Text.ToString() ?? "";
+        if (_lastResult is { Succeeded: true, Store: not null } && _currentDoc != null) doc.SetSolution(_lastResult.Store);
+        EesBinaryCodec.WriteFile(doc, _currentFile!);
         UpdateBanner($" Saved {Path.GetFileName(_currentFile)} ");
         RefreshFileList();
     }

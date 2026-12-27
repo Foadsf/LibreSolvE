@@ -1,7 +1,7 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.1.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.3.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
 **LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
@@ -59,6 +59,12 @@ Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/re
 ## Quick Start
 
 ```bash
+# Natively run, extract, or losslessly modify real F-Chart binary .EES and .EEZ files
+lse rankine.ees --set "P[2]=60"
+lse extract-ees rankine.ees -o rankine_plain.ees
+lse patch-ees rankine.ees rankine_plain.ees -o rankine_modified.ees
+lse export-ees examples/025_RankineCycle_Steam_IAPWS97.lse -o rankine.eez
+
 # Solve a Vapor Compression Cycle with P-h vapor dome & export standalone HTML report
 lse examples/037_VaporCompressionCycle_R134a_PhDiagram.lse --blocks --report vcr_report.html
 

@@ -391,6 +391,12 @@ public class StatementExecutor
 
     private void SeedConstantScalars(List<StatementNode> statements)
     {
+        // Only seed scalar variables that appear on the LHS of a single equation (never over-constrain e.g. `HR = ...; HR = HP`)
+        var lhsCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stmt in statements)
+            if (stmt is EquationNode eq && eq.LeftHandSide is VariableNode lv)
+                lhsCount[lv.Name] = lhsCount.GetValueOrDefault(lv.Name) + 1;
+
         // Multi-pass seeding of simple scalar definitions (e.g., `M = 21`, `n = 5`, `L = 1.0`) so DUPLICATE bounds work
         for (int pass = 0; pass < 4; pass++)
         {
@@ -399,6 +405,7 @@ public class StatementExecutor
             {
                 if (stmt is not EquationNode eq) continue;
                 if (eq.LeftHandSide is not VariableNode lv || lv.Name.EndsWith('$')) continue;
+                if (lhsCount.GetValueOrDefault(lv.Name) > 1) continue;
                 if (_variableStore.IsUserExplicitlySet(lv.Name)) continue;
                 if (ContainsIntegral(eq.RightHandSide)) continue;
 
@@ -654,10 +661,6 @@ public class StatementExecutor
             }
             else if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
             {
-                // Turn each output k of `CALL Proc(in1, in2 : out1, out2)` into an equation:
-                //   out_k = __proc_k(in1, in2)
-                // This supports BOTH forward evaluation AND implicit solving (like EES-manual.pdf p. 145:
-                //   `CALL Solve(X, Y : 0, 0)`!).
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
                     // Skip string outputs (e.g. Stroke$ in Call Diesel/Otto/TwoStroke) from numeric algebraic equations;
@@ -1624,6 +1627,11 @@ public class StatementExecutor
             {
                 ParseConstantDirective(text);
             }
+            else if (text.StartsWith("$Load", StringComparison.OrdinalIgnoreCase))
+            {
+                if (text.Contains("NASA", StringComparison.OrdinalIgnoreCase))
+                    _functionRegistry.UnitSystem.NasaMode = true;
+            }
         }
     }
 
@@ -1711,20 +1719,36 @@ public class StatementExecutor
 
     private void ParseVarInfo(string text)
     {
-        // $VarInfo VarName guess=1.0 lower=0 upper=100 units='kPa'
+        // $VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'
         var parts = text.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) return;
-        string varName = parts[1];
+        string rawVar = parts[1];
+        var targets = new List<string>();
+        var rangeM = Regex.Match(rawVar, @"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$");
+        if (rangeM.Success && int.TryParse(rangeM.Groups[2].Value, out int rStart) && int.TryParse(rangeM.Groups[3].Value, out int rEnd))
+        {
+            for (int k = rStart; k <= rEnd && k - rStart < 2000; k++)
+                targets.Add($"{rangeM.Groups[1].Value}[{k}]");
+        }
+        else
+        {
+            targets.Add(rawVar);
+        }
+
         var gM = Regex.Match(text, @"guess\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        if (gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double g))
-            _solverSettings.SetGuessValue(varName, g);
         var lM = Regex.Match(text, @"lower\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
         var uM = Regex.Match(text, @"upper\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
+        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+        double? g = gM.Success && double.TryParse(gM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double gv) ? gv : null;
         double? lo = lM.Success && double.TryParse(lM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv) ? lv : null;
         double? hi = uM.Success && double.TryParse(uM.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv) ? uv : null;
-        if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
-        var unM = Regex.Match(text, @"units\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-        if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
+
+        foreach (var varName in targets)
+        {
+            if (g.HasValue) _solverSettings.SetGuessValue(varName, g.Value);
+            if (lo.HasValue || hi.HasValue) _solverSettings.SetBounds(varName, lo, hi);
+            if (unM.Success) _variableStore.SetUnit(varName, unM.Groups[1].Value);
+        }
     }
 
     private void ParseConstantDirective(string text)

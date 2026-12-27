@@ -43,6 +43,7 @@ statement
     | DIRECTIVE             # DirectiveStatement
     | explicitAssignment    # ExplicitAssignStatement   // Rejected at main scope by AstBuilderVisitor
     | equation              # EquationStatement
+    | SEMI+                 # EmptyStmt
     ;
 
 duplicateStatement
@@ -154,7 +155,7 @@ atom
     | STRING_LITERAL                                        # StringAtom
     | PERCENT                                               # PercentAtom
     | HASH ID                                               # HashColAtom
-    | LBRACK elems+=expression (COMMA elems+=expression)* RBRACK # ArrayLiteralAtom
+    | LBRACK elems+=expression (COMMA elems+=expression)* RBRACK UNIT_ANNOTATION? # ArrayLiteralAtom
     | functionCall                                          # FuncCallAtom
     | arrayAccess                                           # ArrayAccessAtom
     | (ID | CASE | PRINT)                                   # VariableAtom
