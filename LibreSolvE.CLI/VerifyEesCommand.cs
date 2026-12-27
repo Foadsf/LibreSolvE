@@ -1,0 +1,90 @@
+// LibreSolvE.CLI/VerifyEesCommand.cs
+// `lse verify-ees <file|dir>`: solve native .EES files and compare with the values EES saved in them.
+using System.Globalization;
+using System.Text.Json;
+using LibreSolvE.Core.Analysis;
+
+namespace LibreSolvE.CLI;
+
+internal static class VerifyEesCommand
+{
+    public static int Run(string[] args)
+    {
+        string? target = null;
+        double tol = EesStoredSolutionComparer.DefaultRelativeTolerance;
+        bool json = false, verbose = false;
+        int timeoutSeconds = 30;
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--rel-tol" when i + 1 < args.Length: tol = double.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--timeout" when i + 1 < args.Length: timeoutSeconds = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                case "--json": json = true; break;
+                case "--verbose": verbose = true; break;
+                default: target ??= args[i]; break;
+            }
+        }
+        if (target == null || (!File.Exists(target) && !Directory.Exists(target)))
+        {
+            Console.Error.WriteLine("Usage: lse verify-ees <file.ees|directory> [--rel-tol 1e-3] [--timeout 30] [--verbose] [--json]");
+            return 2;
+        }
+
+        var files = File.Exists(target)
+            ? new List<string> { target }
+            : Directory.EnumerateFiles(target, "*", SearchOption.TopDirectoryOnly)
+                .Where(f => f.EndsWith(".ees", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+
+        var results = new EesComparisonResult[files.Count];
+        Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, i =>
+        {
+            string name = Path.GetFileName(files[i]);
+            var task = Task.Factory.StartNew(() => EesStoredSolutionComparer.CompareFile(files[i], tol), TaskCreationOptions.LongRunning);
+            try
+            {
+                results[i] = task.Wait(TimeSpan.FromSeconds(timeoutSeconds))
+                    ? task.Result
+                    : new EesComparisonResult { File = name, Agreement = EesAgreement.NotSolved, FailureMessage = $"Timed out after {timeoutSeconds} s." };
+            }
+            catch (AggregateException ex)
+            {
+                results[i] = new EesComparisonResult { File = name, Agreement = EesAgreement.NotSolved, FailureMessage = ex.InnerException?.Message ?? ex.Message };
+            }
+        });
+
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals,
+                Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+            }));
+        }
+        else
+        {
+            foreach (var r in results)
+            {
+                string detail = r.Agreement switch
+                {
+                    EesAgreement.NotSolved => r.FailureMessage ?? "",
+                    EesAgreement.Mismatch => $"{r.Deviations.Count}/{r.Compared} differ, worst {r.Deviations[0].Name}: EES {r.Deviations[0].EesValue:G7}, LSE {r.Deviations[0].LseValue:G7}",
+                    _ => $"{r.Compared} variables"
+                };
+                if (r.Missing.Count > 0) detail += $"; no LSE value for {string.Join(", ", r.Missing.Take(5))}{(r.Missing.Count > 5 ? ", ..." : "")}";
+                Console.WriteLine($"{r.Agreement,-12} {r.File,-44} {detail.ReplaceLineEndings(" ")}");
+                if (!verbose) continue;
+                foreach (var b in r.BoundInputs) Console.WriteLine($"               input {b.Name} = {b.Value:G7} ({b.Source})");
+                foreach (var d in r.Deviations) Console.WriteLine($"               {d.Name,-24} EES {d.EesValue,-14:G8} LSE {d.LseValue,-14:G8} rel {d.RelativeError:E1}");
+            }
+            int N(EesAgreement a) => results.Count(r => r.Agreement == a);
+            Console.WriteLine();
+            Console.WriteLine($"{results.Length} files at relative tolerance {tol:G2}: {N(EesAgreement.Match)} match EES, {N(EesAgreement.Mismatch)} differ, " +
+                              $"{N(EesAgreement.NoReference)} have no saved EES solution, {N(EesAgreement.NotSolved)} not solved.");
+        }
+        Console.Out.Flush();
+        return results.All(r => r.Agreement is EesAgreement.Match or EesAgreement.NoReference) ? 0 : 1;
+    }
+}

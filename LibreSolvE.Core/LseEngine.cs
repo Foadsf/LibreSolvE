@@ -33,8 +33,15 @@ public sealed class LseRunOptions
     public EesDocument? SourceEesDocument { get; set; }
 }
 
+/// <summary>
+/// A value LibreSolvE took from outside the Equations window (Diagram input, Parametric Table row, ...)
+/// because the equations alone leave it undefined. Every frontend must show these.
+/// </summary>
+public sealed record InputBinding(string Name, double Value, string Source);
+
 public sealed class LseExecutionResult
 {
+    public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
     public bool ParseSucceeded { get; set; }
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
@@ -318,6 +325,7 @@ public static class LseEngine
             }
 
             result.Store = store;
+            result.BoundInputs = executor.BoundInputs;
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
@@ -498,6 +506,7 @@ public static class LseEngine
                 ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, model.AutoDisplayUnits);
 
             result.Store = store;
+            result.BoundInputs = executor.BoundInputs;
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;

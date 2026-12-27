@@ -84,6 +84,10 @@ public class StatementExecutor
 
     public IO.EesDocument? SourceEesDocument { get; set; }
 
+    private readonly List<InputBinding> _boundInputs = new();
+    /// <summary>Inputs taken from the .EES file rather than from the equations.</summary>
+    public IReadOnlyList<InputBinding> BoundInputs => _boundInputs;
+
     public StatementExecutor(VariableStore variableStore, FunctionRegistry functionRegistry, SolverSettings solverSettings)
     {
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
@@ -969,7 +973,10 @@ public class StatementExecutor
                     continue;
             }
             if (TryGetBinaryInputValue(v, varInfoMap, out double val))
+            {
                 _variableStore.SetVariable(v, val);
+                _boundInputs.Add(new InputBinding(v, val, "ODE:SAVED/GUESS/BOUNDS"));
+            }
         }
         // Re-run direct evaluation pass so newly seeded inputs resolve constants (e.g. V_o, P_static, c_p, k, Step)
         RunDirectEvaluationPass(_algebraicEquations);
@@ -1051,6 +1058,7 @@ public class StatementExecutor
                 if (CanBindPreservingFullRank(rtName))
                 {
                     _variableStore.SetVariable(rtName, rtVal);
+                    _boundInputs.Add(new InputBinding(rtName, rtVal, "runtime counter"));
                     dof--;
                 }
             }
@@ -1141,25 +1149,27 @@ public class StatementExecutor
         {
             if (dof <= 0) break;
             double? chosenVal = null;
+            string chosenSrc = "?";
             if (varInfoMap.TryGetValue(u, out var viFixed) && viFixed.IsFixedInput && !viFixed.IsStringVariable)
             {
                 if (viFixed.SolvedValue.HasValue && double.IsFinite(viFixed.SolvedValue.Value) && Math.Abs(viFixed.SolvedValue.Value) < 1e50)
-                    chosenVal = viFixed.SolvedValue.Value;
+                    { chosenVal = viFixed.SolvedValue.Value; chosenSrc = "diagram input"; }
                 else if (viFixed.HasNonDefaultGuess && double.IsFinite(viFixed.GuessValue) && Math.Abs(viFixed.GuessValue) < 1e50)
-                    chosenVal = viFixed.GuessValue;
+                    { chosenVal = viFixed.GuessValue; chosenSrc = "diagram input (guess)"; }
             }
             if (!chosenVal.HasValue && uniformSweepCols.Contains(u) && paramColVals.TryGetValue(u, out double uVal))
-                chosenVal = uVal;
+                { chosenVal = uVal; chosenSrc = "parametric table row 1 (uniform column)"; }
             if (!chosenVal.HasValue && TryGetBinaryInputValue(u, varInfoMap, out double bVal))
-                chosenVal = bVal;
+                { chosenVal = bVal; chosenSrc = "SAVED/GUESS/BOUNDS"; }
             if (!chosenVal.HasValue && paramColVals.TryGetValue(u, out double pVal))
-                chosenVal = pVal;
+                { chosenVal = pVal; chosenSrc = "parametric table row 1"; }
             if (!chosenVal.HasValue && !lhsVars.Contains(u))
-                chosenVal = 1.0;
+                { chosenVal = 1.0; chosenSrc = "INVENTED 1.0"; }
 
             if (chosenVal.HasValue && CanBindPreservingFullRank(u))
             {
                 _variableStore.SetVariable(u, chosenVal.Value);
+                _boundInputs.Add(new InputBinding(u, chosenVal.Value, chosenSrc));
                 dof--;
             }
         }

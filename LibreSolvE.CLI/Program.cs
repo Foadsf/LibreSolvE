@@ -47,6 +47,7 @@ internal static class Program
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
         if (cmd == "prop" || cmd == "props") return RunPropLookup(args.Skip(1).ToArray());
         if (cmd == "fit" || cmd == "curvefit") return RunCurveFit(args.Skip(1).ToArray());
+        if (cmd == "verify-ees") return VerifyEesCommand.Run(args.Skip(1).ToArray());
         if (cmd == "serve") return RunServe();
 
         return RunSolve(args);
