@@ -13,10 +13,10 @@ public enum SolverType
 
 public enum OdeIntegrationMethod
 {
-    Auto,                 // Explicit RK45 with automatic stiffness detection -> L-stable Implicit BDF2
+    Auto,                 // Explicit RK45 with automatic stiffness detection -> L-stable SDIRK4
     Rk45,                 // Adaptive Dormand-Prince RK45
     Rk4,                  // Fixed-step classic RK4
-    Bdf2,                 // L-stable Implicit BDF1/BDF2 with sparse Newton-Raphson (ideal for stiff PDEs)
+    Bdf2,                 // L-stable implicit SDIRK4 with sparse Newton iteration, for stiff systems and PDEs (the name is kept for existing files)
     TrapezoidalRichardson // EES-faithful adaptive trapezoidal rule with 4th-order Richardson extrapolation (fn_c06370)
 }
 

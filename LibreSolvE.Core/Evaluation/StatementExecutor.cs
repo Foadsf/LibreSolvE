@@ -254,6 +254,12 @@ public class StatementExecutor
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
         {
+            for (int i = 0; i < _algebraicEquations.Count; i++)
+            {
+                var eq = _algebraicEquations[i];
+                var rhs = CancelTerms(eq.RightHandSide);
+                if (!ReferenceEquals(rhs, eq.RightHandSide)) _algebraicEquations[i] = new EquationNode(eq.LeftHandSide, rhs) { Line = eq.Line };
+            }
             for (int i = 0; i < _integralSpecs.Count; i++) _integralSpecs[i] = _integralSpecs[i] with { IntegralCall = NestInnerIntegrals(_integralSpecs[i].IntegralCall) };
             foreach (var inner in _innerIntegrals.ToList()) AssignInnerHelpers(inner);
 
@@ -1554,6 +1560,42 @@ public class StatementExecutor
             _allExpandedEquations.Add(equation);
             _integralSpecs.RemoveAt(i--);
         }
+    }
+
+    /// <summary>
+    /// Drops terms of a sum that cancel exactly, as in L = Loop# + Re - Re. Models use this to force the order of evaluation; here it
+    /// would make every constant that depends on L vary along the integration.
+    /// </summary>
+    private static ExpressionNode CancelTerms(ExpressionNode sum)
+    {
+        var terms = new List<(ExpressionNode Node, bool Positive)>();
+        void Split(ExpressionNode node, bool positive)
+        {
+            if (node is BinaryOperationNode { Operator: BinaryOperator.Add or BinaryOperator.Subtract } b)
+            {
+                Split(b.Left, positive);
+                Split(b.Right, b.Operator == BinaryOperator.Add ? positive : !positive);
+            }
+            else terms.Add((node, positive));
+        }
+        Split(sum, true);
+        if (terms.Count < 2 || terms.All(t => t.Positive)) return sum;
+        int before = terms.Count;
+        for (int i = 0; i < terms.Count; i++)
+        {
+            if (terms[i].Node is NumberNode) continue;
+            string text = terms[i].Node.ToString()!;
+            int j = terms.FindIndex(i + 1, t => t.Positive != terms[i].Positive && t.Node.ToString() == text);
+            if (j < 0) continue;
+            terms.RemoveAt(j);
+            terms.RemoveAt(i--);
+        }
+        if (terms.Count == before) return sum;
+        if (terms.Count == 0) return new NumberNode(0);
+        ExpressionNode result = terms[0].Positive ? terms[0].Node : new UnaryOperationNode(UnaryOperator.Minus, terms[0].Node);
+        foreach (var (node, positive) in terms.Skip(1))
+            result = new BinaryOperationNode(result, positive ? BinaryOperator.Add : BinaryOperator.Subtract, node) { Line = sum.Line };
+        return result;
     }
 
     /// <summary>Gives each inner integral the equations that depend on its variable; the outer system does not contain them.</summary>

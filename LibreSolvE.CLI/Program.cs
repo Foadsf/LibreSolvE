@@ -397,7 +397,7 @@ internal static class Program
 
         if (result.PdeInfo != null)
         {
-            string kind = result.PdeInfo.IsTransient ? "Transient MOL (BDF2)" : "Steady Elliptic/BVP";
+            string kind = result.PdeInfo.IsTransient ? "Transient, method of lines" : "Steady Elliptic/BVP";
             string grid = string.Join("x", result.PdeInfo.GridCounts);
             AnsiConsole.MarkupLine(
                 $"[bold magenta]PDE[/] {result.PdeInfo.Dimensions}D {kind}  [grey]|[/]  " +
