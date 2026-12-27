@@ -226,6 +226,11 @@ jobs:
           "$cli" -i examples/039_ExergyAndOrganicRankineCycle_R245fa.lse -q
           "$cli" prop Water T=500 P=8000 --json > /dev/null
 
+          echo "--- CLI Curve Fit & HTML Report Generation ---"
+          "$cli" fit "1,2,3,4,5" "2.1,5.9,11.8,20.2,30.1" --model poly2 --json > /dev/null
+          "$cli" -i examples/037_VaporCompressionCycle_R134a_PhDiagram.lse --report /tmp/vcr_report.html -q
+          test -s /tmp/vcr_report.html
+
           echo "--- CLI negative gate (must reject ':=' at main scope) ---"
           printf 'x := 1\n' > /tmp/invalid_ees_test.lse
           set +e

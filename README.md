@@ -1,9 +1,9 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-1.0.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.0.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
-**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver — a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
+**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a strict, canonical superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
 
 ## Key Capabilities (EES Parity & Beyond)
 
@@ -11,28 +11,34 @@
   - Nested `{ ... }` and `" ... "` comments (`//` and `/* */` strictly rejected per EES Manual Ch. 1 Rule 3)
   - Scope-dependent `=` (simultaneous equations at main scope & `SUBPROGRAM`/`MODULE`) vs `:=` (sequential inside `FUNCTION`/`PROCEDURE`)
   - Context-disambiguated inline `[unit]` annotations (`T = 50 [C]`, `U = 60 [W/m^2-K]`) coexisting cleanly with multi-dimensional arrays (`T[i]`, `Y[i,j]`) and ranges (`T[1..N]`)
+  - Newline statement termination (`NL_SEMI`) plus `&` line continuation
   - Full control flow: `DUPLICATE i=1,N ... END`, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `CALL`, `IF-THEN-ELSE-ENDIF`, `REPEAT-UNTIL`, `GOTO`, `CALL ERROR`, `SUM`, `PRODUCT`
-  - Bidirectional superset extensions strictly inside EES comments: `{$PLOT ...}`, `{$GUESS ...}`, `{$BOUNDS ...}`, `{$PARAMETRIC ...}`, `{$SOLVER ...}`
-- **High-Performance Structural Solver**:
+  - Bidirectional superset extensions strictly inside EES comments: `{$PLOT}`, `{$PROPPLOT}`, `{$PDE}`, `{$BC}`, `{$IC}`, `{$BUCKINGHAM}`/`{$PI}`, `{$UNITS auto}`, `{$GUESS}`, `{$BOUNDS}`, `{$PARAMETRIC}`, `{$SOLVER}`
+- **High-Performance Sparse & Nonlinear PDE Engine**:
   - Maximum cardinality bipartite matching + **Tarjan's Strongly Connected Components (SCC)** block-triangular decomposition
-  - Direct O(1) explicit blocks, 1D hybrid Newton-Secant, and coupled Damped Newton-Raphson + Levenberg-Marquardt (plus optional Nelder-Mead)
-  - Full per-block & per-equation residual diagnostics
-- **Coupled Multi-Variable ODE / DAE Integrator**:
-  - `y = y0 + Integral(dy_dt, t, t0, t1 [, step])` with classic RK4 (fixed step) and **Dormand-Prince RK45** (adaptive step honoring `$IntegralAutoStep`)
-  - `$IntegralTable` with variable-named or numeric output step interpolation and `IntegralValue(t, 'Var')`
-- **Pure-Managed Thermophysical Properties (Zero Native DLLs)**:
-  - **IAPWS-IF97** Water/Steam (`Water`, `Steam`, `Steam_IAPWS`)
-  - **Refrigerants & Real Fluids** (`R134a`, `R410a`, `R22`, `R32`, `Propane`, `Butane`, `Ammonia`, `CO2`)
-  - **Ideal Gases** (`Air`, `N2`, `O2`, `H2`, `He`, `Ar`, `CH4`, `CO`), **Psychrometrics** (`AirH2O`), and **Solids/Liquids** (`Copper`, `Aluminum`, `Steel`, `Silicon`, `Mercury`, `EngineOil`)
-  - Canonical EES named keyword calls: `Enthalpy(Water, T=500, P=8000)`, `Volume(R134a, T=50, P=700)`, `HumRat(AirH2O, T=25, P=101.325, R=0.5)`
-- **Static Dimensional Analysis & Units Engine**:
-  - 7-component SI dimensional algebra, exact 1-based line-numbered mismatch reporting (`UnitChecker`), quoted & unquoted `CONVERT(ft^2/s^2, Btu/lbm)`, `CONVERTTEMP`, `$UnitSystem` (including `Deg`/`Rad` trig modes)
-- **Engineering Analysis & Migration**:
-  - Parametric Table sweeps, Lookup Table interpolation (`LOOKUP`, `INTERPOLATE`, `INTERPOLATE1`, `INTERPOLATE2`, `DIFFERENTIATE`), RSS Uncertainty Propagation, 1D Min/Max Optimization, Unicode Formatted Equations, and canonical `lse import-ris` converter for `Foadsf/engineeringsuite` `.ris` files!
+  - Structural-sparsity Jacobian + **Reverse Cuthill-McKee (RCM) Banded LU** + BiCGSTAB/MILU0 for large sparse blocks (450+ coupled nonlinear unknowns solved in milliseconds)
+  - Canonical 1D & 2D Nonlinear PDE systems via Method of Lines (`{$PDE}`, `{$BC}`, `{$IC}`, `PD`, `LAP`, `DIV`, `DIV_GRAD`, `PD_UPWIND`) with **L-stable variable-step Implicit BDF1/BDF2** and automatic RK45-to-BDF2 stiffness handoff
+  - Coupled Multi-Variable ODE / DAE Integrator (`Integral`, `$IntegralAutoStep`, `$IntegralTable`, `IntegralValue`)
+- **Exact Rational Dimensions, Auto-Units & Buckingham Pi Theorem**:
+  - Exact rational exponents (`ExactRational`) over the 7 SI base dimensions, bidirectional forward/backward unit inference, fractional powers, transcendental argument checking, scale-factor vs dimension diagnostics
+  - Automatic coherent-SI conversion mode (`{$UNITS auto}`, `$AutoUnits`, `--auto-units`)
+  - Exact **Buckingham Pi Theorem** engine (`{$BUCKINGHAM}`/`{$PI}` and `lse pi`) using Gauss-Jordan RREF over Q with automatic recognition of 18+ canonical dimensionless groups (Re, Pr, Nu, Fr, We, Ma, St, Bi, Fo, Gr, Ra, Eu, Pe, etc.)
+- **Complete Pure-Managed Thermophysical Properties (Zero Native DLLs)**:
+  - **70+ substances**: IAPWS-IF97 Water/Steam, 28 Real Fluids & Refrigerants (HFC/HFO/HC/ORC/Cryogenic), 19 JANAF Combustion Gases with exact enthalpy of formation / HHV / LHV, ASHRAE `AirH2O` Psychrometrics (with inverse pairs), 12 temperature-dependent Oils/Brines/Molten Salts, and 17 Engineering Solids
+  - **50 EES property functions** across all 18 EES state input pairs, including `Exergy`, `GibbsFreeEnergy`, `HelmholtzFreeEnergy`, `Fugacity`, `JouleThomson`, `VolExpCoef`, `IsothermalCompress`, `SurfaceTension`, `Phase$`, `Specheat`, and `$UnitSystem molar` basis
+  - Native **Thermodynamic Property Plots** (`{$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric}`) with saturation vapor domes, isobars/isotherms, and numbered cycle state overlays, plus `lse prop` and categorized `lse info fluids`
+- **Built-In Heat Transfer, Fluid Mechanics, Gas Dynamics & Complex Libraries**:
+  - Colebrook-White `Moody_f`, `Nu_Pipe_DittusBoelter`, `Nu_Pipe_Gnielinski`, `Nu_FlatPlate`, `Nu_Cylinder`, `Nu_Sphere`, `LMTD`, `HX_Effectiveness_{CounterFlow,ParallelFlow,ShellTube,CrossFlow}`, `ViewFactor_ParallelPlates`, `Blackbody_Fraction`
+  - Compressible gas dynamics (`Isentropic_{T,P,Rho,Area}_ratio`, `NormalShock_{M2,P,T,P0}_ratio`, `PrandtlMeyer`) and Complex/Phasor algebra (`Cmplx_{Mag,Angle,Real,Imag,MulRe,MulIm,DivRe,DivIm}`)
+- **Engineering Analysis, Reports & Migration**:
+  - Multi-variable N-D bounded Nelder-Mead Optimization (`--maximize` / `--minimize`), 1D & 2D Parametric Sweeps, Curve Fitting (`lse fit` for linear, poly2..5, exp, power, log with R^2/RMSE), RSS Uncertainty Propagation, Lookup Tables, Unicode Formatted Equations, Self-Contained HTML Engineering Reports with embedded SVG plots (`--report`) & LaTeX export, and canonical `lse import-ris` converter for `Foadsf/engineeringsuite` `.ris` files
+- **Studio GUI (`lse-gui`) & Terminal Workbench (`lse-tui`)**:
+  - Desktop Studio GUI with Dark/Light Fluent themes, synchronized line-numbered equation editor, Auto-SI toggle, 1-click HTML Report export, ScottPlot 5 1D/2D heatmaps & vapor domes, and interactive `Thermo/Pi` Property Lookup & Buckingham Pi Studio
+  - Interactive Terminal Workbench (`lse-tui`) with Unicode Braille 1D/PDE plots, `F6` Fluid Property Lookup dialog, and `F9` Buckingham Pi Analyzer dialog
 
 ## Portable Monolithic Executables
 
-Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/releases) — **no installer, no archive extraction, no .NET runtime needed**:
+Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/releases): **no installer, no archive extraction, no .NET runtime needed**:
 
 | Platform | CLI (`lse`) | TUI (`lse-tui`) | Desktop Studio GUI (`lse-gui`) |
 |---|---|---|---|
@@ -40,35 +46,44 @@ Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/re
 | Windows ARM64 | `lse-win-arm64.exe` | `lse-tui-win-arm64.exe` | `lse-gui-win-arm64.exe` |
 | Linux x64 (glibc) | `lse-linux-x64` | `lse-tui-linux-x64` | `lse-gui-linux-x64` |
 | Linux ARM64 (glibc) | `lse-linux-arm64` | `lse-tui-linux-arm64` | `lse-gui-linux-arm64` |
-| Linux x64 (musl/Alpine) | `lse-linux-musl-x64` | `lse-tui-linux-musl-x64` | — |
-| Linux ARM64 (musl) | `lse-linux-musl-arm64` | `lse-tui-linux-musl-arm64` | — |
+| Linux x64 (musl/Alpine) | `lse-linux-musl-x64` | `lse-tui-linux-musl-x64` | - |
+| Linux ARM64 (musl) | `lse-linux-musl-arm64` | `lse-tui-linux-musl-arm64` | - |
 | macOS Intel (x64) | `lse-osx-x64` | `lse-tui-osx-x64` | `lse-gui-osx-x64` |
 | macOS Apple Silicon (arm64) | `lse-osx-arm64` | `lse-tui-osx-arm64` | `lse-gui-osx-arm64` |
 
 ## Quick Start
 
 ```bash
-# Solve an EES / LibreSolvE model with Tarjan block diagnostics & formatted equations
-lse examples/025_RankineCycle_Steam_IAPWS97.lse --blocks --formatted
+# Solve a Vapor Compression Cycle with P-h vapor dome & export standalone HTML report
+lse examples/037_VaporCompressionCycle_R134a_PhDiagram.lse --blocks --report vcr_report.html
 
-# Run a 13-point parametric sweep and export CSV
-lse examples/025_RankineCycle_Steam_IAPWS97.lse --parametric "P_boiler=2000..14000:13" --export-csv rankine.csv
+# Query any of 70+ thermodynamic substances from the CLI
+lse prop Water T=500 P=8000
 
-# Convert an EngineeringSuite (.ris) file canonically to EES (.lse)
-lse import-ris model.ris -o model.lse
+# Perform exact Buckingham Pi dimensional analysis
+lse pi "DeltaP[Pa], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], L[m]"
 
-# Launch the interactive Terminal Workbench (with Unicode Braille plotting!)
-lse-tui examples/016_LorenzAttractor.lse
+# Fit an engineering correlation curve with R^2 and RMSE
+lse fit "1,2,3,4,5" "2.1,5.9,11.8,20.2,30.1" --model poly2
 
-# Launch the Desktop Studio GUI (Dark/Light Fluent Studio + ScottPlot 5)
-lse-gui examples/025_RankineCycle_Steam_IAPWS97.lse
+# Multi-variable N-D optimization
+lse model.lse --maximize "eta:P_boiler=2000..15000,T_superheat=350..600"
+
+# Solve a 2D coupled nonlinear elliptic PDE (450 unknowns, RCM Banded LU)
+lse examples/033_Coupled2DNonlinearEllipticPDE.lse --blocks
+
+# Launch the interactive Terminal Workbench (Unicode Braille plots, F6 Thermo, F9 Pi)
+lse-tui examples/031_BurgersNonlinearPDE_ColeHopf.lse
+
+# Launch the Desktop Studio GUI (Fluent Studio, ScottPlot 5, Thermo/Pi tab)
+lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 ```
 
 ## Documentation
 
-- [`GRAMMAR.ebnf`](GRAMMAR.ebnf) — Formal ISO/IEC 14977 EBNF grammar specification
-- [`COMPATIBILITY.md`](COMPATIBILITY.md) — Normative bidirectional EES compatibility contract
-- [`SYNTAX_AUDIT.md`](SYNTAX_AUDIT.md) — Canonical audit of deviations across real EES, LibreSolvE, and EngineeringSuite
+- [`GRAMMAR.ebnf`](GRAMMAR.ebnf): Formal ISO/IEC 14977 EBNF grammar specification
+- [`COMPATIBILITY.md`](COMPATIBILITY.md): Normative bidirectional EES compatibility contract
+- [`SYNTAX_AUDIT.md`](SYNTAX_AUDIT.md): Canonical audit of deviations across real EES, LibreSolvE, and EngineeringSuite
 
 ## License
 

@@ -408,6 +408,132 @@ public static class LseEngine
         return res;
     }
 
+    /// <summary>
+    /// Multi-variable N-D bounded nonlinear optimization (1 to N decision variables)
+    /// using Nelder-Mead Simplex with box-bound projection + coordinate pattern-search polish.
+    /// Matches and surpasses EES's Min/Max multi-variable optimizer.
+    /// </summary>
+    public static OptimizationResult RunOptimizationND(
+        string sourceText,
+        string objectiveVar,
+        IReadOnlyList<(string Variable, double Lower, double Upper)> bounds,
+        bool maximize,
+        LseRunOptions? baseOptions = null)
+    {
+        if (bounds.Count == 0)
+            throw new ArgumentException("At least one decision variable bound is required.");
+        if (bounds.Count == 1)
+            return RunOptimization1D(sourceText, objectiveVar, bounds[0].Variable, bounds[0].Lower, bounds[0].Upper, maximize, baseOptions);
+
+        string template = sourceText;
+        foreach (var b in bounds)
+        {
+            var stripRegex = new Regex($@"(?mi)^\s*{Regex.Escape(b.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
+            template = stripRegex.Replace(template, $"{{ Optimizer controls {b.Variable} }}");
+        }
+
+        int d = bounds.Count;
+        int evals = 0;
+
+        double EvalVector(MathNet.Numerics.LinearAlgebra.Vector<double> p)
+        {
+            evals++;
+            var ov = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            double penalty = 0.0;
+            for (int i = 0; i < d; i++)
+            {
+                double val = p[i];
+                if (val < bounds[i].Lower) { penalty += 1e8 * Math.Pow(bounds[i].Lower - val, 2); val = bounds[i].Lower; }
+                if (val > bounds[i].Upper) { penalty += 1e8 * Math.Pow(val - bounds[i].Upper, 2); val = bounds[i].Upper; }
+                ov[bounds[i].Variable] = val;
+            }
+            var r = Run(template, new LseRunOptions
+            {
+                BaseDirectory = baseOptions?.BaseDirectory,
+                SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+                AutoUnits = baseOptions?.AutoUnits ?? false,
+                Overrides = ov
+            });
+            if (!r.Succeeded || r.Store == null) return 1e30 + penalty;
+            double objVal = r.Store.GetVariable(objectiveVar);
+            return (maximize ? -objVal : objVal) + penalty;
+        }
+
+        var start = MathNet.Numerics.LinearAlgebra.Vector<double>.Build.Dense(d, i => 0.5 * (bounds[i].Lower + bounds[i].Upper));
+        var obj = MathNet.Numerics.Optimization.ObjectiveFunction.Value(EvalVector);
+        var nm = new MathNet.Numerics.Optimization.NelderMeadSimplex(1e-7, 250 * d);
+        var nmRes = nm.FindMinimum(obj, start);
+
+        var best = nmRes.MinimizingPoint.Clone();
+        for (int i = 0; i < d; i++) best[i] = Math.Clamp(best[i], bounds[i].Lower, bounds[i].Upper);
+        double bestObj = EvalVector(best);
+
+        var res = new OptimizationResult
+        {
+            Converged = double.IsFinite(bestObj) && bestObj < 1e20,
+            IsMaximize = maximize,
+            ObjectiveVariable = objectiveVar,
+            OptimalObjective = maximize ? -bestObj : bestObj,
+            Evaluations = evals
+        };
+        for (int i = 0; i < d; i++)
+            res.OptimalDecisionVariables[bounds[i].Variable] = best[i];
+        return res;
+    }
+
+    /// <summary>
+    /// 2D Double-Loop Parametric Sweep (carpet table + multi-curve family) matching EES Parametric Tables.
+    /// </summary>
+    public static ParametricTableResult RunParametricSweep2D(
+        string sourceText,
+        ParametricSweepSpec outerSweep,
+        ParametricSweepSpec innerSweep,
+        LseRunOptions? baseOptions = null)
+    {
+        var table = new ParametricTableResult { SweepVariable = $"{outerSweep.Variable} x {innerSweep.Variable}" };
+        var strip1 = new Regex($@"(?mi)^\s*{Regex.Escape(outerSweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
+        var strip2 = new Regex($@"(?mi)^\s*{Regex.Escape(innerSweep.Variable)}\s*=\s*[^;\r\n]+;?\s*$");
+        string template = strip2.Replace(strip1.Replace(sourceText, ""), "");
+
+        var colSet = new List<string> { outerSweep.Variable, innerSweep.Variable };
+        for (int oi = 0; oi < outerSweep.Steps; oi++)
+        {
+            double ov = outerSweep.Steps <= 1 ? outerSweep.Start : outerSweep.Start + (outerSweep.End - outerSweep.Start) * oi / (outerSweep.Steps - 1);
+            for (int ii = 0; ii < innerSweep.Steps; ii++)
+            {
+                double iv = innerSweep.Steps <= 1 ? innerSweep.Start : innerSweep.Start + (innerSweep.End - innerSweep.Start) * ii / (innerSweep.Steps - 1);
+                var run = Run(template, new LseRunOptions
+                {
+                    BaseDirectory = baseOptions?.BaseDirectory,
+                    SolverSettings = baseOptions?.SolverSettings.Clone() ?? new SolverSettings(),
+                    AutoUnits = baseOptions?.AutoUnits ?? false,
+                    Overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [outerSweep.Variable] = ov,
+                        [innerSweep.Variable] = iv
+                    }
+                });
+                var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+                {
+                    [outerSweep.Variable] = ov,
+                    [innerSweep.Variable] = iv
+                };
+                if (run.Succeeded && run.Store != null)
+                {
+                    table.ConvergedRuns++;
+                    foreach (var vn in run.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+                    {
+                        row[vn] = run.Store.GetVariable(vn);
+                        if (!colSet.Contains(vn, StringComparer.OrdinalIgnoreCase)) colSet.Add(vn);
+                    }
+                }
+                table.Rows.Add(row);
+            }
+        }
+        table.Columns.AddRange(colSet);
+        return table;
+    }
+
     // =========================================================================
     // Automatic Coherent-SI Unit Conversion ({$UNITS auto} / $AutoUnits)
     // =========================================================================

@@ -136,8 +136,10 @@ internal sealed class WorkbenchWindow : Window
             {
                 new MenuItem("_Solve (F2)", "Solve equation system", SolveCurrent),
                 new MenuItem("Check _Units (F5)", "Run static dimensional analysis", CheckUnitsOnly),
+                new MenuItem("_Fluid Property Lookup (F6)", "Instant 70+ fluid property table", OpenFluidLookupDialog),
                 new MenuItem("_Parametric Sweep (F7)", "Run 1D parametric table", OpenParametricDialog),
-                new MenuItem("_Optimize Min/Max (F8)", "1D golden-section optimization", OpenOptimizeDialog),
+                new MenuItem("_Optimize Min/Max (F8)", "1D/ND nonlinear optimization", OpenOptimizeDialog),
+                new MenuItem("_Buckingham Pi Lab (F9)", "Exact rational dimensionless groups", OpenBuckinghamPiDialog),
                 null!,
                 new MenuItem("Solver: Hybrid Newton-SCC", "", () => SetSolver(SolverType.HybridNewton)),
                 new MenuItem("Solver: Levenberg-Marquardt", "", () => SetSolver(SolverType.LevenbergMarquardt)),
@@ -248,8 +250,10 @@ internal sealed class WorkbenchWindow : Window
         {
             new StatusItem(Key.F2, "~F2~ Solve", SolveCurrent),
             new StatusItem(Key.F5, "~F5~ Units", CheckUnitsOnly),
+            new StatusItem(Key.F6, "~F6~ Props", OpenFluidLookupDialog),
             new StatusItem(Key.F7, "~F7~ Sweep", OpenParametricDialog),
-            new StatusItem(Key.F8, "~F8~ Optimize", OpenOptimizeDialog),
+            new StatusItem(Key.F8, "~F8~ Opt", OpenOptimizeDialog),
+            new StatusItem(Key.F9, "~F9~ Pi", OpenBuckinghamPiDialog),
             new StatusItem(Key.CtrlMask | Key.S, "~^S~ Save", SaveCurrentFile),
             new StatusItem(Key.CtrlMask | Key.Q, "~^Q~ Quit", () => Application.RequestStop())
         });
@@ -530,6 +534,26 @@ internal sealed class WorkbenchWindow : Window
             };
             sb.AppendLine(BraillePlotter.Render(pd, 68, 14));
         }
+        if (res != null && res.PdeInfo != null && res.PdeInfo.Dimensions == 1 && res.Store != null)
+        {
+            int nx = res.PdeInfo.GridCounts[0];
+            string ax = res.PdeInfo.Axes[0];
+            var xs = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{ax}[{i}]")).ToList();
+            var pd = new PlotData
+            {
+                Settings = new PlotSettings { Title = $"1D PDE Spatial Profile ({string.Join(", ", res.PdeInfo.Fields)})", XLabel = ax, YLabel = "Field" }
+            };
+            foreach (var field in res.PdeInfo.Fields.Take(3))
+            {
+                pd.Series.Add(new PlotSeries
+                {
+                    Name = field,
+                    XValues = xs,
+                    YValues = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{field}[{i}]")).ToList()
+                });
+            }
+            sb.AppendLine(BraillePlotter.Render(pd, 68, 14));
+        }
         if (res != null && res.Plots.Count > 0)
         {
             foreach (var p in res.Plots)
@@ -549,6 +573,77 @@ internal sealed class WorkbenchWindow : Window
         if (sb.Length == 0)
             sb.AppendLine("No plots generated yet.\nAdd a comment directive like {$PLOT t, y} or press F7 for a Parametric Sweep.");
         _plotView.Text = sb.ToString();
+    }
+
+    private void OpenFluidLookupDialog()
+    {
+        var d = new Dialog(" Fluid Property Lookup (70+ Fluids) ", 58, 13);
+        var fField = new TextField("Water") { X = 16, Y = 1, Width = 36 };
+        var a1Field = new TextField("T=500") { X = 16, Y = 3, Width = 36 };
+        var a2Field = new TextField("P=8000") { X = 16, Y = 5, Width = 36 };
+        d.Add(new Label("Fluid:") { X = 2, Y = 1 }, fField,
+              new Label("State Arg 1:") { X = 2, Y = 3 }, a1Field,
+              new Label("State Arg 2:") { X = 2, Y = 5 }, a2Field);
+
+        var runBtn = new Button("Lookup", true);
+        runBtn.Clicked += () =>
+        {
+            try
+            {
+                var us = _lastResult?.UnitSystem ?? new LibreSolvE.Core.Units.UnitSystemConfig();
+                var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var raw in new[] { a1Field.Text.ToString(), a2Field.Text.ToString() })
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    int eq = raw.IndexOf('=');
+                    if (eq > 0 && double.TryParse(raw[(eq + 1)..].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
+                        named[raw[..eq].Trim()] = v;
+                }
+                var snap = ThermophysicalProperties.GetFullStateSnapshot(fField.Text.ToString()!.Trim(), named, us);
+                string msg = $"{snap.Fluid} ({snap.Phase})\nT={snap.T:G7} {us.TemperatureUnit}, P={snap.P:G7} {us.PressureUnit}\nh={snap.H:G7}, u={snap.U:G7}, s={snap.S:G7}\nv={snap.V:G7}, rho={snap.Density:G7}\nCp={snap.Cp:G6}, Cv={snap.Cv:G6}, gamma={snap.IsentropicExponent:G5}, Z={snap.CompressibilityFactor:G5}\nmu={snap.Viscosity:E3}, k={snap.Conductivity:G5}, Pr={snap.Prandtl:G5}";
+                Application.RequestStop();
+                MessageBox.Query($" {snap.Fluid} State ", msg, "OK");
+            }
+            catch (Exception ex) { MessageBox.ErrorQuery("Property Error", ex.Message, "OK"); }
+        };
+        var cancelBtn = new Button("Cancel");
+        cancelBtn.Clicked += () => Application.RequestStop();
+        d.AddButton(runBtn); d.AddButton(cancelBtn);
+        Application.Run(d);
+    }
+
+    private void OpenBuckinghamPiDialog()
+    {
+        var d = new Dialog(" Buckingham Pi Dimensional Analyzer ", 68, 12);
+        var vField = new TextField("F_D[N], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], g[m/s^2]") { X = 14, Y = 1, Width = 48 };
+        var rField = new TextField("rho, V, D") { X = 14, Y = 3, Width = 48 };
+        d.Add(new Label("Variables:") { X = 2, Y = 1 }, vField,
+              new Label("Repeating:") { X = 2, Y = 3 }, rField);
+
+        var runBtn = new Button("Compute Pi", true);
+        runBtn.Clicked += () =>
+        {
+            try
+            {
+                string repRaw = rField.Text.ToString() ?? "";
+                var rep = string.IsNullOrWhiteSpace(repRaw) ? null : repRaw.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                var pi = LibreSolvE.Core.Units.BuckinghamPiEngine.AnalyzeFromSpec(vField.Text.ToString() ?? "", rep);
+                var sb = new StringBuilder();
+                sb.AppendLine($"n={pi.VariableCount}, r={pi.DimensionalRank} ({string.Join(",", pi.ActiveDimensions)}) => p={pi.PiGroupCount}");
+                sb.AppendLine($"Repeating: {string.Join(", ", pi.RepeatingVariables)}");
+                sb.AppendLine($"Relation:  {pi.FunctionalRelation}\n");
+                foreach (var g in pi.PiGroups)
+                    sb.AppendLine($"  {g.Symbol} = {g.UnicodeFormula}  [{g.RecognizedName ?? "-"}]");
+                _unitsView.Text = sb.ToString();
+                Application.RequestStop();
+                MessageBox.Query(" Buckingham Pi Result ", sb.ToString(), "OK");
+            }
+            catch (Exception ex) { MessageBox.ErrorQuery("Buckingham Pi Error", ex.Message, "OK"); }
+        };
+        var cancelBtn = new Button("Cancel");
+        cancelBtn.Clicked += () => Application.RequestStop();
+        d.AddButton(runBtn); d.AddButton(cancelBtn);
+        Application.Run(d);
     }
 
     private void OpenParametricDialog()

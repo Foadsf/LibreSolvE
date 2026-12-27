@@ -1,0 +1,227 @@
+// LibreSolvE.Core/Evaluation/EngineeringLibraries.cs
+using System;
+
+namespace LibreSolvE.Core.Evaluation;
+
+/// <summary>
+/// Built-in canonical engineering correlation libraries matching &amp; surpassing F-Chart EES:
+///   - Fluid Mechanics (exact Colebrook-White Moody friction factor)
+///   - Heat Transfer (Dittus-Boelter, Gnielinski, Flat Plate, Churchill-Bernstein Cylinder,
+///     Whitaker Sphere, safe LMTD, Kays &amp; London epsilon-NTU HX effectiveness,
+///     parallel-plate Radiation View Factor, Wiebelt Blackbody Band Fraction)
+///   - Compressible Gas Dynamics (Isentropic T/P/rho/Area ratios, Normal Shock M2/P/T/P0, Prandtl-Meyer)
+///   - Complex / Phasor Engineering Math (magnitude, angle, polar/rect, complex multiply/divide/power).
+/// </summary>
+public static class EngineeringLibraries
+{
+    public static void RegisterAll(FunctionRegistry reg)
+    {
+        // --- Fluid Mechanics ---
+        reg.RegisterFunction("Moody_f", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
+            "Fluid Mechanics", "Moody_f(Re, eps_D)", "Darcy friction factor (laminar 64/Re + exact Colebrook-White)");
+
+        // --- Convection Heat Transfer ---
+        reg.RegisterFunction("Nu_Pipe_DittusBoelter", 2, 3, args =>
+        {
+            double re = args[0], pr = args[1];
+            double n = args.Length >= 3 && args[2] < 0 ? 0.3 : 0.4;
+            return re < 2300 ? 3.66 : 0.023 * Math.Pow(re, 0.8) * Math.Pow(pr, n);
+        }, "Heat Transfer", "Nu_Pipe_DittusBoelter(Re, Pr [, heating])", "Turbulent pipe Nusselt number (Dittus-Boelter)");
+
+        reg.RegisterFunction("Nu_Pipe_Gnielinski", 2, 3, args =>
+        {
+            double re = args[0], pr = args[1];
+            if (re < 2300) return 3.66;
+            double f = args.Length >= 3 ? args[2] : Math.Pow(0.79 * Math.Log(re) - 1.64, -2);
+            return (f / 8.0) * (re - 1000.0) * pr / (1.0 + 12.7 * Math.Sqrt(f / 8.0) * (Math.Pow(pr, 2.0 / 3.0) - 1.0));
+        }, "Heat Transfer", "Nu_Pipe_Gnielinski(Re, Pr [, f])", "Turbulent pipe Nusselt number (Gnielinski)");
+
+        reg.RegisterFunction("Nu_FlatPlate", 2, 2, args =>
+        {
+            double re = args[0], pr = args[1];
+            if (re <= 5e5) return 0.664 * Math.Sqrt(re) * Math.Cbrt(pr);
+            return (0.037 * Math.Pow(re, 0.8) - 871.0) * Math.Cbrt(pr);
+        }, "Heat Transfer", "Nu_FlatPlate(Re_L, Pr)", "Average Nusselt number on a flat plate (laminar + mixed turbulent)");
+
+        reg.RegisterFunction("Nu_Cylinder", 2, 2, args =>
+        {
+            double re = args[0], pr = args[1];
+            double t1 = 0.62 * Math.Sqrt(re) * Math.Cbrt(pr) / Math.Pow(1.0 + Math.Pow(0.4 / pr, 2.0 / 3.0), 0.25);
+            double t2 = Math.Pow(1.0 + Math.Pow(re / 282000.0, 5.0 / 8.0), 0.8);
+            return 0.3 + t1 * t2;
+        }, "Heat Transfer", "Nu_Cylinder(Re_D, Pr)", "External crossflow cylinder Nusselt number (Churchill-Bernstein)");
+
+        reg.RegisterFunction("Nu_Sphere", 2, 2, args =>
+        {
+            double re = args[0], pr = args[1];
+            return 2.0 + (0.4 * Math.Sqrt(re) + 0.06 * Math.Pow(re, 2.0 / 3.0)) * Math.Pow(pr, 0.4);
+        }, "Heat Transfer", "Nu_Sphere(Re_D, Pr)", "External flow sphere Nusselt number (Whitaker)");
+
+        // --- Heat Exchangers ---
+        reg.RegisterFunction("LMTD", 2, 2, args =>
+        {
+            double d1 = args[0], d2 = args[1];
+            if (Math.Abs(d1 - d2) <= 1e-7 * Math.Max(1.0, Math.Abs(d1) + Math.Abs(d2)))
+                return 0.5 * (d1 + d2);
+            return (d1 - d2) / Math.Log(d1 / d2);
+        }, "Heat Transfer", "LMTD(dT1, dT2)", "Safe Log-Mean Temperature Difference (handles dT1 = dT2)");
+
+        reg.RegisterFunction("HX_Effectiveness_CounterFlow", 2, 2, args =>
+        {
+            double ntu = args[0], cr = args[1];
+            if (Math.Abs(cr - 1.0) < 1e-7) return ntu / (1.0 + ntu);
+            double e = Math.Exp(-ntu * (1.0 - cr));
+            return (1.0 - e) / (1.0 - cr * e);
+        }, "Heat Transfer", "HX_Effectiveness_CounterFlow(NTU, Cr)", "Counter-flow heat exchanger effectiveness (epsilon-NTU)");
+
+        reg.RegisterFunction("HX_Effectiveness_ParallelFlow", 2, 2, args =>
+        {
+            double ntu = args[0], cr = args[1];
+            return (1.0 - Math.Exp(-ntu * (1.0 + cr))) / (1.0 + cr);
+        }, "Heat Transfer", "HX_Effectiveness_ParallelFlow(NTU, Cr)", "Parallel-flow heat exchanger effectiveness (epsilon-NTU)");
+
+        reg.RegisterFunction("HX_Effectiveness_ShellTube", 2, 2, args =>
+        {
+            double ntu = args[0], cr = args[1];
+            double s = Math.Sqrt(1.0 + cr * cr);
+            double e = Math.Exp(-ntu * s);
+            return 2.0 / (1.0 + cr + s * (1.0 + e) / Math.Max(1e-12, 1.0 - e));
+        }, "Heat Transfer", "HX_Effectiveness_ShellTube(NTU, Cr)", "1-shell-pass / 2n-tube-pass HX effectiveness");
+
+        reg.RegisterFunction("HX_Effectiveness_CrossFlow", 2, 2, args =>
+        {
+            double ntu = args[0], cr = args[1];
+            if (cr < 1e-9) return 1.0 - Math.Exp(-ntu);
+            return 1.0 - Math.Exp(Math.Pow(ntu, 0.22) / cr * (Math.Exp(-cr * Math.Pow(ntu, 0.78)) - 1.0));
+        }, "Heat Transfer", "HX_Effectiveness_CrossFlow(NTU, Cr)", "Crossflow unmixed/unmixed HX effectiveness");
+
+        // --- Thermal Radiation ---
+        reg.RegisterFunction("ViewFactor_ParallelPlates", 3, 3, args => ParallelPlatesViewFactor(args[0], args[1], args[2]),
+            "Heat Transfer", "ViewFactor_ParallelPlates(W, L, H)", "Radiation view factor between aligned parallel rectangles W x L separated by H");
+
+        reg.RegisterFunction("Blackbody_Fraction", 1, 1, args => BlackbodyBandFraction(args[0]),
+            "Heat Transfer", "Blackbody_Fraction(lambda_T)", "Blackbody radiation fraction F(0 -> lambda*T) [um*K]");
+
+        // --- Compressible Gas Dynamics ---
+        reg.RegisterFunction("Isentropic_T_ratio", 2, 2, args => 1.0 / (1.0 + 0.5 * (args[1] - 1.0) * args[0] * args[0]),
+            "Gas Dynamics", "Isentropic_T_ratio(M, gamma)", "Isentropic static-to-stagnation temperature ratio T/T0");
+
+        reg.RegisterFunction("Isentropic_P_ratio", 2, 2, args => Math.Pow(1.0 + 0.5 * (args[1] - 1.0) * args[0] * args[0], -args[1] / (args[1] - 1.0)),
+            "Gas Dynamics", "Isentropic_P_ratio(M, gamma)", "Isentropic static-to-stagnation pressure ratio P/P0");
+
+        reg.RegisterFunction("Isentropic_Rho_ratio", 2, 2, args => Math.Pow(1.0 + 0.5 * (args[1] - 1.0) * args[0] * args[0], -1.0 / (args[1] - 1.0)),
+            "Gas Dynamics", "Isentropic_Rho_ratio(M, gamma)", "Isentropic static-to-stagnation density ratio rho/rho0");
+
+        reg.RegisterFunction("Isentropic_Area_ratio", 2, 2, args =>
+        {
+            double m = args[0], g = args[1];
+            double gp1 = g + 1.0, gm1 = g - 1.0;
+            return (1.0 / m) * Math.Pow((2.0 / gp1) * (1.0 + 0.5 * gm1 * m * m), gp1 / (2.0 * gm1));
+        }, "Gas Dynamics", "Isentropic_Area_ratio(M, gamma)", "Isentropic area ratio A/A*");
+
+        reg.RegisterFunction("NormalShock_M2", 2, 2, args =>
+        {
+            double m1 = args[0], g = args[1];
+            double m1sq = m1 * m1;
+            return Math.Sqrt((1.0 + 0.5 * (g - 1.0) * m1sq) / (g * m1sq - 0.5 * (g - 1.0)));
+        }, "Gas Dynamics", "NormalShock_M2(M1, gamma)", "Downstream Mach number across a normal shock");
+
+        reg.RegisterFunction("NormalShock_P_ratio", 2, 2, args => 1.0 + (2.0 * args[1] / (args[1] + 1.0)) * (args[0] * args[0] - 1.0),
+            "Gas Dynamics", "NormalShock_P_ratio(M1, gamma)", "Static pressure ratio P2/P1 across a normal shock");
+
+        reg.RegisterFunction("NormalShock_T_ratio", 2, 2, args =>
+        {
+            double m1 = args[0], g = args[1];
+            double p21 = 1.0 + (2.0 * g / (g + 1.0)) * (m1 * m1 - 1.0);
+            double r21 = (g + 1.0) * m1 * m1 / (2.0 + (g - 1.0) * m1 * m1);
+            return p21 / r21;
+        }, "Gas Dynamics", "NormalShock_T_ratio(M1, gamma)", "Static temperature ratio T2/T1 across a normal shock");
+
+        reg.RegisterFunction("NormalShock_P0_ratio", 2, 2, args =>
+        {
+            double m1 = args[0], g = args[1];
+            double m1sq = m1 * m1;
+            double t1 = Math.Pow((g + 1.0) * m1sq / (2.0 + (g - 1.0) * m1sq), g / (g - 1.0));
+            double t2 = Math.Pow((g + 1.0) / (2.0 * g * m1sq - (g - 1.0)), 1.0 / (g - 1.0));
+            return t1 * t2;
+        }, "Gas Dynamics", "NormalShock_P0_ratio(M1, gamma)", "Stagnation pressure ratio P02/P01 across a normal shock");
+
+        reg.RegisterFunction("PrandtlMeyer", 2, 2, args =>
+        {
+            double m = args[0], g = args[1];
+            if (m <= 1.0) return 0.0;
+            double s = Math.Sqrt((g + 1.0) / (g - 1.0));
+            double sq = Math.Sqrt(m * m - 1.0);
+            double rad = s * Math.Atan(sq / s) - Math.Atan(sq);
+            return rad * 180.0 / Math.PI;
+        }, "Gas Dynamics", "PrandtlMeyer(M, gamma)", "Prandtl-Meyer expansion angle nu(M) [deg]");
+
+        // --- Complex Numbers & Phasor Algebra ($Complex equivalent) ---
+        reg.RegisterFunction("Cmplx_Mag", 2, 2, args => Math.Sqrt(args[0] * args[0] + args[1] * args[1]),
+            "Complex", "Cmplx_Mag(re, im)", "Magnitude |re + j*im|");
+        reg.RegisterFunction("Cmplx_Angle", 2, 2, args =>
+        {
+            double rad = Math.Atan2(args[1], args[0]);
+            return reg.UnitSystem.TrigInDegrees ? rad * 180.0 / Math.PI : rad;
+        }, "Complex", "Cmplx_Angle(re, im)", "Phase angle arg(re + j*im)");
+        reg.RegisterFunction("Cmplx_Real", 2, 2, args =>
+        {
+            double ang = reg.UnitSystem.TrigInDegrees ? args[1] * Math.PI / 180.0 : args[1];
+            return args[0] * Math.Cos(ang);
+        }, "Complex", "Cmplx_Real(mag, angle)", "Real part of polar phasor");
+        reg.RegisterFunction("Cmplx_Imag", 2, 2, args =>
+        {
+            double ang = reg.UnitSystem.TrigInDegrees ? args[1] * Math.PI / 180.0 : args[1];
+            return args[0] * Math.Sin(ang);
+        }, "Complex", "Cmplx_Imag(mag, angle)", "Imaginary part of polar phasor");
+        reg.RegisterFunction("Cmplx_MulRe", 4, 4, args => args[0] * args[2] - args[1] * args[3],
+            "Complex", "Cmplx_MulRe(a, b, c, d)", "Real part of (a+jb)*(c+jd)");
+        reg.RegisterFunction("Cmplx_MulIm", 4, 4, args => args[0] * args[3] + args[1] * args[2],
+            "Complex", "Cmplx_MulIm(a, b, c, d)", "Imaginary part of (a+jb)*(c+jd)");
+        reg.RegisterFunction("Cmplx_DivRe", 4, 4, args => (args[0] * args[2] + args[1] * args[3]) / (args[2] * args[2] + args[3] * args[3]),
+            "Complex", "Cmplx_DivRe(a, b, c, d)", "Real part of (a+jb)/(c+jd)");
+        reg.RegisterFunction("Cmplx_DivIm", 4, 4, args => (args[1] * args[2] - args[0] * args[3]) / (args[2] * args[2] + args[3] * args[3]),
+            "Complex", "Cmplx_DivIm(a, b, c, d)", "Imaginary part of (a+jb)/(c+jd)");
+    }
+
+    public static double MoodyFrictionFactor(double re, double relRough)
+    {
+        if (re <= 0) throw new ArgumentException("Reynolds number must be positive.");
+        if (re < 2300.0) return 64.0 / re;
+        // Haaland initial guess followed by 6 exact Newton iterations on Colebrook-White
+        double invSqrtF = -1.8 * Math.Log10(Math.Pow(relRough / 3.7, 1.11) + 6.9 / re);
+        for (int i = 0; i < 6; i++)
+        {
+            double arg = relRough / 3.7 + 2.51 * invSqrtF / re;
+            double g = invSqrtF + 2.0 * Math.Log10(arg);
+            double dg = 1.0 + 2.0 * (2.51 / re) / (arg * Math.Log(10.0));
+            invSqrtF -= g / dg;
+        }
+        return 1.0 / (invSqrtF * invSqrtF);
+    }
+
+    private static double ParallelPlatesViewFactor(double w, double l, double h)
+    {
+        double X = w / h, Y = l / h;
+        double sX = Math.Sqrt(1.0 + X * X), sY = Math.Sqrt(1.0 + Y * Y);
+        double term1 = Math.Log(Math.Sqrt((1.0 + X * X) * (1.0 + Y * Y) / (1.0 + X * X + Y * Y)));
+        double term2 = X * sY * Math.Atan(X / sY);
+        double term3 = Y * sX * Math.Atan(Y / sX);
+        double term4 = -X * Math.Atan(X) - Y * Math.Atan(Y);
+        return (2.0 / (Math.PI * X * Y)) * (term1 + term2 + term3 + term4);
+    }
+
+    private static double BlackbodyBandFraction(double lambdaT)
+    {
+        if (lambdaT <= 0) return 0.0;
+        const double c2 = 14387.76877; // um*K
+        double zeta = c2 / lambdaT;
+        double sum = 0.0;
+        for (int m = 1; m <= 12; m++)
+        {
+            double mz = m * zeta;
+            sum += Math.Exp(-mz) / m * (zeta * zeta * zeta + 3.0 * zeta * zeta / m + 6.0 * zeta / (m * m) + 6.0 / (m * m * m));
+        }
+        return Math.Clamp(15.0 / Math.Pow(Math.PI, 4) * sum, 0.0, 1.0);
+    }
+}

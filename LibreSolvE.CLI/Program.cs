@@ -20,7 +20,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "1.3.0";
+    private const string AppVersion = "2.0.0";
 
     public static int Main(string[] args)
     {
@@ -43,6 +43,7 @@ internal static class Program
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
         if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
         if (cmd == "prop" || cmd == "props") return RunPropLookup(args.Skip(1).ToArray());
+        if (cmd == "fit" || cmd == "curvefit") return RunCurveFit(args.Skip(1).ToArray());
 
         return RunSolve(args);
     }
@@ -52,6 +53,7 @@ internal static class Program
         string? inputFile = null;
         string? plotDir = null;
         string? csvOut = null;
+        string? reportHtmlOut = null;
         string? paramSpec = null;
         string? uncSpec = null;
         string? optSpec = null;
@@ -87,6 +89,8 @@ internal static class Program
                     plotDir = args[++i]; break;
                 case "--export-csv" when i + 1 < args.Length:
                     csvOut = args[++i]; break;
+                case "--report" when i + 1 < args.Length:
+                    reportHtmlOut = args[++i]; break;
                 case "--solver" when i + 1 < args.Length:
                 {
                     string s = args[++i].ToLowerInvariant();
@@ -188,13 +192,31 @@ internal static class Program
             }
         }
 
-        // Optional CLI 1D Optimization
+        // Optional CLI 1D or Multi-Variable N-D Optimization (`Obj:x=0..10` or `Obj:x=0..10,y=0..5`)
         OptimizationResult? cliOpt = null;
         if (!string.IsNullOrEmpty(optSpec) && result.ParseSucceeded)
         {
             var colon = optSpec.Split(':', 2);
-            if (colon.Length == 2 && TryParseParamSpec(colon[1], out var os))
-                cliOpt = LseEngine.RunOptimization1D(source, colon[0].Trim(), os.Variable, os.Start, os.End, optMaximize, options);
+            if (colon.Length == 2)
+            {
+                var bounds = new List<(string Variable, double Lower, double Upper)>();
+                foreach (var part in colon[1].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (TryParseParamSpec(part.Trim(), out var os))
+                        bounds.Add((os.Variable, os.Start, os.End));
+                }
+                if (bounds.Count == 1)
+                    cliOpt = LseEngine.RunOptimization1D(source, colon[0].Trim(), bounds[0].Variable, bounds[0].Lower, bounds[0].Upper, optMaximize, options);
+                else if (bounds.Count > 1)
+                    cliOpt = LseEngine.RunOptimizationND(source, colon[0].Trim(), bounds, optMaximize, options);
+            }
+        }
+
+        // Export standalone HTML Engineering Report if requested
+        if (!string.IsNullOrEmpty(reportHtmlOut))
+        {
+            string html = EngineeringReportGenerator.GenerateHtmlReport(Path.GetFileName(inputFile), source, result);
+            File.WriteAllText(reportHtmlOut, html);
         }
 
         // Export SVG plots if requested or if plots were generated with --plot-dir
@@ -536,6 +558,33 @@ internal static class Program
             Console.WriteLine(converted);
         }
         return 0;
+    }
+
+    private static int RunCurveFit(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Usage: lse fit \"1,2,3,4,5\" \"2.1,3.9,8.2,15.8,25.2\" [linear|poly2|poly3|exp|power|log]");
+            return 1;
+        }
+        try
+        {
+            var xs = args[0].Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            var ys = args[1].Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+            string model = args.Length >= 3 ? args[2] : "poly2";
+            var fit = CurveFitter.Fit(xs, ys, model);
+            AnsiConsole.MarkupLine($"[bold cyan]Curve Fit ({Markup.Escape(fit.ModelName)})[/]");
+            AnsiConsole.MarkupLine($"  Equation : [bold green]{Markup.Escape(fit.Equation)}[/]");
+            AnsiConsole.MarkupLine($"  R^2      : [white]{fit.RSquared:F6}[/]  |  RMSE : [white]{fit.Rmse:E4}[/]");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
     }
 
     private static int RunPropLookup(string[] args)

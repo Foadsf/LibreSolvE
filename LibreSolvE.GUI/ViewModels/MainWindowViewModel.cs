@@ -109,6 +109,28 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _uncInputs = "eta_turb=0.02, T_boiler=5";
     public string UncInputs { get => _uncInputs; set => SetProperty(ref _uncInputs, value); }
 
+    private bool _autoUnitsEnabled;
+    public bool AutoUnitsEnabled
+    {
+        get => _autoUnitsEnabled;
+        set { if (SetProperty(ref _autoUnitsEnabled, value)) RunFile(); }
+    }
+
+    // Interactive Thermo Property Explorer & Buckingham Pi Lab
+    public IReadOnlyList<string> AllFluids => LibreSolvE.Core.Properties.ThermophysicalProperties.SupportedFluids;
+    private string _selectedFluid = "Water";
+    public string SelectedFluid { get => _selectedFluid; set => SetProperty(ref _selectedFluid, value); }
+    private string _thermoArg1 = "T=500";
+    public string ThermoArg1 { get => _thermoArg1; set => SetProperty(ref _thermoArg1, value); }
+    private string _thermoArg2 = "P=8000";
+    public string ThermoArg2 { get => _thermoArg2; set => SetProperty(ref _thermoArg2, value); }
+    private string _piVariablesInput = "F_D[N], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], g[m/s^2], sigma[N/m]";
+    public string PiVariablesInput { get => _piVariablesInput; set => SetProperty(ref _piVariablesInput, value); }
+    private string _piRepeatingInput = "rho, V, D";
+    public string PiRepeatingInput { get => _piRepeatingInput; set => SetProperty(ref _piRepeatingInput, value); }
+    private string _thermoLabOutput = "Select any of 70+ fluids and click Lookup/T-s/P-h, or compute exact Buckingham Pi groups above.";
+    public string ThermoLabOutput { get => _thermoLabOutput; set => SetProperty(ref _thermoLabOutput, value); }
+
     // Child ViewModels & Collections
     public EquationsViewModel EquationsVM { get; } = new();
     public SolutionViewModel SolutionVM { get; } = new();
@@ -160,6 +182,10 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand RunOptimizeCommand { get; }
     public ICommand RunUncertaintyCommand { get; }
     public ICommand CopySolutionCsvCommand { get; }
+    public ICommand ExportHtmlReportCommand { get; }
+    public ICommand LookupFluidCommand { get; }
+    public ICommand PlotFluidDomeCommand { get; }
+    public ICommand ComputeBuckinghamPiCommand { get; }
     public ICommand InsertSnippetCommand { get; }
     public ICommand ExitCommand { get; }
 
@@ -177,6 +203,10 @@ public partial class MainWindowViewModel : ViewModelBase
         RunOptimizeCommand = new RelayCommand(RunOptimize);
         RunUncertaintyCommand = new RelayCommand(RunUncertainty);
         CopySolutionCsvCommand = new AsyncRelayCommand(CopySolutionCsvAsync);
+        ExportHtmlReportCommand = new AsyncRelayCommand(ExportHtmlReportAsync);
+        LookupFluidCommand = new RelayCommand(RunFluidLookup);
+        PlotFluidDomeCommand = new RelayCommand<string>(RunPlotFluidDome);
+        ComputeBuckinghamPiCommand = new RelayCommand(RunInteractiveBuckinghamPi);
         InsertSnippetCommand = new RelayCommand<string>(InsertSnippet);
         ExitCommand = new RelayCommand(() =>
         {
@@ -298,7 +328,8 @@ public partial class MainWindowViewModel : ViewModelBase
         var opts = new LseRunOptions
         {
             SolverSettings = new SolverSettings { SolverType = GetSelectedSolverType() },
-            BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath)
+            BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
+            AutoUnits = AutoUnitsEnabled
         };
 
         Task.Run(() =>
@@ -484,6 +515,31 @@ public partial class MainWindowViewModel : ViewModelBase
         });
     }
 
+    private void StylePlot(Plot plt, string title, string xLbl, string yLbl)
+    {
+        plt.Title(title);
+        plt.XLabel(xLbl);
+        plt.YLabel(yLbl);
+        plt.ShowLegend(Alignment.UpperRight);
+        if (_isDarkTheme)
+        {
+            plt.FigureBackground.Color = ScottPlot.Color.FromHex("#0F172A");
+            plt.DataBackground.Color = ScottPlot.Color.FromHex("#1E293B");
+            plt.Axes.Color(ScottPlot.Color.FromHex("#CBD5E1"));
+            plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#334155");
+            plt.Legend.BackgroundColor = ScottPlot.Color.FromHex("#1E293B");
+            plt.Legend.FontColor = ScottPlot.Color.FromHex("#F8FAFC");
+            plt.Legend.OutlineColor = ScottPlot.Color.FromHex("#475569");
+        }
+        else
+        {
+            plt.FigureBackground.Color = ScottPlot.Color.FromHex("#FFFFFF");
+            plt.DataBackground.Color = ScottPlot.Color.FromHex("#F8FAFC");
+            plt.Axes.Color(ScottPlot.Color.FromHex("#1E293B"));
+            plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#E2E8F0");
+        }
+    }
+
     private void RebuildPlots(LseExecutionResult? res, (ParametricTableResult Sweep, string YCol)? sweepPlot)
     {
         PlotViewModels.Clear();
@@ -495,31 +551,6 @@ public partial class MainWindowViewModel : ViewModelBase
             ScottPlot.Color.FromHex("#F472B6"),
             ScottPlot.Color.FromHex("#A78BFA")
         };
-
-        void StylePlot(Plot plt, string title, string xLbl, string yLbl)
-        {
-            plt.Title(title);
-            plt.XLabel(xLbl);
-            plt.YLabel(yLbl);
-            plt.ShowLegend(Alignment.UpperRight);
-            if (_isDarkTheme)
-            {
-                plt.FigureBackground.Color = ScottPlot.Color.FromHex("#0F172A");
-                plt.DataBackground.Color = ScottPlot.Color.FromHex("#1E293B");
-                plt.Axes.Color(ScottPlot.Color.FromHex("#CBD5E1"));
-                plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#334155");
-                plt.Legend.BackgroundColor = ScottPlot.Color.FromHex("#1E293B");
-                plt.Legend.FontColor = ScottPlot.Color.FromHex("#F8FAFC");
-                plt.Legend.OutlineColor = ScottPlot.Color.FromHex("#475569");
-            }
-            else
-            {
-                plt.FigureBackground.Color = ScottPlot.Color.FromHex("#FFFFFF");
-                plt.DataBackground.Color = ScottPlot.Color.FromHex("#F8FAFC");
-                plt.Axes.Color(ScottPlot.Color.FromHex("#1E293B"));
-                plt.Grid.MajorLineColor = ScottPlot.Color.FromHex("#E2E8F0");
-            }
-        }
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
         {
@@ -687,6 +718,124 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             await _window.Clipboard.SetTextAsync(SolutionVM.ExportCsv());
             StatusText = "Copied Solution CSV to clipboard.";
+        }
+    }
+
+    private async Task ExportHtmlReportAsync()
+    {
+        if (_window == null || _lastResult == null) return;
+        var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export Standalone Engineering Report (HTML)",
+            SuggestedFileName = "LibreSolvE_Report.html",
+            DefaultExtension = ".html"
+        });
+        if (file != null)
+        {
+            string title = string.IsNullOrEmpty(_filePath) ? (SelectedExample?.Name ?? "Model") : Path.GetFileName(_filePath);
+            string html = EngineeringReportGenerator.GenerateHtmlReport(title, EquationsVM.EquationText ?? "", _lastResult);
+            await using var s = await file.OpenWriteAsync();
+            using var w = new StreamWriter(s);
+            await w.WriteAsync(html);
+            StatusText = $"Exported HTML Engineering Report: {file.Name}";
+        }
+    }
+
+    private void RunFluidLookup()
+    {
+        try
+        {
+            var us = _lastResult?.UnitSystem ?? new LibreSolvE.Core.Units.UnitSystemConfig();
+            var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in new[] { ThermoArg1, ThermoArg2 })
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                foreach (var part in raw.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int eq = part.IndexOf('=');
+                    if (eq > 0 && double.TryParse(part[(eq + 1)..].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
+                        named[part[..eq].Trim()] = v;
+                }
+            }
+            var snap = LibreSolvE.Core.Properties.ThermophysicalProperties.GetFullStateSnapshot(SelectedFluid, named, us);
+            var sb = new StringBuilder();
+            sb.AppendLine($"=== {snap.Fluid} ({snap.Category}) | Phase: {snap.Phase} | {us} ===");
+            sb.AppendLine($"  T = {snap.T:G8} {us.TemperatureUnit,-4} | P   = {snap.P:G8} {us.PressureUnit}");
+            sb.AppendLine($"  v = {snap.V:G8}      | rho = {snap.Density:G8}");
+            sb.AppendLine($"  h = {snap.H:G8}      | u   = {snap.U:G8} | s = {snap.S:G8}");
+            sb.AppendLine($"  Cp = {snap.Cp:G7}     | Cv  = {snap.Cv:G7} | gamma = {snap.IsentropicExponent:G6} | Z = {snap.CompressibilityFactor:G6}");
+            sb.AppendLine($"  w  = {snap.SoundSpeed:G7} m/s | mu = {snap.Viscosity:E4} Pa-s | k = {snap.Conductivity:G6} W/m-K | Pr = {snap.Prandtl:G5}");
+            if (snap.SurfaceTension > 0) sb.AppendLine($"  sigma = {snap.SurfaceTension:G6} N/m | beta = {snap.VolExpCoef:E4} 1/K | mu_JT = {snap.JouleThomson:E4} K/Pa");
+            ThermoLabOutput = sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            ThermoLabOutput = $"Property Lookup Error: {ex.Message}";
+        }
+    }
+
+    private void RunPlotFluidDome(string? diagType)
+    {
+        try
+        {
+            string diag = string.IsNullOrWhiteSpace(diagType) ? "T-s" : diagType;
+            var us = _lastResult?.UnitSystem ?? new LibreSolvE.Core.Units.UnitSystemConfig();
+            var pd = LibreSolvE.Core.Properties.ThermodynamicPlotGenerator.Generate(
+                new LibreSolvE.Core.Properties.PropertyPlotDirectiveSpec(diag, SelectedFluid, new List<string>(), $"{SelectedFluid} {diag} Saturation Dome", null),
+                _lastResult?.Store ?? new VariableStore(), us);
+            var plt = new Plot();
+            var palette = new[]
+            {
+                ScottPlot.Color.FromHex("#38BDF8"),
+                ScottPlot.Color.FromHex("#34D399"),
+                ScottPlot.Color.FromHex("#F59E0B"),
+                ScottPlot.Color.FromHex("#F472B6"),
+                ScottPlot.Color.FromHex("#A78BFA")
+            };
+            int idx = 0;
+            foreach (var s in pd.Series)
+            {
+                var sc = plt.Add.Scatter(s.XValues.ToArray(), s.YValues.ToArray());
+                sc.LegendText = s.Name;
+                sc.Color = palette[idx++ % palette.Length];
+                sc.LineWidth = 2.4f;
+                sc.MarkerSize = 0f;
+            }
+            StylePlot(plt, pd.Settings.Title, pd.Settings.XLabel, pd.Settings.YLabel);
+            plt.Axes.AutoScale();
+            PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"{SelectedFluid} {diag}" });
+            StatusText = $"Generated {SelectedFluid} {diag} Property Diagram (open Plots tab).";
+        }
+        catch (Exception ex)
+        {
+            ThermoLabOutput = $"Diagram Error: {ex.Message}";
+        }
+    }
+
+    private void RunInteractiveBuckinghamPi()
+    {
+        try
+        {
+            var rep = string.IsNullOrWhiteSpace(PiRepeatingInput)
+                ? null
+                : PiRepeatingInput.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var pi = LibreSolvE.Core.Units.BuckinghamPiEngine.AnalyzeFromSpec(PiVariablesInput, rep);
+            var sb = new StringBuilder();
+            sb.AppendLine($"=== BUCKINGHAM Π THEOREM (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) ===");
+            sb.AppendLine($"Active Dimensions : {string.Join(", ", pi.ActiveDimensions)}");
+            sb.AppendLine($"Repeating Basis   : {string.Join(", ", pi.RepeatingVariables)}");
+            sb.AppendLine($"Functional Form   : {pi.FunctionalRelation}");
+            foreach (var g in pi.PiGroups)
+            {
+                string tag = g.RecognizedName != null ? $"  [{g.RecognizedName}]" : "";
+                string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
+                sb.AppendLine($"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}  (dim=1: {g.IsVerifiedDimensionless})");
+            }
+            ThermoLabOutput = sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            ThermoLabOutput = $"Buckingham Pi Error: {ex.Message}";
         }
     }
 

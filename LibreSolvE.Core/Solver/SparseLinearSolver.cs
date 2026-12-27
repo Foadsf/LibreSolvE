@@ -203,15 +203,25 @@ public static class SparseLinearSolver
 
             double pivot = ab[(long)k * width + diagCol];
             long rowKBase = (long)k * width;
+            // Find tightest active upper column in pivot row k to avoid touching trailing zeros
+            int activeMaxCol = maxCol;
+            while (activeMaxCol > k && ab[rowKBase + (activeMaxCol - k + diagCol)] == 0.0)
+                activeMaxCol--;
+
             for (int i = k + 1; i <= maxRow; i++)
             {
                 long rowIBase = (long)i * width;
-                double factor = ab[rowIBase + (k - i + diagCol)] / pivot;
-                if (factor == 0.0) continue;
+                double aIk = ab[rowIBase + (k - i + diagCol)];
+                if (aIk == 0.0) continue;
+                double factor = aIk / pivot;
                 ab[rowIBase + (k - i + diagCol)] = 0.0;
-                for (int j = k + 1; j <= maxCol; j++)
+                int shiftI = diagCol - i;
+                int shiftK = diagCol - k;
+                for (int j = k + 1; j <= activeMaxCol; j++)
                 {
-                    ab[rowIBase + (j - i + diagCol)] -= factor * ab[rowKBase + (j - k + diagCol)];
+                    double kv = ab[rowKBase + j + shiftK];
+                    if (kv != 0.0)
+                        ab[rowIBase + j + shiftI] -= factor * kv;
                 }
                 rhs[i] -= factor * rhs[k];
             }

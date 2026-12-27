@@ -572,6 +572,7 @@ public sealed class TarjanBlockSolver
         int[][] varToEqs)
     {
         int n = vars.Count;
+        bool useForwardOnly = n > 20;
         // Ensure store holds base vector x
         for (int j = 0; j < n; j++) _store.SetSolvedVariable(vars[j], x[j]);
 
@@ -587,10 +588,28 @@ public sealed class TarjanBlockSolver
 
             _store.SetSolvedVariable(vars[j], xj + h);
             var fp = new double[touched.Length];
+            bool allFpFinite = true;
             for (int k = 0; k < touched.Length; k++)
             {
-                try { fp[k] = EvalResidual(eqs[touched[k]]); }
-                catch { fp[k] = double.NaN; }
+                try
+                {
+                    fp[k] = EvalResidual(eqs[touched[k]]);
+                    if (!double.IsFinite(fp[k])) allFpFinite = false;
+                }
+                catch { fp[k] = double.NaN; allFpFinite = false; }
+            }
+
+            if (useForwardOnly && allFpFinite)
+            {
+                _store.SetSolvedVariable(vars[j], xj);
+                for (int k = 0; k < touched.Length; k++)
+                {
+                    int row = touched[k];
+                    double val = (fp[k] - f0[row]) / h;
+                    if (val != 0.0 && double.IsFinite(val))
+                        entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
+                }
+                continue;
             }
 
             _store.SetSolvedVariable(vars[j], xj - h);

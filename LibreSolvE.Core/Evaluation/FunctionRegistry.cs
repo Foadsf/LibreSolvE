@@ -49,7 +49,7 @@ public class FunctionRegistry
     }
 
     public void RegisterFunction(string name, int minArgs, int maxArgs, FunctionDelegate implementation,
-        string category = "Math", string signature = "")
+        string category = "Math", string signature = "", string description = "")
     {
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Function name cannot be empty.", nameof(name));
         _functions[name] = new FunctionInfo(name, minArgs, maxArgs, implementation, category, signature);
@@ -223,5 +223,8 @@ public class FunctionRegistry
         RegisterFunction("UNITSYSTEM", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "UNITSYSTEM('SI')");
         RegisterFunction("INTEGRAL", 2, 5, _ => throw new NotImplementedException("Dispatched by ODE engine."), "Calculus", "INTEGRAL(integrand, var, low, high [, step])");
         RegisterFunction("INTEGRALVALUE", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."), "Calculus", "INTEGRALVALUE(t, 'Var')");
+
+        // Built-in Fluid Mechanics, Heat Transfer, Gas Dynamics & Complex/Phasor Libraries
+        EngineeringLibraries.RegisterAll(this);
     }
 }
