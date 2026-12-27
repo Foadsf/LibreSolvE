@@ -84,7 +84,7 @@ internal sealed class WorkbenchWindow : Window
     private EesDocument _doc = new(); // keeps the Variable Info, and everything else a binary .EES holds
     private SolverType _solverType = SolverType.HybridNewton;
     private LseExecutionResult? _lastResult;
-    private string _search = "";
+    private string _search = "", _saved = "";
     private CancellationTokenSource? _running;
 
     // Midnight Navy + Crisp Cyan + Emerald Engineering Palette
@@ -139,7 +139,7 @@ internal sealed class WorkbenchWindow : Window
             ("_File", "_Open...", Key.CtrlMask | Key.O, "Ctrl+O", OpenFileDialog),
             ("_File", "_Save", Key.CtrlMask | Key.S, "Ctrl+S", () => Save(_currentFile)),
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
-            ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", () => Application.RequestStop()),
+            ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
@@ -226,7 +226,7 @@ internal sealed class WorkbenchWindow : Window
             new StatusItem(Key.Null, "F9 VarInfo", ShowVariableInfo),
             new StatusItem(Key.Null, "F10 Formatted", () => ShowTab(_formattedView)),
             new StatusItem(Key.Null, "^S Save", () => Save(_currentFile)),
-            new StatusItem(Key.Null, "^Q Quit", () => Application.RequestStop())
+            new StatusItem(Key.Null, "^Q Quit", Quit)
         }));
 
         string examplesDir = Path.Combine(_currentDir, "examples");
@@ -296,6 +296,7 @@ internal sealed class WorkbenchWindow : Window
 
     private void LoadFile(string path)
     {
+        if (!MayDiscard()) return;
         try { _doc = EesBinaryCodec.ReadFile(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException)
         {
@@ -307,12 +308,25 @@ internal sealed class WorkbenchWindow : Window
 
     private void LoadTemplate(string code, string name)
     {
+        if (!MayDiscard()) return;
         _doc = new EesDocument();
         Show(null, code.Trim().ReplaceLineEndings("\n"));
     }
 
+    /// <summary>False when the user wants to go on editing.</summary>
+    private bool MayDiscard()
+    {
+        if (Source == _saved) return true;
+        int choice = MessageBox.Query("Unsaved changes", $"Save the changes to {(_currentFile == null ? "this model" : Path.GetFileName(_currentFile))}?", "Save", "Don't save", "Cancel");
+        if (choice == 0) { Save(_currentFile); return Source == _saved; }
+        return choice == 1;
+    }
+
+    private void Quit() { if (MayDiscard()) Application.RequestStop(); }
+
     private void NewModel()
     {
+        if (!MayDiscard()) return;
         _doc = new EesDocument();
         Show(null, "");
     }
@@ -323,6 +337,7 @@ internal sealed class WorkbenchWindow : Window
         _currentFile = path;
         _lastResult = null;
         _editor.Text = equations;
+        _saved = Source;
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
         ShowStoredTables();
         if (equations.Length > 0) SolveCurrent();
@@ -340,7 +355,8 @@ internal sealed class WorkbenchWindow : Window
 
     private void Save(string? path)
     {
-        if (path == null)
+        // An EngineeringSuite .ris was converted on opening, so it cannot be written back.
+        if (path == null || path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
         {
             var dialog = new SaveDialog("Save As", "The extension chooses the format: .lse text, .ees or .eez for EES") { DirectoryPath = _currentDir };
             Application.Run(dialog);
@@ -370,6 +386,7 @@ internal sealed class WorkbenchWindow : Window
             return;
         }
         _currentFile = path;
+        _saved = Source;
         Banner($"Saved {Path.GetFileName(path)}");
         RefreshFileList();
     }
@@ -459,49 +476,19 @@ internal sealed class WorkbenchWindow : Window
         foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
         if (sb.Length > 0) sb.AppendLine();
         foreach (string v in res.Store!.GetAllVariableNames().Where(n => !n.Contains('[')).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
-            sb.AppendLine($"{v,-22} = {Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
+            sb.AppendLine($"{v,-22} = {TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
         foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
             sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
         _solutionView.Text = sb.ToString();
-        _arraysView.Text = ArraysText(res);
+        _arraysView.Text = TextGrid.Arrays(res.Store) is { Length: > 0 } arrays ? arrays : "This model has no arrays.";
 
         if (res.IntegralTable.Count > 0)
-            _tableView.Text = "Integral Table\n\n" + Grid(res.IntegralTable.Keys.ToList(), res.IntegralTable.Values.First().Count, (r, c) => Number(res.IntegralTable[c][r]));
+            _tableView.Text = "Integral Table\n\n" + TextGrid.Of(res.IntegralTable);
         RenderPlots(res, null);
     }
 
-    private static string Number(double v) => v.ToString("G7", CultureInfo.InvariantCulture);
-
     private static string Wrap(string text, int width)
         => string.Join("\n", text.Split('\n').SelectMany(line => TextFormatter.WordWrap(line, width).Select(w => w.ToString())));
-
-    /// <summary>Array elements in columns, one row per index, as in EES's Arrays window.</summary>
-    private static string ArraysText(LseExecutionResult res)
-    {
-        var columns = new List<string>();
-        var rows = new SortedDictionary<int, Dictionary<string, string>>();
-        foreach (string v in res.Store!.GetAllVariableNames().Where(n => n.EndsWith(']')).OrderBy(n => n.Split('[')[0], StringComparer.OrdinalIgnoreCase))
-        {
-            string name = v.Split('[')[0];
-            var index = v[(name.Length + 1)..^1].Split(',');
-            if (!int.TryParse(index[0], out int row)) continue;
-            string column = index.Length > 1 ? $"{name}[i,{string.Join(",", index.Skip(1))}]" : name + "[i]";
-            if (!columns.Contains(column)) columns.Add(column);
-            (rows.TryGetValue(row, out var cells) ? cells : rows[row] = new())[column] = Number(res.Store.GetVariable(v));
-        }
-        var indices = rows.Keys.ToList();
-        return columns.Count == 0 ? "This model has no arrays." : Grid(columns, rows.Count, (r, c) => rows[indices[r]].GetValueOrDefault(c, ""), r => indices[r].ToString());
-    }
-
-    private static string Grid(IReadOnlyList<string> columns, int rows, Func<int, string, string> cell, Func<int, string>? label = null)
-    {
-        label ??= r => (r + 1).ToString();
-        var sb = new StringBuilder();
-        var width = columns.ToDictionary(c => c, c => Math.Max(12, c.Length));
-        sb.AppendLine("     " + string.Concat(columns.Select(c => "  " + c.PadLeft(width[c]))));
-        for (int r = 0; r < rows; r++) sb.AppendLine($"{label(r),5}" + string.Concat(columns.Select(c => "  " + cell(r, c).PadLeft(width[c]))));
-        return sb.ToString();
-    }
 
     private void RenderResiduals(LseExecutionResult res)
     {
@@ -572,13 +559,13 @@ internal sealed class WorkbenchWindow : Window
         list.OpenSelectedItem += e =>
         {
             var info = InfoOf(names[e.Item]);
-            Ask(info.Name, new[] { ("Guess", Number(info.GuessValue)), ("Lower", Limit(info.LowerBound, "-infinity")), ("Upper", Limit(info.UpperBound, "infinity")), ("Units", info.Units) }, values =>
+            Ask(info.Name, new[] { ("Guess", TextGrid.Number(info.GuessValue)), ("Lower", Limit(info.LowerBound, "-infinity")), ("Upper", Limit(info.UpperBound, "infinity")), ("Units", info.Units) }, values =>
             {
                 double? Bound(string t) => t.Contains("inf", StringComparison.OrdinalIgnoreCase) || t.Length == 0 ? null : Parse(t);
                 double guess = Parse(values[0]);
                 double? low = Bound(values[1]), high = Bound(values[2]);
                 if (low > high || guess < low || guess > high) throw new FormatException("The guess must lie between the limits.");
-                if (guess != Parse(Number(info.GuessValue))) info.SetGuess(guess);
+                if (guess != Parse(TextGrid.Number(info.GuessValue))) info.SetGuess(guess);
                 (info.LowerBound, info.UpperBound, info.Units) = (low, high, values[3]);
             });
             list.SetSource(names.Select(Row).ToList());
@@ -623,7 +610,7 @@ internal sealed class WorkbenchWindow : Window
     private void ShowStoredTables()
     {
         if (_doc.ParametricTables.Count > 0)
-            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (as saved; F3 solves it)\n\n" + Grid(t.Columns, t.Rows.Count, (r, c) => t.Text[r][t.Columns.IndexOf(c)] ?? (double.IsNaN(t.Rows[r][t.Columns.IndexOf(c)]) ? "" : Number(t.Rows[r][t.Columns.IndexOf(c)])))));
+            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (as saved; F3 solves it)\n\n" + TextGrid.Of(t)));
     }
 
     private void OnTable(Action<EesParametricTable> run)
@@ -651,9 +638,7 @@ internal sealed class WorkbenchWindow : Window
     {
         var sb = new StringBuilder();
         sb.AppendLine($"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved\n");
-        foreach (string note in result.Notes) sb.AppendLine("! " + note);
-        sb.Append(Grid(result.Columns, result.Rows.Count, (r, c) => result.Rows[r].TryGetValue(c, out double v) ? Number(v) : result.Text.GetValueOrDefault((r, c), "")));
-        foreach (var (run, why) in result.Failures) sb.AppendLine($"\nRun {run + 1}: {why}");
+        sb.Append(TextGrid.Of(result));
         _tableView.Text = sb.ToString();
         RenderPlots(_lastResult, result);
         ShowTab(_tableView);
@@ -677,7 +662,7 @@ internal sealed class WorkbenchWindow : Window
             else
                 InBackground("Min/Max", (doc, options) => { var (source, full) = LseEngine.PrepareDocument(doc, ModelPath, options); return LseEngine.RunOptimization(source, spec, full); }, best =>
                     MessageBox.Query("Min/Max", best.Converged
-                        ? $"{(best.IsMaximize ? "Maximum" : "Minimum")} {best.ObjectiveVariable} = {Number(best.OptimalObjective)}\nat {string.Join(", ", best.OptimalDecisionVariables.Select(d => $"{d.Key} = {Number(d.Value)}"))}\n{best.Evaluations} solutions"
+                        ? $"{(best.IsMaximize ? "Maximum" : "Minimum")} {best.ObjectiveVariable} = {TextGrid.Number(best.OptimalObjective)}\nat {string.Join(", ", best.OptimalDecisionVariables.Select(d => $"{d.Key} = {TextGrid.Number(d.Value)}"))}\n{best.Evaluations} solutions"
                         : Wrap(best.FailureMessage ?? "No optimum found.", 60), "OK"));
         });
         if (inTable) OnTable(Run);
@@ -695,8 +680,8 @@ internal sealed class WorkbenchWindow : Window
                 InBackground("Uncertainty Table", (doc, options) => LseEngine.RunUncertaintyTable(doc, ModelPath, table, targets, inputs, options), result => ShowTable("Uncertainty", result));
             else
                 InBackground("Uncertainty Propagation", (doc, options) => { var (source, full) = LseEngine.PrepareDocument(doc, ModelPath, options); return LseEngine.RunUncertaintyAnalysis(source, targets, inputs, full); }, results =>
-                    Message("Uncertainty Propagation", string.Join("\n\n", results.Select(u => $"{u.TargetVariable} = {Number(u.NominalValue)} ± {u.TotalUncertainty:G4}\n" +
-                        string.Join("\n", u.Contributions.Select(c => $"{c.InputVariable} = {Number(c.NominalValue)} ± {c.Uncertainty:G4}   derivative {c.Sensitivity:G4}   {c.PercentContribution:F1} %"))))));
+                    Message("Uncertainty Propagation", string.Join("\n\n", results.Select(u => $"{u.TargetVariable} = {TextGrid.Number(u.NominalValue)} ± {u.TotalUncertainty:G4}\n" +
+                        string.Join("\n", u.Contributions.Select(c => $"{c.InputVariable} = {TextGrid.Number(c.NominalValue)} ± {c.Uncertainty:G4}   derivative {c.Sensitivity:G4}   {c.PercentContribution:F1} %"))))));
         });
         if (inTable) OnTable(Run);
         else Run(null);

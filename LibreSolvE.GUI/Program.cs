@@ -14,7 +14,7 @@ sealed class Program
     {
         if (args.Contains("--version") || args.Contains("-v"))
         {
-            Console.WriteLine("LibreSolvE Studio GUI (lse-gui) v1.0.0");
+            Console.WriteLine($"LibreSolvE GUI (lse-gui) v{LseEngine.Version}");
             return 0;
         }
         if (args.Contains("--smoke-check"))

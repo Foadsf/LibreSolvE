@@ -14,40 +14,18 @@
         Icon="/Assets/avalonia-logo.ico"
         Title="{Binding WindowTitle}">
 
-    <Window.KeyBindings>
-        <KeyBinding Gesture="F1" Command="{Binding ToggleShortcutsCommand}" />
-        <KeyBinding Gesture="F2" Command="{Binding RunCommand}" />
-        <KeyBinding Gesture="F3" Command="{Binding ShowParametricWindowCommand}" />
-        <KeyBinding Gesture="F4" Command="{Binding ShowOptimizeWindowCommand}" />
-        <KeyBinding Gesture="F5" Command="{Binding CheckUnitsCommand}" />
-        <KeyBinding Gesture="F6" Command="{Binding ShowBlocksResidualsWindowCommand}" />
-        <KeyBinding Gesture="F7" Command="{Binding CheckUnitsCommand}" />
-        <KeyBinding Gesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
-        <KeyBinding Gesture="F9" Command="{Binding ShowSolutionWindowCommand}" />
-        <KeyBinding Gesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
-        <KeyBinding Gesture="F11" Command="{Binding ShowArraysWindowCommand}" />
-        <KeyBinding Gesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
-        <KeyBinding Gesture="Ctrl+N" Command="{Binding NewCommand}" />
-        <KeyBinding Gesture="Ctrl+O" Command="{Binding OpenCommand}" />
-        <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
-        <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
-        <KeyBinding Gesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
-        <KeyBinding Gesture="Ctrl+H" Command="{Binding ToggleFindBarCommand}" />
-        <KeyBinding Gesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
-        <KeyBinding Gesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
-        <KeyBinding Gesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
-        <KeyBinding Gesture="Ctrl+I" Command="{Binding ToggleFuncInfoCommand}" />
-        <KeyBinding Gesture="Ctrl+U" Command="{Binding ToggleUnitConverterCommand}" />
-        <KeyBinding Gesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
-        <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
-    </Window.KeyBindings>
-
     <Window.Styles>
         <Style Selector="TabItem">
             <Setter Property="FontSize" Value="12.5" />
             <Setter Property="FontWeight" Value="Medium" />
             <Setter Property="Padding" Value="12,7" />
             <Setter Property="MinHeight" Value="34" />
+        </Style>
+        <Style Selector="TextBlock.status">
+            <Setter Property="Foreground" Value="{DynamicResource AccentSecondary}" />
+        </Style>
+        <Style Selector="TextBlock.status.failed">
+            <Setter Property="Foreground" Value="#B91C1C" />
         </Style>
     </Window.Styles>
 
@@ -60,75 +38,81 @@
                 Padding="6,1">
             <Menu FontSize="12" AutomationProperties.Name="Main Menu Bar" AutomationProperties.AutomationId="MainMenuBar">
                 <MenuItem Header="_File">
-                    <MenuItem Header="_New Model" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
-                    <MenuItem Header="_Open (.lse / .ees / .ris)..." InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
+                    <MenuItem Header="_New" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
+                    <MenuItem Header="_Open... (.ees, .eez, .lse, .ris)" InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
                     <Separator />
                     <MenuItem Header="_Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
-                    <MenuItem Header="Save _As (.lse / native .ees)..." InputGesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+                    <MenuItem Header="Save _As..." InputGesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
                     <Separator />
-                    <MenuItem Header="Export Standalone _HTML Report..." Command="{Binding ExportHtmlReportCommand}" />
-                    <MenuItem Header="Export _LaTeX Report (.tex)..." Command="{Binding ExportLatexReportCommand}" />
-                    <MenuItem Header="Copy Solution _CSV" Command="{Binding CopySolutionCsvCommand}" />
+                    <MenuItem Header="_Report (HTML)..." InputGesture="Ctrl+P" Command="{Binding ExportHtmlReportCommand}" />
+                    <MenuItem Header="Report (_LaTeX)..." Command="{Binding ExportLatexReportCommand}" />
+                    <MenuItem Header="Copy Solution as _CSV" Command="{Binding CopySolutionCsvCommand}" />
                     <Separator />
-                    <MenuItem Header="E_xit" Command="{Binding ExitCommand}" />
+                    <MenuItem Header="E_xit" InputGesture="Ctrl+Q" Command="{Binding ExitCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Edit">
-                    <MenuItem Header="_Find &amp; Replace..." InputGesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
                     <MenuItem Header="Toggle _Comment" InputGesture="Ctrl+OemQuestion" Command="{Binding ToggleCommentCommand}" />
                     <Separator />
                     <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
                     <MenuItem Header="Zoom _Out" InputGesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
                 </MenuItem>
+                <MenuItem Header="_Search">
+                    <MenuItem Header="_Find..." InputGesture="Ctrl+F" Click="OnFindMenu" />
+                    <MenuItem Header="Find _Next" InputGesture="F12" Click="OnFindNext" />
+                    <MenuItem Header="_Replace..." InputGesture="Ctrl+R" Click="OnFindMenu" />
+                </MenuItem>
                 <MenuItem Header="_Options">
-                    <MenuItem Header="_Variable Info..." InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
-                    <MenuItem Header="_Function Info Builder..." InputGesture="Ctrl+I" Command="{Binding ToggleFuncInfoCommand}" />
-                    <MenuItem Header="_Unit Conversion Info..." InputGesture="Ctrl+U" Command="{Binding ToggleUnitConverterCommand}" />
-                    <MenuItem Header="Toggle _Auto-SI Coherent Units" Command="{Binding ApplyUnitConfigCommand}" />
+                    <MenuItem Header="_Variable Info" InputGesture="F9" Command="{Binding ShowVariableInfoWindowCommand}" />
+                    <MenuItem Header="_Function Info" InputGesture="Ctrl+Alt+F" Command="{Binding ToggleFuncInfoCommand}" />
+                    <MenuItem Header="_Unit Conversion Info" Command="{Binding ToggleUnitConverterCommand}" />
                     <Separator />
-                    <MenuItem Header="Toggle _Examples Sidebar" InputGesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
-                    <MenuItem Header="Toggle Light / Dark _Theme" Command="{Binding ToggleThemeCommand}" />
+                    <MenuItem Header="_Examples" Command="{Binding ToggleSidebarCommand}" />
+                    <MenuItem Header="Light / Dark _Theme" Command="{Binding ToggleThemeCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Calculate">
+                    <MenuItem Header="_Check/Format" InputGesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
                     <MenuItem Header="_Solve" InputGesture="F2" Command="{Binding RunCommand}" />
-                    <MenuItem Header="_Check Equations" InputGesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
-                    <MenuItem Header="Solve _Table (Parametric)" InputGesture="F3" Command="{Binding ShowParametricWindowCommand}" />
-                    <MenuItem Header="_Min/Max (6 EES Optimizers)" InputGesture="F4" Command="{Binding ShowOptimizeWindowCommand}" />
-                    <MenuItem Header="_Uncertainty Propagation" Command="{Binding ShowUncertaintyWindowCommand}" />
-                    <MenuItem Header="_Curve Fit" Command="{Binding ShowCurveFitWindowCommand}" />
+                    <MenuItem Header="Solve _Table" InputGesture="F3" Command="{Binding SolveTableCommand}" />
+                    <MenuItem Header="_Min/Max" InputGesture="F4" Command="{Binding MinMaxCommand}" />
+                    <MenuItem Header="Min/Max Ta_ble" InputGesture="F5" Command="{Binding MinMaxTableCommand}" />
+                    <MenuItem Header="_Uncertainty Propagation" InputGesture="F6" Command="{Binding UncertaintyCommand}" />
+                    <MenuItem Header="Uncertaint_y Table" InputGesture="F7" Command="{Binding UncertaintyTableCommand}" />
+                    <MenuItem Header="C_heck Units" InputGesture="F8" Command="{Binding CheckUnitsCommand}" />
                     <Separator />
-                    <MenuItem Header="Check _Units" InputGesture="F7" Command="{Binding CheckUnitsCommand}" />
-                    <MenuItem Header="_Update Guesses" InputGesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
-                    <MenuItem Header="_Reset Guesses to 1.0" Command="{Binding ResetGuessesCommand}" />
-                    <MenuItem Header="Reset _Limits to (-inf, +inf)" Command="{Binding ResetLimitsCommand}" />
+                    <MenuItem Header="Update _Guesses" InputGesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
+                    <MenuItem Header="_Reset Guesses" Command="{Binding ResetGuessesCommand}" />
+                    <MenuItem Header="Reset _Limits" Command="{Binding ResetLimitsCommand}" />
+                    <Separator />
+                    <MenuItem Header="Sto_p" InputGesture="Escape" Command="{Binding StopCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Tables">
-                    <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
-                    <MenuItem Header="_Parametric Table" InputGesture="F3" Command="{Binding ShowParametricWindowCommand}" />
-                    <MenuItem Header="_Lookup Tables (EES / CSV)" Command="{Binding ShowLookupWindowCommand}" />
-                    <MenuItem Header="_Integral Table" Command="{Binding ShowIntegralWindowCommand}" />
+                    <MenuItem Header="_Parametric Table" Command="{Binding ShowParametricWindowCommand}" />
+                    <MenuItem Header="_Lookup Tables" InputGesture="Ctrl+Shift+D1" Command="{Binding ShowLookupWindowCommand}" />
+                    <MenuItem Header="_Integral Table" InputGesture="Ctrl+I" Command="{Binding ShowIntegralWindowCommand}" />
+                    <MenuItem Header="_Arrays Table" InputGesture="Ctrl+Y" Command="{Binding ShowArraysWindowCommand}" />
+                    <Separator />
+                    <MenuItem Header="_Curve Fit" Command="{Binding ShowCurveFitWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Plots">
-                    <MenuItem Header="_Plots Window" InputGesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
-                    <MenuItem Header="2D _Contour Plot..." Command="{Binding ToggleContourSetupCommand}" />
-                    <MenuItem Header="_Thermodynamic Property Plots" Command="{Binding ShowThermoWindowCommand}" />
+                    <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
+                    <MenuItem Header="_Contour Plot..." Command="{Binding ToggleContourSetupCommand}" />
+                    <MenuItem Header="_Property Plot" Command="{Binding ShowThermoWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Windows">
-                    <MenuItem Header="_Solution" InputGesture="F9" Command="{Binding ShowSolutionWindowCommand}" />
-                    <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
-                    <MenuItem Header="_Variable Info" InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
-                    <MenuItem Header="Live _Parameter Sliders" Command="{Binding ShowLiveSlidersCommand}" />
+                    <MenuItem Header="_Equations" InputGesture="Ctrl+E" Click="OnShowEquations" />
                     <MenuItem Header="_Formatted Equations" InputGesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
-                    <MenuItem Header="_Residuals &amp; Blocks" InputGesture="F6" Command="{Binding ShowBlocksResidualsWindowCommand}" />
-                    <MenuItem Header="_Plots" InputGesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
+                    <MenuItem Header="_Solution" InputGesture="Ctrl+U" Command="{Binding ShowSolutionWindowCommand}" />
+                    <MenuItem Header="_Arrays" InputGesture="Ctrl+Y" Command="{Binding ShowArraysWindowCommand}" />
+                    <MenuItem Header="_Residuals" InputGesture="F11" Command="{Binding ShowBlocksResidualsWindowCommand}" />
+                    <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
                     <Separator />
-                    <MenuItem Header="Find &amp; _Replace" InputGesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
-                    <MenuItem Header="Engineering _Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
-                    <MenuItem Header="Fluid _Database &amp; Thermo" Command="{Binding ShowThermoWindowCommand}" />
-                    <MenuItem Header="_Buckingham Pi Analyzer" Command="{Binding ShowPiWindowCommand}" />
+                    <MenuItem Header="_Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
+                    <MenuItem Header="Parameter S_liders" Command="{Binding ShowLiveSlidersCommand}" />
+                    <MenuItem Header="Fluid Properties" Command="{Binding ShowThermoWindowCommand}" />
+                    <MenuItem Header="_Buckingham Pi" Command="{Binding ShowPiWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Help">
-                    <MenuItem Header="EES _Keyboard Shortcuts" InputGesture="F1" Command="{Binding ToggleShortcutsCommand}" />
-                    <MenuItem Header="Fluid &amp; Function _Reference" Command="{Binding ShowThermoWindowCommand}" />
+                    <MenuItem Header="_Keys" InputGesture="F1" Command="{Binding ToggleShortcutsCommand}" />
                 </MenuItem>
             </Menu>
         </Border>
@@ -146,7 +130,7 @@
                             Content="≡"
                             FontSize="16"
                             Padding="8,3"
-                            ToolTip.Tip="Toggle Examples Sidebar (Ctrl+B)"
+                            ToolTip.Tip="Show or hide the examples"
                             Command="{Binding ToggleSidebarCommand}" />
 
                     <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center" Margin="2,0,8,0">
@@ -171,9 +155,8 @@
                             AutomationProperties.Name="Solve Equations"
                             AutomationProperties.AutomationId="SolveButton"
                             Content="{Binding SolveButtonLabel}"
-                            IsEnabled="{Binding !IsSolving}"
-                            ToolTip.Tip="Solve Equations &amp; Check Units (F2)"
-                            Command="{Binding RunCommand}" />
+                            ToolTip.Tip="Solve (F2); while solving, Stop (Esc)"
+                            Command="{Binding SolveOrStopCommand}" />
 
                     <Button Classes="subtle"
                             AutomationProperties.Name="Export HTML Report"
@@ -193,7 +176,8 @@
                               VerticalAlignment="Center" />
 
                     <!-- Clickable Unit System & Stop Criteria Flyout Pill (EES TSelUnitsDlg + StopCriteria) -->
-                    <Button Classes="subtle"
+                    <Button x:Name="UnitSystemButton"
+                            Classes="subtle"
                             CornerRadius="12"
                             Padding="10,4"
                             ToolTip.Tip="Configure Unit System &amp; Solver Stop Criteria">
@@ -249,7 +233,7 @@
                 Padding="14,8">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Classes="ghost" Content="✕" Command="{Binding ToggleShortcutsCommand}" Padding="6,2" FontSize="11.5" VerticalAlignment="Center" />
-                <TextBlock Text="EES Shortcuts:  F2 Solve  ·  F3 Parametric  ·  F4 Min/Max  ·  F6 Residuals &amp; Blocks  ·  F7 Check Units  ·  F8 Variable Info  ·  F9 Solution  ·  F10 Formatted  ·  F11 Arrays  ·  F12 Plots  ·  Ctrl+G Update Guesses  ·  Ctrl+F Find  ·  Ctrl+± Zoom  ·  Ctrl+B Sidebar  ·  Esc Close"
+                <TextBlock Text="As in EES:  F2 Solve  ·  F3 Solve Table  ·  F4 Min/Max  ·  F5 Min/Max Table  ·  F6 Uncertainty Propagation  ·  F7 Uncertainty Table  ·  F8 Check Units  ·  F9 Variable Info  ·  F10 Formatted Equations  ·  F11 Residuals  ·  F12 Find Next  ·  Ctrl+E Equations  ·  Ctrl+U Solution  ·  Ctrl+Y Arrays  ·  Ctrl+I Integral Table  ·  Ctrl+1 Plots  ·  Ctrl+G Update Guesses  ·  Ctrl+K Check/Format  ·  Ctrl+F Find  ·  Ctrl+R Replace  ·  Ctrl+Alt+F Function Info  ·  Ctrl+Alt+U Unit System  ·  Ctrl+Shift+Z Redo.  Also:  Esc Stop  ·  Ctrl+/ Comment  ·  Ctrl+± Zoom"
                            Foreground="{DynamicResource TextPrimary}"
                            TextWrapping="Wrap"
                            FontSize="11.5"
@@ -266,12 +250,12 @@
                 Padding="14,10">
             <StackPanel Spacing="8">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Text="EES FUNCTION INFORMATION BUILDER (Ctrl+I)" FontSize="11" FontWeight="SemiBold" LetterSpacing="0.7" Foreground="{DynamicResource AccentSoftText}" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Left" Text="FUNCTION INFO (Ctrl+Alt+F)" FontSize="11" FontWeight="SemiBold" LetterSpacing="0.7" Foreground="{DynamicResource AccentSoftText}" VerticalAlignment="Center" />
                     <Button DockPanel.Dock="Right" Classes="ghost" Content="✕" Command="{Binding ToggleFuncInfoCommand}" Padding="6,2" FontSize="11.5" />
                 </DockPanel>
                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <StackPanel Margin="0,0,10,4"><TextBlock Text="Function" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding BuilderProperties}" SelectedItem="{Binding BuilderProperty}" Width="130" FontSize="12" /></StackPanel>
-                    <StackPanel Margin="0,0,10,4"><TextBlock Text="Fluid / Substance (495+)" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding AllFluids}" SelectedItem="{Binding BuilderFluid}" Width="145" FontSize="12" /></StackPanel>
+                    <StackPanel Margin="0,0,10,4"><TextBlock Text="Substance" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding AllFluids}" SelectedItem="{Binding BuilderFluid}" Width="145" FontSize="12" /></StackPanel>
                     <StackPanel Margin="0,0,10,4"><TextBlock Text="Independent Pair" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding BuilderInputPairs}" SelectedItem="{Binding BuilderInputPair}" Width="120" FontSize="12" /></StackPanel>
                     <StackPanel Margin="0,0,10,4"><TextBlock Text="Live EES Call Preview" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding BuilderPreview}" Width="330" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" /></StackPanel>
                     <Button Classes="accent" Content="Paste into Equations" Command="{Binding PasteFuncInfoCommand}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
@@ -288,7 +272,7 @@
                 Padding="14,10">
             <StackPanel Spacing="8">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Left" Text="EES UNIT CONVERSION INFO (Ctrl+U)" FontSize="11" FontWeight="SemiBold" LetterSpacing="0.7" Foreground="{DynamicResource AccentSoftText}" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Left" Text="UNIT CONVERSION INFO" FontSize="11" FontWeight="SemiBold" LetterSpacing="0.7" Foreground="{DynamicResource AccentSoftText}" VerticalAlignment="Center" />
                     <Button DockPanel.Dock="Right" Classes="ghost" Content="✕" Command="{Binding ToggleUnitConverterCommand}" Padding="6,2" FontSize="11.5" />
                 </DockPanel>
                 <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -322,18 +306,19 @@
                 BorderThickness="0,1,0,0"
                 Padding="14,6">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Left"
-                           Text="{Binding KpiSummary}"
-                           Foreground="{DynamicResource AccentSecondary}"
-                           FontWeight="Medium"
-                           FontSize="12"
-                           VerticalAlignment="Center" />
                 <TextBlock DockPanel.Dock="Right"
                            HorizontalAlignment="Right"
-                           Text="F1 Shortcuts  ·  F2 Solve  ·  F6 Residuals  ·  F8 VarInfo  ·  F10 Formatted  ·  F11 Arrays  ·  F12 Plots  ·  Ctrl+F Find"
+                           Text="F1 Keys  ·  F2 Solve  ·  F3 Table  ·  F4 Min/Max  ·  F6 Uncertainty  ·  F8 Units  ·  F9 Variable Info  ·  F10 Formatted"
                            Foreground="{DynamicResource TextMuted}"
                            FontSize="11"
                            Margin="16,0,0,0"
+                           VerticalAlignment="Center" />
+                <TextBlock Classes="status"
+                           Classes.failed="{Binding HasErrorBanner}"
+                           Text="{Binding KpiSummary}"
+                           FontWeight="Medium"
+                           FontSize="12"
+                           TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
             </DockPanel>
         </Border>
@@ -418,7 +403,7 @@
                             </StackPanel>
 
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-                                <Button Classes="subtle" Content="fx Reference ▾" Padding="9,3" FontSize="11.5" ToolTip.Tip="Browse 2,500+ Fluids &amp; NASA Species, 53 Constants, Engineering Libraries &amp; Functions">
+                                <Button Classes="subtle" Content="fx Reference ▾" Padding="9,3" FontSize="11.5" ToolTip.Tip="Functions, substances and constants">
                                     <Button.Flyout>
                                         <Flyout Placement="BottomEdgeAlignedRight">
                                             <DockPanel Width="420" Height="420">
@@ -428,7 +413,7 @@
                                                         <ColumnDefinition Width="6" />
                                                         <ColumnDefinition Width="135" />
                                                     </Grid.ColumnDefinitions>
-                                                    <TextBox Grid.Column="0" Text="{Binding FuncSearchText}" Watermark="Search 2,500+ substances, NASA species, functions..." FontSize="12" />
+                                                    <TextBox Grid.Column="0" Text="{Binding FuncSearchText}" Watermark="Search substances and functions..." FontSize="12" />
                                                     <ComboBox Grid.Column="2" ItemsSource="{Binding ReferenceCategories}" SelectedItem="{Binding SelectedRefCategory}" FontSize="11.5" />
                                                 </Grid>
                                                 <ScrollViewer>
@@ -489,8 +474,9 @@
                                 Padding="8,5"
                                 Margin="0,0,0,8">
                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBox Text="{Binding FindText}" Watermark="Find..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
-                                <TextBox Text="{Binding ReplaceText}" Watermark="Replace with..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                <TextBox x:Name="FindBox" Text="{Binding FindText}" Watermark="Find..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                <TextBox x:Name="ReplaceBox" Text="{Binding ReplaceText}" Watermark="Replace with..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                <Button Classes="subtle" Content="Next" Click="OnFindNext" ToolTip.Tip="F12" Padding="8,3" FontSize="11" Margin="0,0,6,0" />
                                 <Button Classes="subtle" Content="Replace All" Command="{Binding ReplaceAllCommand}" Padding="8,3" FontSize="11" Margin="0,0,8,0" />
                                 <TextBlock Text="{Binding FindCountText}" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                 <Button Classes="ghost" Content="✕" Command="{Binding ToggleFindBarCommand}" Padding="6,2" FontSize="11" />
@@ -518,7 +504,7 @@
                                                    FontSize="{Binding EditorFontSize}"
                                                    TextAlignment="Right" />
                                     </Border>
-                                    <TextBox Grid.Column="1"
+                                    <TextBox x:Name="Editor" Grid.Column="1"
                                              AutomationProperties.Name="Equations Editor"
                                              AutomationProperties.AutomationId="EquationsEditor"
                                              Text="{Binding EquationsVM.EquationText}"
@@ -560,7 +546,7 @@
                                             <StackPanel Orientation="Horizontal" Spacing="2">
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
-                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Arrays (F11)" IsChecked="{Binding ShowArraysTable}" />
+                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Arrays" IsChecked="{Binding ShowArraysTable}" />
                                                 <RadioButton Classes="seg" GroupName="SolSub" Content="Live Sliders" IsChecked="{Binding ShowLiveSliders}" />
                                             </StackPanel>
                                         </Border>
@@ -613,6 +599,20 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
                                             </StackPanel>
+                                        </Border>
+
+                                        <Border DockPanel.Dock="Top"
+                                                IsVisible="{Binding HasRemarks}"
+                                                Background="{DynamicResource AccentSoftBg}"
+                                                BorderBrush="{DynamicResource AccentSoftBorder}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="10,8"
+                                                Margin="0,0,0,10">
+                                            <TextBlock Text="{Binding RemarksText}"
+                                                       Foreground="{DynamicResource TextPrimary}"
+                                                       FontSize="11.5"
+                                                       TextWrapping="Wrap" />
                                         </Border>
 
                                         <!-- Inline Buckingham Pi Result Card (only visible when model uses {$PI}) -->
@@ -898,7 +898,7 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
 
-                                                <TextBlock Text="EQUATION RESIDUALS (F6)" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
+                                                <TextBlock Text="EQUATION RESIDUALS" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
                                                 <ItemsControl ItemsSource="{Binding ResidualRows}">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate x:DataType="vm:ResidualRowItem">
@@ -952,7 +952,7 @@
                                         HorizontalAlignment="Left"
                                         Margin="0,0,0,12">
                                     <StackPanel Orientation="Horizontal" Spacing="2">
-                                        <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Parametric Sweep" IsChecked="{Binding ShowSweepAnalyze}" />
+                                        <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Parametric Table" IsChecked="{Binding ShowSweepAnalyze}" />
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Optimize" IsChecked="{Binding ShowOptAnalyze}" />
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Curve Fit" IsChecked="{Binding ShowCurveFitAnalyze}" />
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Uncertainty" IsChecked="{Binding ShowUncAnalyze}" />
@@ -971,13 +971,16 @@
                                                 Padding="12"
                                                 Margin="0,0,0,10">
                                             <WrapPanel Orientation="Horizontal">
+                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Table" FontSize="11" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="160" /></StackPanel>
+                                                <WrapPanel IsVisible="{Binding IsSweep}">
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Variable" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepVariable}" Width="105" /></StackPanel>
-                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Start" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepStart}" Width="75" /></StackPanel>
-                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="End" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepEnd}" Width="75" /></StackPanel>
-                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Steps" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepSteps}" Width="58" /></StackPanel>
+                                                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Start" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepStart}" Width="75" /></StackPanel>
+                                                    <StackPanel Margin="0,0,10,6"><TextBlock Text="End" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepEnd}" Width="75" /></StackPanel>
+                                                    <StackPanel Margin="0,0,10,6"><TextBlock Text="Runs" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepSteps}" Width="58" /></StackPanel>
+                                                    <CheckBox Content="Log spacing" IsChecked="{Binding SweepLogSpaced}" FontSize="11.5" VerticalAlignment="Bottom" Margin="0,0,10,10" />
+                                                </WrapPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Plot Y" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepPlotY}" Width="105" /></StackPanel>
-                                                <CheckBox Content="Log spacing" IsChecked="{Binding SweepLogSpaced}" FontSize="11.5" VerticalAlignment="Bottom" Margin="0,0,10,10" />
-                                                <Button Classes="accent" Content="Run Sweep" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
+                                                <Button Classes="accent" Content="Solve Table" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                                 <Button Classes="subtle" Content="Export CSV..." Command="{Binding ExportSweepCsvCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
@@ -1003,10 +1006,12 @@
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Upper" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptUpper}" Width="70" /></StackPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Algorithm" FontSize="11" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding AvailableOptAlgos}" SelectedItem="{Binding SelectedOptAlgo}" Width="155" FontSize="12" /></StackPanel>
                                                 <CheckBox Content="Maximize" IsChecked="{Binding OptMaximize}" VerticalAlignment="Bottom" Margin="0,0,10,10" />
+                                                <CheckBox Content="For each run of" IsVisible="{Binding HasParametricTables}" IsChecked="{Binding ForEachRun}" VerticalAlignment="Bottom" Margin="0,0,6,10" />
+                                                <ComboBox IsVisible="{Binding HasParametricTables}" IsEnabled="{Binding ForEachRun}" ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="150" VerticalAlignment="Bottom" Margin="0,0,10,6" />
                                                 <Button Classes="accent" Content="Optimize" Command="{Binding RunOptimizeCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
                                     </DockPanel>
@@ -1044,12 +1049,14 @@
                                                 Padding="12"
                                                 Margin="0,0,0,10">
                                             <WrapPanel>
-                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Target" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncTarget}" Width="115" /></StackPanel>
-                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Input Uncertainties (var=u, ...)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncInputs}" Width="240" /></StackPanel>
+                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Calculated (y, z)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncTarget}" Width="115" /></StackPanel>
+                                                <StackPanel Margin="0,0,10,6"><TextBlock Text="Uncertain inputs (T=0.5, P=2%)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncInputs}" Width="240" /></StackPanel>
+                                                <CheckBox Content="For each run of" IsVisible="{Binding HasParametricTables}" IsChecked="{Binding ForEachRun}" VerticalAlignment="Bottom" Margin="0,0,6,10" />
+                                                <ComboBox IsVisible="{Binding HasParametricTables}" IsEnabled="{Binding ForEachRun}" ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="150" VerticalAlignment="Bottom" Margin="0,0,10,6" />
                                                 <Button Classes="accent" Content="Propagate" Command="{Binding RunUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                        <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
                                     </DockPanel>
@@ -1084,7 +1091,7 @@
                                         HorizontalAlignment="Left"
                                         Margin="0,0,0,12">
                                     <StackPanel Orientation="Horizontal" Spacing="2">
-                                        <RadioButton Classes="seg" GroupName="ThermoSub" Content="Fluid Properties (2,500+)" IsChecked="{Binding ShowThermoFluid}" />
+                                        <RadioButton Classes="seg" GroupName="ThermoSub" Content="Fluid Properties" IsChecked="{Binding ShowThermoFluid}" />
                                         <RadioButton Classes="seg" GroupName="ThermoSub" Content="Buckingham Π" IsChecked="{Binding ShowThermoPi}" />
                                     </StackPanel>
                                 </Border>

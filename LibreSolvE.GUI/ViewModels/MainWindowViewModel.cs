@@ -70,6 +70,8 @@ public sealed class VariableInfoRowItem : ViewModelBase
     public string Name { get; set; } = "";
     private string _guessText = "1";
     public string GuessText { get => _guessText; set => SetProperty(ref _guessText, value); }
+    /// <summary>The guess first shown; the solver gets a guess only when it was changed or came from the file.</summary>
+    public string InitialGuessText { get; init; } = "";
     private string _lowerText = "-inf";
     public string LowerText { get => _lowerText; set => SetProperty(ref _lowerText, value); }
     private string _upperText = "+inf";
@@ -143,15 +145,15 @@ public partial class MainWindowViewModel : ViewModelBase
     // 2D Contour / Heatmap Plot Setup (TContourSetup parity)
     private bool _showContourSetup;
     public bool ShowContourSetup { get => _showContourSetup; set => SetProperty(ref _showContourSetup, value); }
-    private string _contourXVar = "P_boiler";
+    private string _contourXVar = "";
     public string ContourXVar { get => _contourXVar; set => SetProperty(ref _contourXVar, value); }
-    private string _contourXRange = "4000..12000";
+    private string _contourXRange = "";
     public string ContourXRange { get => _contourXRange; set => SetProperty(ref _contourXRange, value); }
-    private string _contourYVar = "T_boiler";
+    private string _contourYVar = "";
     public string ContourYVar { get => _contourYVar; set => SetProperty(ref _contourYVar, value); }
-    private string _contourYRange = "420..580";
+    private string _contourYRange = "";
     public string ContourYRange { get => _contourYRange; set => SetProperty(ref _contourYRange, value); }
-    private string _contourZVar = "eta_thermal";
+    private string _contourZVar = "";
     public string ContourZVar { get => _contourZVar; set => SetProperty(ref _contourZVar, value); }
     private string _contourGridN = "10";
     public string ContourGridN { get => _contourGridN; set => SetProperty(ref _contourGridN, value); }
@@ -177,7 +179,7 @@ public partial class MainWindowViewModel : ViewModelBase
         get => _isSolving;
         set { if (SetProperty(ref _isSolving, value)) OnPropertyChanged(nameof(SolveButtonLabel)); }
     }
-    public string SolveButtonLabel => IsSolving ? "Solving..." : "▶ Solve";
+    public string SolveButtonLabel => IsSolving ? "■ Stop" : "▶ Solve";
 
     private bool _isSidebarVisible = true;
     public bool IsSidebarVisible { get => _isSidebarVisible; set => SetProperty(ref _isSidebarVisible, value); }
@@ -242,7 +244,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private bool _showLookupAnalyze;
     public bool ShowLookupAnalyze { get => _showLookupAnalyze; set => SetProperty(ref _showLookupAnalyze, value); }
 
-    private string _arraysTableText = "Solve a model containing array variables (e.g., h[1..10], P[i], T[i]) to populate the Arrays Table (F11).";
+    private string _arraysTableText = "Solve a model containing array variables to fill the Arrays window.";
     public string ArraysTableText { get => _arraysTableText; set => SetProperty(ref _arraysTableText, value); }
 
     private bool _showFormattedMath = true;
@@ -290,8 +292,13 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _unitSystemSummary = "SI mass C kPa kJ Rad";
     public string UnitSystemSummary { get => _unitSystemSummary; set => SetProperty(ref _unitSystemSummary, value); }
 
+    private string _remarksText = "";
+    /// <summary>Values that did not come from the equations, and notes on the property data.</summary>
+    public string RemarksText { get => _remarksText; set { if (SetProperty(ref _remarksText, value)) OnPropertyChanged(nameof(HasRemarks)); } }
+    public bool HasRemarks => _remarksText.Length > 0;
+
     private string _errorBanner = "";
-    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value); OnPropertyChanged(nameof(HasErrorBanner)); } }
+    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value ?? ""); OnPropertyChanged(nameof(HasErrorBanner)); } }
     public bool HasErrorBanner => !string.IsNullOrWhiteSpace(_errorBanner);
 
     private string _formattedEquationsText = "";
@@ -300,7 +307,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep'\nto populate the Parametric Table and Plot.";
     public string ParametricSummaryText { get => _parametricSummaryText; set => SetProperty(ref _parametricSummaryText, value); }
 
-    private string _analysisOutputText = "Configure Optimization or Uncertainty Propagation parameters\nabove and click Run.";
+    private string _analysisOutputText = "Results appear here.";
     public string AnalysisOutputText { get => _analysisOutputText; set => SetProperty(ref _analysisOutputText, value); }
 
     private string _outputText = "";
@@ -386,32 +393,32 @@ public partial class MainWindowViewModel : ViewModelBase
     public ObservableCollection<VariableInfoRowItem> VariableInfoRows { get; } = new();
 
     // Parametric Sweep Inputs
-    private string _sweepVariable = "P_boiler";
+    private string _sweepVariable = "";
     public string SweepVariable { get => _sweepVariable; set => SetProperty(ref _sweepVariable, value); }
-    private string _sweepStart = "2000";
+    private string _sweepStart = "";
     public string SweepStart { get => _sweepStart; set => SetProperty(ref _sweepStart, value); }
-    private string _sweepEnd = "14000";
+    private string _sweepEnd = "";
     public string SweepEnd { get => _sweepEnd; set => SetProperty(ref _sweepEnd, value); }
     private string _sweepSteps = "13";
     public string SweepSteps { get => _sweepSteps; set => SetProperty(ref _sweepSteps, value); }
-    private string _sweepPlotY = "eta_thermal";
+    private string _sweepPlotY = "";
     public string SweepPlotY { get => _sweepPlotY; set => SetProperty(ref _sweepPlotY, value); }
 
     // Optimization & Uncertainty Inputs
-    private string _optObjective = "eta_thermal";
+    private string _optObjective = "";
     public string OptObjective { get => _optObjective; set => SetProperty(ref _optObjective, value); }
-    private string _optDecision = "P_boiler";
+    private string _optDecision = "";
     public string OptDecision { get => _optDecision; set => SetProperty(ref _optDecision, value); }
-    private string _optLower = "1000";
+    private string _optLower = "";
     public string OptLower { get => _optLower; set => SetProperty(ref _optLower, value); }
-    private string _optUpper = "15000";
+    private string _optUpper = "";
     public string OptUpper { get => _optUpper; set => SetProperty(ref _optUpper, value); }
     private bool _optMaximize = true;
     public bool OptMaximize { get => _optMaximize; set => SetProperty(ref _optMaximize, value); }
 
-    private string _uncTarget = "eta_thermal";
+    private string _uncTarget = "";
     public string UncTarget { get => _uncTarget; set => SetProperty(ref _uncTarget, value); }
-    private string _uncInputs = "eta_turb=0.02, T_boiler=5";
+    private string _uncInputs = "";
     public string UncInputs { get => _uncInputs; set => SetProperty(ref _uncInputs, value); }
 
     private bool _autoUnitsEnabled;
@@ -433,7 +440,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public string PiVariablesInput { get => _piVariablesInput; set => SetProperty(ref _piVariablesInput, value); }
     private string _piRepeatingInput = "rho, V, D";
     public string PiRepeatingInput { get => _piRepeatingInput; set => SetProperty(ref _piRepeatingInput, value); }
-    private string _thermoLabOutput = "Select any of 495+ fluids/solids (plus 2,041 NASA CEA species) and click Lookup / Plot T-s / Plot P-h,\nor compute exact Buckingham Pi groups above.";
+    private string _thermoLabOutput = "Select a substance and click Lookup / Plot T-s / Plot P-h,\nor compute exact Buckingham Pi groups above.";
     public string ThermoLabOutput { get => _thermoLabOutput; set => SetProperty(ref _thermoLabOutput, value); }
 
     // Child ViewModels & Collections
@@ -469,9 +476,18 @@ public partial class MainWindowViewModel : ViewModelBase
         get => _selectedExample;
         set
         {
-            if (SetProperty(ref _selectedExample, value) && value != null)
-                LoadExample(value);
+            var previous = _selectedExample;
+            if (!SetProperty(ref _selectedExample, value) || value == null) return;
+            if (HasUnsavedChanges) _ = AskThenLoadAsync(value, previous);
+            else LoadExample(value);
         }
+    }
+
+    private async Task AskThenLoadAsync(ExampleItem chosen, ExampleItem? previous)
+    {
+        if (await MayDiscardAsync()) { LoadExample(chosen); return; }
+        _selectedExample = previous;
+        OnPropertyChanged(nameof(SelectedExample));
     }
 
     // Commands
@@ -481,6 +497,13 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand SaveAsCommand { get; }
     public ICommand ImportRisCommand { get; }
     public ICommand RunCommand { get; }
+    public ICommand SolveOrStopCommand { get; }
+    public ICommand StopCommand { get; }
+    public ICommand SolveTableCommand { get; }
+    public ICommand MinMaxCommand { get; }
+    public ICommand MinMaxTableCommand { get; }
+    public ICommand UncertaintyCommand { get; }
+    public ICommand UncertaintyTableCommand { get; }
     public ICommand CheckUnitsCommand { get; }
     public ICommand ToggleThemeCommand { get; }
     public ICommand ToggleSidebarCommand { get; }
@@ -540,12 +563,19 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public MainWindowViewModel()
     {
-        NewCommand = new RelayCommand(NewFile);
+        NewCommand = new AsyncRelayCommand(NewFileAsync);
         OpenCommand = new AsyncRelayCommand(OpenFileAsync);
         SaveCommand = new AsyncRelayCommand(SaveFileAsync);
         SaveAsCommand = new AsyncRelayCommand(SaveFileAsAsync);
         ImportRisCommand = new AsyncRelayCommand(ImportRisAsync);
         RunCommand = new RelayCommand(RunFile);
+        SolveOrStopCommand = new RelayCommand(() => { if (IsSolving) Stop(); else RunFile(); });
+        StopCommand = new RelayCommand(Stop);
+        SolveTableCommand = new RelayCommand(SolveTableKey);
+        MinMaxTableCommand = new RelayCommand(() => OpenForEachRun(ShowOptimizeWindowCommand!));
+        UncertaintyTableCommand = new RelayCommand(() => OpenForEachRun(ShowUncertaintyWindowCommand!));
+        MinMaxCommand = new RelayCommand(() => { ForEachRun = false; ShowOptimizeWindowCommand!.Execute(null); });
+        UncertaintyCommand = new RelayCommand(() => { ForEachRun = false; ShowUncertaintyWindowCommand!.Execute(null); });
         CheckUnitsCommand = new RelayCommand(CheckUnits);
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         ToggleSidebarCommand = new RelayCommand(() => IsSidebarVisible = !IsSidebarVisible);
@@ -601,11 +631,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportPlotSvgCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: true));
         ExportSweepCsvCommand = new AsyncRelayCommand(ExportSweepCsvAsync);
         ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
-        ExitCommand = new RelayCommand(() =>
-        {
-            if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
-                d.Shutdown();
-        });
+        ExitCommand = new RelayCommand(() => _window?.Close());
 
         PopulateFunctionRefs();
         PopulateExamples();
@@ -625,7 +651,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private void PopulateExamples()
     {
         // Always include embedded flagship models so portable single-file exe works standalone anywhere
-        Examples.Add(new ExampleItem("Steam Rankine Cycle (IAPWS-97 + T-s)", "Thermo", null, RankineCode));
+        Examples.Add(new ExampleItem("Steam Rankine Cycle (+ T-s Plot)", "Thermo", null, RankineCode));
         Examples.Add(new ExampleItem("R134a Vapor-Compression (+ P-h Plot)", "Thermo", null, VcrCycleCode));
         Examples.Add(new ExampleItem("CH4 Adiabatic Flame (JANAF Molar)", "Combustion", null, CombustionCode));
         Examples.Add(new ExampleItem("R134a Throttling Valve (EES Ch.1)", "Thermo", null, R134aCode));
@@ -634,7 +660,7 @@ public partial class MainWindowViewModel : ViewModelBase
         Examples.Add(new ExampleItem("2D Coupled Nonlinear Elliptic PDE", "2D PDE System", null, Coupled2DPdeCode));
         Examples.Add(new ExampleItem("Buckingham Pi: Pipe Flow & Drag", "Dimensional", null, BuckinghamPiCode));
         Examples.Add(new ExampleItem("Auto-Units: Mixed SI / Imperial", "Auto Units", null, AutoUnitsCode));
-        Examples.Add(new ExampleItem("Lorenz Chaotic Attractor (RK45)", "Coupled ODE", null, LorenzCode));
+        Examples.Add(new ExampleItem("Lorenz Chaotic Attractor", "Coupled ODE", null, LorenzCode));
         Examples.Add(new ExampleItem("Psychrometrics HVAC Coil", "AirH2O", null, PsychroCode));
         Examples.Add(new ExampleItem("Heat Exchanger LMTD", "Heat Transfer", null, HxCode));
 
@@ -679,6 +705,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _useCustomUnitConfig = false;
         _activeLookupTables = new LookupTableStore();
         RefreshLookupTableList();
+        RefreshParametricTables();
         VariableInfoRows.Clear();
         if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
@@ -693,19 +720,24 @@ public partial class MainWindowViewModel : ViewModelBase
             WindowTitle = $"{ex.Name} - LibreSolvE";
         }
         StatusText = $"Loaded: {ex.Name}";
+        MarkSaved();
         RunFile();
     }
 
-    private void NewFile()
+    private async Task NewFileAsync()
     {
+        if (!await MayDiscardAsync()) return;
+        Stop();
         _filePath = "";
         _loadedEesDocument = null;
         _useCustomUnitConfig = false;
         _activeLookupTables = new LookupTableStore();
         RefreshLookupTableList();
+        RefreshParametricTables();
         VariableInfoRows.Clear();
         WindowTitle = "Untitled - LibreSolvE";
-        EquationsVM.EquationText = "{ New LibreSolvE / EES Model }\n$UnitSystem SI C kPa kJ mass\n\nx + y = 10\nx - y = 4\n";
+        EquationsVM.EquationText = "";
+        MarkSaved();
         ErrorBanner = "";
         StatusText = "New model";
     }
@@ -776,7 +808,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var row in VariableInfoRows)
         {
             if (string.IsNullOrWhiteSpace(row.Name)) continue;
-            if (double.TryParse(row.GuessText, NumberStyles.Any, CultureInfo.InvariantCulture, out double g) && double.IsFinite(g))
+            if (row.GuessText != row.InitialGuessText && double.TryParse(row.GuessText, NumberStyles.Any, CultureInfo.InvariantCulture, out double g) && double.IsFinite(g))
                 ss.SetGuessValue(row.Name, g);
 
             double? lo = null, hi = null;
@@ -808,171 +840,97 @@ public partial class MainWindowViewModel : ViewModelBase
         };
     }
 
-    private void RunFile()
+    private void ShowSolution(LseExecutionResult res, SolverSettings settings)
     {
-        string source = EquationsVM.EquationText ?? "";
-        if (string.IsNullOrWhiteSpace(source))
+        _lastResult = res;
+        UnitSystemSummary = res.UnitSystem.ToString();
+        CfgSystem = res.UnitSystem.IsSI ? "SI" : "Eng";
+        CfgBasis = res.UnitSystem.MassBasis;
+        CfgTemp = res.UnitSystem.TemperatureUnit;
+        CfgPress = res.UnitSystem.PressureUnit;
+        CfgEnergy = res.UnitSystem.EnergyUnit;
+        CfgTrig = res.UnitSystem.TrigInDegrees ? "Deg" : "Rad";
+
+        FormattedEquationsText = res.FormattedEquations.Count > 0
+            ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
+            : "(No equations parsed)";
+
+        UnitIssueRows.Clear();
+        if (res.UnitReport != null)
         {
-            StatusText = "No equations to solve.";
-            return;
+            foreach (var iss in res.UnitReport.Issues)
+                UnitIssueRows.Add(new UnitIssueRowItem(iss.Line, iss.Message, iss.Equation));
         }
-        StatusText = "Solving...";
-        IsSolving = true;
-        ErrorBanner = "";
 
-        var varUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in VariableInfoRows)
-            if (!string.IsNullOrWhiteSpace(row.Name) && !string.IsNullOrWhiteSpace(row.Units) && row.Units != "-")
-                varUnits[row.Name] = row.Units;
-
-        var opts = new LseRunOptions
+        BlockRows.Clear();
+        ResidualRows.Clear();
+        if (res.SolveReport != null)
         {
-            SolverSettings = BuildActiveSolverSettings(),
-            BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
-            LookupTables = _activeLookupTables.HasTables ? _activeLookupTables : null,
-            AutoUnits = AutoUnitsEnabled,
-            InitialUnitSystem = BuildCustomUnitSystem(),
-            VariableUnits = varUnits.Count > 0 ? varUnits : null,
-            SourceEesDocument = _loadedEesDocument
-        };
-
-        Task.Run(() =>
-        {
-            var res = LseEngine.Run(source, opts);
-            _lastResult = res;
-
-            Dispatcher.UIThread.Post(() =>
+            foreach (var b in res.SolveReport.Blocks)
             {
-                UnitSystemSummary = res.UnitSystem.ToString();
-                CfgSystem = res.UnitSystem.IsSI ? "SI" : "Eng";
-                CfgBasis = res.UnitSystem.MassBasis;
-                CfgTemp = res.UnitSystem.TemperatureUnit;
-                CfgPress = res.UnitSystem.PressureUnit;
-                CfgEnergy = res.UnitSystem.EnergyUnit;
-                CfgTrig = res.UnitSystem.TrigInDegrees ? "Deg" : "Rad";
-
-                FormattedEquationsText = res.FormattedEquations.Count > 0
-                    ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
-                    : "(No equations parsed)";
-
-                UnitIssueRows.Clear();
-                if (res.UnitReport != null)
-                {
-                    foreach (var iss in res.UnitReport.Issues)
-                        UnitIssueRows.Add(new UnitIssueRowItem(iss.Line, iss.Message, iss.Equation));
-                }
-
-                BlockRows.Clear();
-                ResidualRows.Clear();
-                if (res.SolveReport != null)
-                {
-                    foreach (var b in res.SolveReport.Blocks)
-                    {
-                        var metaParts = new List<string>();
-                        if (b.DependsOnBlocks != null && b.DependsOnBlocks.Count > 0)
-                            metaParts.Add($"<- Blk {string.Join(",", b.DependsOnBlocks.Select(x => "#" + x))}");
-                        if (b.ConditionLog10 > 0.1)
-                            metaParts.Add($"log10κ={b.ConditionLog10:F1}");
-                        if (b.RetriedWithFallback) metaParts.Add("retried");
-                        if (b.IsIllConditioned) metaParts.Add("ILL-COND");
-                        BlockRows.Add(new BlockRowItem(b.BlockIndex, b.Size, b.Method, b.Iterations, b.MaxResidual.ToString("E2"),
-                            string.Join(", ", b.Variables.Take(10)), string.Join(" · ", metaParts)));
-                    }
-                    foreach (var er in res.SolveReport.Residuals)
-                    {
-                        string blkLbl = er.BlockIndex >= 0 ? $"#{er.BlockIndex}" : "Exp";
-                        ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
-                    }
-                }
-                HasNoBlocks = BlockRows.Count == 0;
-
-                SyncVariableInfoRows(res.Store, opts.SolverSettings);
-                SolutionVM.UpdateResults(res.Store);
-                IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
-                RebuildPlots(res, null);
-                IsSolving = false;
-
-                if (res.Succeeded)
-                {
-                    ErrorBanner = "";
-                    int blk = res.SolveReport?.BlockCount ?? 0;
-                    double maxR = res.SolveReport?.MaxResidual ?? 0.0;
-                    string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
-                    KpiSummary = $"Solved in {res.ElapsedMs:F2} ms · {blk} block(s) · Res {maxR:E2}{uStr}";
-                    StatusText = KpiSummary;
-                    var outSb = new StringBuilder();
-                    var piSb = new StringBuilder();
-                    outSb.AppendLine($"[SOLVED in {res.ElapsedMs:F2} ms]" + (res.AutoUnitsApplied ? "  [AUTO-UNITS SI]" : ""));
-                    outSb.AppendLine($"Unit System: {res.UnitSystem}");
-                    outSb.AppendLine($"Variables: {res.Store?.GetAllVariableNames().Count() ?? 0} | Tarjan Blocks: {blk} | Max Residual: {maxR:E3} | Integral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}");
-                    foreach (var pi in res.BuckinghamPiResults)
-                    {
-                        string hdr = $"Buckingham Π (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) · {pi.FunctionalRelation}";
-                        outSb.AppendLine($"\n{hdr}");
-                        piSb.AppendLine(hdr);
-                        foreach (var g in pi.PiGroups)
-                        {
-                            string tag = g.RecognizedName != null ? $"  [{g.RecognizedName}]" : "";
-                            string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
-                            string line = $"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}";
-                            outSb.AppendLine(line);
-                            piSb.AppendLine(line);
-                        }
-                    }
-                    PiSummaryText = piSb.ToString().Trim();
-                    OutputText = outSb.ToString();
-                }
-                else
-                {
-                    ErrorBanner = res.FailureMessage ?? "Execution failed.";
-                    KpiSummary = $"{(res.ParseSucceeded ? "Solve Failed" : "Syntax Error")} ({res.ElapsedMs:F1} ms)";
-                    StatusText = KpiSummary;
-                    PiSummaryText = "";
-                    OutputText = $"[ERROR]\n{res.FailureMessage}";
-                }
-            });
-        });
-    }
-
-    private void CheckUnits()
-    {
-        RunFile();
-    }
-
-    private void RunParametric()
-    {
-        if (!double.TryParse(SweepStart, NumberStyles.Any, CultureInfo.InvariantCulture, out double s) ||
-            !double.TryParse(SweepEnd, NumberStyles.Any, CultureInfo.InvariantCulture, out double e) ||
-            !int.TryParse(SweepSteps, out int steps))
-        {
-            ErrorBanner = "Invalid parametric range numbers.";
-            return;
+                var metaParts = new List<string>();
+                if (b.DependsOnBlocks != null && b.DependsOnBlocks.Count > 0)
+                    metaParts.Add($"<- Blk {string.Join(",", b.DependsOnBlocks.Select(x => "#" + x))}");
+                if (b.ConditionLog10 > 0.1)
+                    metaParts.Add($"log10κ={b.ConditionLog10:F1}");
+                if (b.RetriedWithFallback) metaParts.Add("retried");
+                if (b.IsIllConditioned) metaParts.Add("ILL-COND");
+                BlockRows.Add(new BlockRowItem(b.BlockIndex, b.Size, b.Method, b.Iterations, b.MaxResidual.ToString("E2"),
+                    string.Join(", ", b.Variables.Take(10)), string.Join(" · ", metaParts)));
+            }
+            foreach (var er in res.SolveReport.Residuals)
+            {
+                string blkLbl = er.BlockIndex >= 0 ? $"#{er.BlockIndex}" : "Exp";
+                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
+            }
         }
-        string source = EquationsVM.EquationText ?? "";
-        string varName = SweepVariable.Trim();
-        string yCol = SweepPlotY.Trim();
+        HasNoBlocks = BlockRows.Count == 0;
+        RemarksText = string.Join("\n", res.Succeeded ? res.Remarks : Array.Empty<string>());
 
-        StatusText = $"Running {steps}-point parametric sweep on {varName}...";
-        Task.Run(() =>
+        // After a failure the store holds guesses and half-finished values, which are not a solution.
+        SyncVariableInfoRows(res.Store, settings, res.Succeeded);
+        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null);
+        IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
+        RebuildPlots(res, null);
+
+        if (res.Succeeded)
         {
-            var sw = LseEngine.RunParametricSweep(source, new ParametricSweepSpec(varName, s, e, Math.Max(2, steps), SweepLogSpaced));
-            var sb = new StringBuilder();
-            sb.AppendLine($"Parametric Sweep: {sw.SweepVariable} ({sw.ConvergedRuns}/{sw.TotalRuns} runs converged)");
-            sb.AppendLine();
-            var cols = sw.Columns.Take(8).ToList();
-            sb.AppendLine(string.Join("  ", cols.Select(c => $"{c,14}")));
-            sb.AppendLine(new string('─', cols.Count * 16));
-            foreach (var row in sw.Rows)
-                sb.AppendLine(string.Join("  ", cols.Select(c => row.TryGetValue(c, out double v) ? $"{v,14:G6}" : $"{"-",14}")));
-
-            Dispatcher.UIThread.Post(() =>
+            ErrorBanner = "";
+            int blk = res.SolveReport?.BlockCount ?? 0;
+            double maxR = res.SolveReport?.MaxResidual ?? 0.0;
+            string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
+            KpiSummary = $"Solved in {res.ElapsedMs:F2} ms · {blk} block(s) · Res {maxR:E2}{uStr}";
+            StatusText = KpiSummary;
+            var outSb = new StringBuilder();
+            var piSb = new StringBuilder();
+            outSb.AppendLine($"[SOLVED in {res.ElapsedMs:F2} ms]" + (res.AutoUnitsApplied ? "  [AUTO-UNITS SI]" : ""));
+            outSb.AppendLine($"Unit System: {res.UnitSystem}");
+            outSb.AppendLine($"Variables: {res.Store?.GetAllVariableNames().Count() ?? 0} | Tarjan Blocks: {blk} | Max Residual: {maxR:E3} | Integral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}");
+            foreach (var pi in res.BuckinghamPiResults)
             {
-                ParametricSummaryText = sb.ToString();
-                _lastSweepPlot = (sw, yCol);
-                RebuildPlots(_lastResult, _lastSweepPlot);
-                StatusText = $"Parametric sweep complete ({sw.ConvergedRuns}/{sw.TotalRuns} converged). Check Plots tab!";
-            });
-        });
+                string hdr = $"Buckingham Π (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) · {pi.FunctionalRelation}";
+                outSb.AppendLine($"\n{hdr}");
+                piSb.AppendLine(hdr);
+                foreach (var g in pi.PiGroups)
+                {
+                    string tag = g.RecognizedName != null ? $"  [{g.RecognizedName}]" : "";
+                    string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
+                    string line = $"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}";
+                    outSb.AppendLine(line);
+                    piSb.AppendLine(line);
+                }
+            }
+            PiSummaryText = piSb.ToString().Trim();
+            OutputText = outSb.ToString();
+        }
+        else
+        {
+            ErrorBanner = res.FailureMessage ?? "Execution failed.";
+            KpiSummary = res.ParseSucceeded ? "Not solved" : "Syntax error";
+            StatusText = KpiSummary;
+            PiSummaryText = "";
+            OutputText = $"[ERROR]\n{res.FailureMessage}";
+        }
     }
 
     private OptimizationAlgorithm GetSelectedOptAlgo() => SelectedOptAlgo switch
@@ -985,68 +943,6 @@ public partial class MainWindowViewModel : ViewModelBase
         "Genetic" => OptimizationAlgorithm.Genetic,
         _ => OptimizationAlgorithm.Auto
     };
-
-    private void RunOptimize()
-    {
-        string source = EquationsVM.EquationText ?? "";
-        string obj = OptObjective.Trim();
-        string dec = OptDecision.Trim();
-        bool max = OptMaximize;
-        var algo = GetSelectedOptAlgo();
-
-        var bounds = new List<(string Variable, double Lower, double Upper)>();
-        // Support multi-variable N-D bounds syntax in Decision field (`x=0..10, y=1..5`) OR single-variable Lower/Upper boxes
-        if (dec.Contains(".."))
-        {
-            foreach (var part in dec.Split(',', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var eqParts = part.Split('=', 2);
-                if (eqParts.Length == 2)
-                {
-                    var rng = eqParts[1].Split("..", 2);
-                    if (rng.Length == 2 &&
-                        double.TryParse(rng[0].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double a) &&
-                        double.TryParse(rng[1].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double b))
-                        bounds.Add((eqParts[0].Trim(), a, b));
-                }
-            }
-        }
-        else if (double.TryParse(OptLower, NumberStyles.Any, CultureInfo.InvariantCulture, out double lo) &&
-                 double.TryParse(OptUpper, NumberStyles.Any, CultureInfo.InvariantCulture, out double hi))
-        {
-            bounds.Add((dec, lo, hi));
-        }
-
-        if (bounds.Count == 0)
-        {
-            ErrorBanner = "Invalid optimization bounds. Enter single variable + Lower/Upper, or 'x=0..10, y=1..5'.";
-            return;
-        }
-
-        var baseOpts = new LseRunOptions
-        {
-            SolverSettings = BuildActiveSolverSettings(),
-            BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
-            AutoUnits = AutoUnitsEnabled,
-            InitialUnitSystem = BuildCustomUnitSystem()
-        };
-
-        StatusText = $"Optimizing {obj} ({algo}, {bounds.Count}D)...";
-        Task.Run(() =>
-        {
-            var opt = LseEngine.RunOptimization(source, new OptimizationSpec(obj, bounds, max, algo), baseOpts);
-            string decStr = string.Join(", ", opt.OptimalDecisionVariables.Select(k => $"{k.Key} = {k.Value:G8}"));
-            string report = $"=== {bounds.Count}D {(opt.IsMaximize ? "Maximization" : "Minimization")} [{opt.AlgorithmUsed}] ===\n" +
-                            $"Converged : {opt.Converged} ({opt.Evaluations} solver evaluations)\n" +
-                            $"Objective : {opt.ObjectiveVariable} = {opt.OptimalObjective:G10}\n" +
-                            $"Optimum at: {decStr}\n";
-            Dispatcher.UIThread.Post(() =>
-            {
-                AnalysisOutputText = report;
-                StatusText = $"Optimization complete ({opt.AlgorithmUsed}): {opt.ObjectiveVariable} = {opt.OptimalObjective:G6}";
-            });
-        });
-    }
 
     private void RunCurveFit()
     {
@@ -1122,13 +1018,13 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private void SyncVariableInfoRows(VariableStore? store, SolverSettings settings)
+    private void SyncVariableInfoRows(VariableStore? store, SolverSettings settings, bool solved)
     {
         if (store == null) return;
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
         {
-            double val = store.GetVariable(name);
+            string value = solved ? store.GetVariable(name).ToString("G8", CultureInfo.InvariantCulture) : "";
             string unit = store.GetUnit(name);
             if (!existing.TryGetValue(name, out var row))
             {
@@ -1136,22 +1032,25 @@ public partial class MainWindowViewModel : ViewModelBase
                 row = new VariableInfoRowItem
                 {
                     Name = name,
-                    GuessText = (vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)).ToString("G6", CultureInfo.InvariantCulture),
+                    GuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
+                    InitialGuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
                     LowerText = vs.HasLowerBound ? vs.LowerBound.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
                     UpperText = vs.HasUpperBound ? vs.UpperBound.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
                     Units = unit,
-                    ValueFormatted = val.ToString("G8", CultureInfo.InvariantCulture)
+                    ValueFormatted = value
                 };
                 VariableInfoRows.Add(row);
             }
             else
             {
-                row.ValueFormatted = val.ToString("G8", CultureInfo.InvariantCulture);
+                row.ValueFormatted = value;
                 if (string.IsNullOrWhiteSpace(row.Units) && !string.IsNullOrWhiteSpace(unit))
                     row.Units = unit;
             }
         }
-        BuildArraysTableText(store);
+        for (int i = VariableInfoRows.Count - 1; i >= 0; i--)
+            if (!store.HasVariable(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);
+        ArraysTableText = !solved ? "The model is not solved." : TextGrid.Arrays(store) is { Length: > 0 } arrays ? arrays : "This model has no arrays.";
         SyncParameterSliders(store);
     }
 
@@ -1268,20 +1167,7 @@ public partial class MainWindowViewModel : ViewModelBase
             LookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
             return;
         }
-        var sb = new StringBuilder();
-        sb.AppendLine($"Table: {tbl.Name}  ({tbl.Rows.Count} rows x {tbl.Columns.Count} cols)");
-        sb.Append($"{"Row",5}");
-        foreach (var col in tbl.Columns) sb.Append($"  {col,14}");
-        sb.AppendLine();
-        sb.AppendLine(new string('-', 5 + tbl.Columns.Count * 16));
-        for (int r = 0; r < Math.Min(tbl.Rows.Count, 400); r++)
-        {
-            sb.Append($"{r + 1,5}");
-            for (int c = 0; c < tbl.Columns.Count; c++)
-                sb.Append($"  {tbl.Rows[r][c],14:G6}");
-            sb.AppendLine();
-        }
-        LookupTableText = sb.ToString();
+        LookupTableText = $"{tbl.Name}: {tbl.Rows.Count} rows, {tbl.Columns.Count} columns\n\n{TextGrid.Of(tbl)}";
     }
 
     private async Task ImportLookupCsvAsync()
@@ -1299,7 +1185,9 @@ public partial class MainWindowViewModel : ViewModelBase
         if (files.Count == 0) return;
         string? path = files[0].TryGetLocalPath();
         if (string.IsNullOrEmpty(path)) return;
-        var tbl = LookupTableStore.LoadCsv(path);
+        LookupTable tbl;
+        try { tbl = LookupTableStore.LoadFile(path); }
+        catch (Exception ex) when (ex is IOException or FormatException or InvalidDataException or UnauthorizedAccessException) { ErrorBanner = $"{Path.GetFileName(path)}: {ex.Message}"; return; }
         _activeLookupTables.AddTable(tbl);
         RefreshLookupTableList();
         SelectedLookupTableName = tbl.Name;
@@ -1323,57 +1211,6 @@ public partial class MainWindowViewModel : ViewModelBase
         PlotViewModels.Insert(0, new ScottPlotViewModel { Title = tbl.Name, Plot = plt });
         OnPropertyChanged(nameof(PlotsTabHeader));
         SelectedTabIndex = 1;
-    }
-
-    private void BuildArraysTableText(VariableStore store)
-    {
-        var arrRegex = new System.Text.RegularExpressions.Regex(@"^([A-Za-z][A-Za-z0-9_\\|`\.&]*)\[(\d+)\]$");
-        var byBase = new SortedDictionary<string, SortedDictionary<int, double>>(StringComparer.OrdinalIgnoreCase);
-        var indices = new SortedSet<int>();
-        foreach (var name in store.GetAllVariableNames())
-        {
-            var m = arrRegex.Match(name);
-            if (!m.Success) continue;
-            string b = m.Groups[1].Value;
-            int idx = int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
-            if (!byBase.TryGetValue(b, out var map)) { map = new SortedDictionary<int, double>(); byBase[b] = map; }
-            map[idx] = store.GetVariable(name);
-            indices.Add(idx);
-        }
-        if (byBase.Count == 0)
-        {
-            ArraysTableText = "No 1D array variables (e.g., h[i], P[i], T[i]) in current solution.";
-            return;
-        }
-        var cols = byBase.Keys.Take(16).ToList();
-        var colHdrs = new List<string>(cols.Count);
-        var colWidths = new List<int>(cols.Count);
-        foreach (var c in cols)
-        {
-            string u = store.GetUnit($"{c}[{indices.First()}]");
-            string hdr = string.IsNullOrEmpty(u) ? $"{c}[i]" : $"{c}[i] [{u}]";
-            colHdrs.Add(hdr);
-            colWidths.Add(Math.Max(hdr.Length, 11));
-        }
-        var sb = new StringBuilder();
-        sb.Append($"{"i",4}");
-        for (int ci = 0; ci < cols.Count; ci++)
-            sb.Append("  " + colHdrs[ci].PadLeft(colWidths[ci]));
-        sb.AppendLine();
-        sb.AppendLine(new string('-', 4 + colWidths.Sum(w => w + 2)));
-        foreach (int idx in indices.Take(500))
-        {
-            sb.Append($"{idx,4}");
-            for (int ci = 0; ci < cols.Count; ci++)
-            {
-                string cell = byBase[cols[ci]].TryGetValue(idx, out double v)
-                    ? v.ToString("G7", CultureInfo.InvariantCulture)
-                    : "";
-                sb.Append("  " + cell.PadLeft(colWidths[ci]));
-            }
-            sb.AppendLine();
-        }
-        ArraysTableText = sb.ToString();
     }
 
     private void UpdateGuessesFromSolution()
@@ -1465,6 +1302,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var tbl in doc.EmbeddedLookupTables.GetAllTables())
             _activeLookupTables.AddTable(tbl);
         RefreshLookupTableList();
+        RefreshParametricTables();
         VariableInfoRows.Clear();
         if (doc.IsBinarySource)
         {
@@ -1482,7 +1320,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 VariableInfoRows.Add(ToRow(v));
             }
-            // Keep user Equations window clean (just like F-Chart EES); variable guesses, bounds, and units live in Variable Info (F8)
+            // Guesses, limits and units stay in the Variable Info window, as in EES.
             EquationsVM.EquationText = doc.EquationsText;
             WindowTitle = $"{Path.GetFileName(path)} ({doc.VersionTag}) - LibreSolvE";
             StatusText = $"Opened native binary EES ({doc.VersionTag}, {doc.Variables.Count} vars): {Path.GetFileName(path)}";
@@ -1494,50 +1332,8 @@ public partial class MainWindowViewModel : ViewModelBase
             WindowTitle = $"{Path.GetFileName(path)} - LibreSolvE";
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
+        MarkSaved();
         RunFile();
-    }
-
-    private void RunUncertainty()
-    {
-        string source = EquationsVM.EquationText ?? "";
-        string target = UncTarget.Trim();
-        var map = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in UncInputs.Split(',', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var kv = part.Split('=', 2);
-            if (kv.Length == 2 && double.TryParse(kv[1].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double u))
-                map[kv[0].Trim()] = u;
-        }
-        if (map.Count == 0)
-        {
-            ErrorBanner = "Enter uncertainties as 'var1=0.1, var2=0.5'.";
-            return;
-        }
-
-        StatusText = $"Computing RSS uncertainty propagation for {target}...";
-        Task.Run(() =>
-        {
-            try
-            {
-                var uRes = LseEngine.RunUncertaintyAnalysis(source, target, map);
-                var sb = new StringBuilder();
-                sb.AppendLine($"=== RSS Uncertainty Propagation ===");
-                sb.AppendLine($"{uRes.TargetVariable} = {uRes.NominalValue:G8} ± {uRes.TotalUncertainty:G6}\n");
-                sb.AppendLine($"{"Input",-16} {"Nominal",12} {"±u",10} {"∂y/∂x",12} {"Share %",10}");
-                sb.AppendLine(new string('─', 64));
-                foreach (var c in uRes.Contributions.OrderByDescending(x => x.PercentContribution))
-                    sb.AppendLine($"{c.InputVariable,-16} {c.NominalValue,12:G6} {c.Uncertainty,10:G4} {c.Sensitivity,12:G5} {c.PercentContribution,9:F1}%");
-                Dispatcher.UIThread.Post(() =>
-                {
-                    AnalysisOutputText = sb.ToString();
-                    StatusText = $"Uncertainty: {uRes.TargetVariable} = {uRes.NominalValue:G6} ± {uRes.TotalUncertainty:G4}";
-                });
-            }
-            catch (Exception ex)
-            {
-                Dispatcher.UIThread.Post(() => ErrorBanner = ex.Message);
-            }
-        });
     }
 
     private void StylePlot(Plot plt, string title, string xLbl, string yLbl)
@@ -1595,7 +1391,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
         {
             var sw = sweepPlot.Value.Sweep;
-            string xCol = sw.SweepVariable;
+            string xCol = sw.Columns[0];
             string yCol = sw.Columns.Contains(sweepPlot.Value.YCol, StringComparer.OrdinalIgnoreCase)
                 ? sw.Columns.First(c => string.Equals(c, sweepPlot.Value.YCol, StringComparison.OrdinalIgnoreCase))
                 : sw.Columns.FirstOrDefault(c => !string.Equals(c, xCol, StringComparison.OrdinalIgnoreCase)) ?? xCol;
@@ -1608,9 +1404,9 @@ public partial class MainWindowViewModel : ViewModelBase
             sc.Color = palette[0];
             sc.LineWidth = 2.5f;
             sc.MarkerSize = 6f;
-            StylePlot(plt, $"Parametric Sweep: {yCol} vs {xCol}", xCol, yCol);
+            StylePlot(plt, $"{yCol} vs {xCol}", xCol, yCol);
             plt.Axes.AutoScale();
-            PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"Parametric: {yCol} vs {xCol}" });
+            PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"{yCol} vs {xCol}" });
         }
 
         if (res != null && res.PdeInfo != null && res.Store != null)
@@ -1702,7 +1498,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task OpenFileAsync()
     {
-        if (_window == null) return;
+        if (_window == null || !await MayDiscardAsync()) return;
         var res = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Open EES / LibreSolvE / EngineeringSuite File",
@@ -1739,6 +1535,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         Name = v.Name,
         GuessText = FormatGuess(v.GuessValue),
+        InitialGuessText = FormatGuess(v.GuessValue),
         LowerText = FormatBound(v.LowerBound, "-inf"),
         UpperText = FormatBound(v.UpperBound, "+inf"),
         Units = v.Units,
@@ -1751,21 +1548,28 @@ public partial class MainWindowViewModel : ViewModelBase
     /// </summary>
     private EesDocument BuildCurrentEesDocument()
     {
+        var doc = EditedDocument();
+        doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
+        if (_lastResult is { Succeeded: true, Store: not null }) doc.SetSolution(_lastResult.Store);
+        return doc;
+    }
+
+    /// <summary>The document with the edited equations and Variable Info, but without a new solution.</summary>
+    private EesDocument EditedDocument()
+    {
         var doc = _loadedEesDocument?.CloneForEditing() ?? new EesDocument();
         doc.EquationsText = EquationsVM.EquationText ?? "";
-        doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
         static bool Num(string t, out double v) => double.TryParse(t, NumberStyles.Any, CultureInfo.InvariantCulture, out v) && double.IsFinite(v);
         if (Num(StopResidTol, out double rt) && StopResidTol != doc.ResidualTolerance.ToString("G4", CultureInfo.InvariantCulture)) doc.ResidualTolerance = rt;
         if (Num(StopChangeTol, out double ct) && StopChangeTol != doc.ChangeTolerance.ToString("G4", CultureInfo.InvariantCulture)) doc.ChangeTolerance = ct;
         if (int.TryParse(StopMaxIter, out int mi)) doc.MaxIterations = mi;
-        if (_lastResult is { Succeeded: true, Store: not null }) doc.SetSolution(_lastResult.Store);
 
         var byName = doc.Variables.GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         foreach (var row in VariableInfoRows)
         {
             if (!byName.TryGetValue(row.Name, out var v))
                 doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
-            if (row.GuessText != FormatGuess(v.GuessValue) && Num(row.GuessText, out double g)) v.GuessValue = g;
+            if (row.GuessText != FormatGuess(v.GuessValue) && Num(row.GuessText, out double g)) v.SetGuess(g);
             if (row.LowerText != FormatBound(v.LowerBound, "-inf")) v.LowerBound = Num(row.LowerText, out double lo) ? lo : null;
             if (row.UpperText != FormatBound(v.UpperBound, "+inf")) v.UpperBound = Num(row.UpperText, out double hi) ? hi : null;
             v.Units = row.Units;
@@ -1778,7 +1582,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task SaveFileAsync()
     {
-        if (string.IsNullOrEmpty(_filePath)) { await SaveFileAsAsync(); return; }
+        // An EngineeringSuite .ris was converted on opening, so it cannot be written back.
+        if (string.IsNullOrEmpty(_filePath) || _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase)) { await SaveFileAsAsync(); return; }
         if (IsEesPath(_filePath))
         {
             EesBinaryCodec.WriteFile(BuildCurrentEesDocument(), _filePath);
@@ -1789,6 +1594,7 @@ public partial class MainWindowViewModel : ViewModelBase
             await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
             StatusText = $"Saved: {Path.GetFileName(_filePath)}";
         }
+        MarkSaved();
     }
 
     private async Task SaveFileAsAsync()
@@ -1797,7 +1603,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save LibreSolvE (.lse) or Native EES (.ees) Model",
-            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? "model.lse" : Path.GetFileName(_filePath),
+            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
             DefaultExtension = ".lse",
             FileTypeChoices = new[]
             {
@@ -1818,6 +1624,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 await w.WriteAsync(EquationsVM.EquationText);
             }
             StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
+            WindowTitle = $"{Path.GetFileName(_filePath)} - LibreSolvE";
+            MarkSaved();
         }
     }
 
@@ -1954,14 +1762,9 @@ public partial class MainWindowViewModel : ViewModelBase
             DefaultExtension = ".csv"
         });
         if (file == null) return;
-        var sw = _lastSweepPlot.Value.Sweep;
-        var sb = new StringBuilder();
-        sb.AppendLine(string.Join(",", sw.Columns));
-        foreach (var row in sw.Rows)
-            sb.AppendLine(string.Join(",", sw.Columns.Select(c => row.TryGetValue(c, out double v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
         await using var stream = await file.OpenWriteAsync();
         using var w = new StreamWriter(stream);
-        await w.WriteAsync(sb.ToString());
+        await w.WriteAsync(_lastSweepPlot.Value.Sweep.ToCsv());
         StatusText = $"Exported Parametric CSV: {file.Name}";
     }
 
@@ -2068,45 +1871,32 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        string src = EquationsVM.EquationText ?? "";
         string xv = ContourXVar.Trim(), yv = ContourYVar.Trim(), zv = ContourZVar.Trim();
         int n = Math.Clamp(gridN, 4, 40);
-        StatusText = $"Computing {n}x{n} 2D contour grid for {zv}({xv}, {yv})...";
 
-        Task.Run(() =>
+        InBackground("Contour plot", (doc, path, options) => { var (source, full) = LseEngine.PrepareDocument(doc, path, options); return LseEngine.RunContourGrid(source, xv, xMin, xMax, yv, yMin, yMax, zv, n, n, full); }, grid =>
         {
-            try
-            {
-                var grid = LseEngine.RunContourGrid(src, xv, xMin, xMax, yv, yMin, yMax, zv, n, n);
-                Dispatcher.UIThread.Post(() =>
-                {
-                    var plt = new Plot();
-                    // ScottPlot Heatmap row 0 is top; flip Y rows so yMin is at bottom
-                    int ny = grid.YValues.Length, nx = grid.XValues.Length;
-                    var flipped = new double[ny, nx];
-                    for (int r = 0; r < ny; r++)
-                        for (int c = 0; c < nx; c++)
-                            flipped[ny - 1 - r, c] = grid.ZMatrix[r, c];
+            var plt = new Plot();
+            // ScottPlot Heatmap row 0 is top; flip Y rows so yMin is at bottom
+            int ny = grid.YValues.Length, nx = grid.XValues.Length;
+            var flipped = new double[ny, nx];
+            for (int r = 0; r < ny; r++)
+                for (int c = 0; c < nx; c++)
+                    flipped[ny - 1 - r, c] = grid.ZMatrix[r, c];
 
-                    var hm = plt.Add.Heatmap(flipped);
-                    hm.Extent = new ScottPlot.CoordinateRect(xMin, xMax, yMin, yMax);
-                    hm.Colormap = new ScottPlot.Colormaps.Viridis();
-                    hm.Smooth = true;
-                    plt.Add.ColorBar(hm);
-                    StylePlot(plt, $"2D Contour: {zv} vs ({xv}, {yv})", xv, yv);
-                    plt.HideLegend();
-                    plt.Axes.AutoScale();
+            var hm = plt.Add.Heatmap(flipped);
+            hm.Extent = new ScottPlot.CoordinateRect(xMin, xMax, yMin, yMax);
+            hm.Colormap = new ScottPlot.Colormaps.Viridis();
+            hm.Smooth = true;
+            plt.Add.ColorBar(hm);
+            StylePlot(plt, $"2D Contour: {zv} vs ({xv}, {yv})", xv, yv);
+            plt.HideLegend();
+            plt.Axes.AutoScale();
 
-                    PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt });
-                    OnPropertyChanged(nameof(PlotsTabHeader));
-                    SelectedTabIndex = 1;
-                    StatusText = $"2D Contour complete: {grid.ConvergedCells}/{grid.TotalCells} cells converged for {zv}.";
-                });
-            }
-            catch (Exception ex)
-            {
-                Dispatcher.UIThread.Post(() => ErrorBanner = $"Contour error: {ex.Message}");
-            }
+            PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt });
+            OnPropertyChanged(nameof(PlotsTabHeader));
+            SelectedTabIndex = 1;
+            KpiSummary = StatusText = $"Contour of {zv}: {grid.ConvergedCells} of {grid.TotalCells} points solved";
         });
     }
 
@@ -2224,7 +2014,7 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     private const string RankineCode = @"
-{ Steam Rankine Power Cycle (IAPWS-IF97 Water/Steam) }
+{ Steam Rankine Power Cycle (IAPWS-95 water) }
 $UnitSystem SI C kPa kJ mass
 
 P_boiler = 8000 [kPa]      ""Boiler pressure""

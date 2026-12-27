@@ -27,7 +27,7 @@ namespace LibreSolvE.GUI.ViewModels
                 int lines = string.IsNullOrEmpty(_equationText)
                     ? 1
                     : _equationText.Count(c => c == '\n') + 1;
-                return string.Join("\n", Enumerable.Range(1, Math.Max(lines, 18)));
+                return string.Join("\n", Enumerable.Range(1, lines));
             }
         }
 
@@ -36,7 +36,7 @@ namespace LibreSolvE.GUI.ViewModels
             get
             {
                 int lines = string.IsNullOrEmpty(_equationText) ? 0 : _equationText.Count(c => c == '\n') + 1;
-                return $"{lines} lines  |  F2 Solve";
+                return lines == 1 ? "1 line" : $"{lines} lines";
             }
         }
     }

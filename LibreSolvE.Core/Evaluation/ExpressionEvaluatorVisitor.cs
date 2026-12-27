@@ -440,7 +440,9 @@ public partial class ExpressionEvaluatorVisitor
             double EvalDeriv(double xv, double yv)
                 => ExecuteUserFunction(frk4, new ExpressionNode[] { new NumberNode(xv), new NumberNode(yv) });
             double xCur = x0;
-            int steps = Math.Clamp((int)Math.Ceiling(Math.Abs((xEnd - x0) / hStep)), 1, 200_000);
+            double needed = Math.Ceiling(Math.Abs((xEnd - x0) / hStep));
+            if (needed > 5_000_000) throw new InvalidOperationException($"RK4 with a step of {Math.Abs(hStep):G4} needs {needed:G3} steps, more than the 5,000,000 allowed. Use a larger step.");
+            int steps = Math.Max(1, (int)needed);
             for (int s = 0; s < steps; s++)
             {
                 double h = s == steps - 1 ? (xEnd - xCur) : hStep;

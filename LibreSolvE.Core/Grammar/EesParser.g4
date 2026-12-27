@@ -5,6 +5,25 @@ parser grammar EesParser;
 
 options { tokenVocab=EesLexer; }
 
+@parser::members {
+    /// <summary>
+    /// Two equations on one line need a ';' between them, as in EES. Without this check `y = 7x` would
+    /// quietly become `y = 7` followed by an equation starting with x. A comment also separates.
+    /// </summary>
+    private void RequireSeparator()
+    {
+        var next = TokenStream.LT(1);
+        var last = TokenStream.LT(-1);
+        if (next.Line != last.Line) return;
+        if (next.Type is not (ID or NUMBER or STRING_LITERAL or LPAREN or CALL or DUPLICATE)) return;
+        for (int i = last.TokenIndex + 1; i < next.TokenIndex; i++)
+            if (!string.IsNullOrWhiteSpace(TokenStream.Get(i).Text)) return;
+        // The fast first pass reports nothing: hand the text to the second one.
+        if (ErrorHandler is BailErrorStrategy) throw new Antlr4.Runtime.Misc.ParseCanceledException();
+        NotifyErrorListeners(next, $"an operator, a ';' or a new line is missing before '{next.Text}'", null);
+    }
+}
+
 // --- Entry Rule ---
 eesFile : topLevelItem* EOF ;
 
@@ -57,11 +76,11 @@ callStatement
 // Explicit assignment (`:=`) at main scope: parsed so AstBuilderVisitor can
 // report a precise, EES-faithful diagnostic error (COMPATIBILITY.md Rule 3).
 explicitAssignment
-    : target=lvalue ASSIGN rhs=expression SEMI*
+    : target=lvalue ASSIGN rhs=expression {RequireSeparator();} SEMI*
     ;
 
 equation
-    : lhs=expression EQ rhs=expression SEMI*
+    : lhs=expression EQ rhs=expression {RequireSeparator();} SEMI*
     ;
 
 // --- Procedural Statements (inside FUNCTION and PROCEDURE bodies) ---
@@ -80,8 +99,8 @@ procStmtBody
     ;
 
 procSimpleStatement
-    : target=lvalue op=(ASSIGN | EQ) rhs=expression SEMI*           # ProcAssignStmt
-    | targetCall=functionCall op=(ASSIGN | EQ) rhs=expression SEMI* # ProcLookupAssignStmt
+    : target=lvalue op=(ASSIGN | EQ) rhs=expression {RequireSeparator();} SEMI*           # ProcAssignStmt
+    | targetCall=functionCall op=(ASSIGN | EQ) rhs=expression {RequireSeparator();} SEMI* # ProcLookupAssignStmt
     | PRINT target=STRING_LITERAL? exprs=callArgList? SEMI*         # ProcPrintStmt
     | callStatement                                                 # ProcCallStmt
     | GOTO target=NUMBER SEMI*                                      # ProcGotoStmt

@@ -391,6 +391,8 @@ public sealed class CoupledOdeSolver
                 h = Math.Min(maxStep, h * 2.0);
         }
 
+        if (Math.Abs(t1 - t) > 1e-12 * Math.Max(1.0, absSpan))
+            throw new InvalidOperationException($"The integration over {indVar} stopped at {t:G6}: more than {MaxSteps * 4} steps are needed.");
         return y;
     }
 
@@ -411,13 +413,18 @@ public sealed class CoupledOdeSolver
         return yCorr;
     }
 
+    private const int MaxFixedSteps = 2_000_000;
+
     private double[] IntegrateFixedRk4(string indVar, double t0, double t1, double[] y, double dt, HashSet<string> allTracked, out bool unstable)
     {
         double dir = Math.Sign(t1 - t0);
         double t = t0;
-        int guard = 0, stiffSteps = 0;
+        int stiffSteps = 0;
         unstable = false;
-        while (dir * (t1 - t) > 1e-12 * Math.Abs(t1 - t0) && ++guard <= 200_000)
+        double needed = Math.Abs((t1 - t0) / dt);
+        if (needed > MaxFixedSteps)
+            throw new InvalidOperationException($"The integration over {indVar} from {t0:G6} to {t1:G6} with a step of {Math.Abs(dt):G4} needs {needed:G3} steps, more than the {MaxFixedSteps:N0} allowed. Use a larger step, or leave the step out to have it chosen.");
+        while (dir * (t1 - t) > 1e-12 * Math.Abs(t1 - t0))
         {
             if (dir * (t + dt - t1) > 0) dt = t1 - t;
             y = StepRk4(indVar, t, y, dt, out double stiffness);
