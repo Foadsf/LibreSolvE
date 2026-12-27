@@ -141,9 +141,10 @@ directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
      Array literal list assignments: X[1..N] = [v1, v2, ...] [unit]
 *)
 
-(* Comments (ignored by parser; nested braces allowed; NO // line comments) *)
+(* Comments (ignored by parser; nested braces allowed) *)
 comment_brace    = "{" , { comment_brace | ? any char except { or } ? } , "}" ;
 comment_quote    = '"' , { '""' | ? any char except " ? } , '"' ;
+comment_line     = '//' , { ? any char except line end ? } ;
 
 (* --- Newline Statement Termination & Line Continuation (Canonical EES) ---
    Newlines terminate statements at paren/bracket depth 0 after expression-ending

@@ -162,7 +162,17 @@ public class FunctionRegistry
         RegisterFunction("ERFC", 1, 1, a => SpecialFunctions.Erfc(a[0]), "Special", "ERFC(x)");
         RegisterFunction("GAMMA", 1, 1, a => SpecialFunctions.Gamma(a[0]), "Special", "GAMMA(x)");
         RegisterFunction("GAMMALN", 1, 1, a => SpecialFunctions.GammaLn(a[0]), "Special", "GAMMALN(x)");
-        RegisterFunction("FACTORIAL", 1, 1, a => SpecialFunctions.Factorial((int)Math.Round(a[0])), "Special", "FACTORIAL(n)");
+        RegisterFunction("FACTORIAL", 1, 1, a => SpecialFunctions.Factorial(Math.Max(0, (int)Math.Round(a[0]))), "Special", "FACTORIAL(n)");
+        RegisterFunction("GAMMA_", 1, 1, a => SpecialFunctions.Gamma(a[0]), "Special", "GAMMA_(x)");
+        RegisterFunction("CHI_SQUARE", 2, 2, a => a[0] <= 0 ? 0 : SpecialFunctions.GammaLowerRegularized(a[1] / 2, a[0] / 2), "Special", "CHI_SQUARE(x, k)", "Cumulative chi-square distribution with k degrees of freedom");
+        RegisterFunction("PROBABILITY", 4, 4, a => 0.5 * (SpecialFunctions.Erf((a[1] - a[2]) / (a[3] * Math.Sqrt(2))) - SpecialFunctions.Erf((a[0] - a[2]) / (a[3] * Math.Sqrt(2)))),
+            "Special", "PROBABILITY(x1, x2, mu, sigma)", "Probability of a value between x1 and x2 in a normal distribution");
+        RegisterFunction("SQUAREWAVE", 4, 4, a => a[0] - Math.Truncate(a[0] / a[1]) * a[1] <= a[1] / 2 ? a[2] : a[3], "Math", "SQUAREWAVE(time, period, value1, value2)");
+        RegisterFunction("RANDG", 2, 3, a =>
+        {
+            var r = a.Length >= 3 && a[2] > 0 ? new Random((int)Math.Round(a[2])) : _rng;
+            return a[0] + a[1] * Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
+        }, "Math", "RANDG(mean, sigma [, seed])", "Random number from a normal distribution");
         RegisterFunction("BESSELJ", 2, 2, a => SpecialFunctions.BesselJ(a[0], a[1]), "Special", "BESSELJ(n, x)");
         RegisterFunction("BESSELY", 2, 2, a => SpecialFunctions.BesselY(a[0], a[1]), "Special", "BESSELY(n, x)");
         RegisterFunction("BESSELI", 2, 2, a => SpecialFunctions.BesselI(a[0], a[1]), "Special", "BESSELI(n, x)");
@@ -180,12 +190,12 @@ public class FunctionRegistry
         RegisterFunction("ABS", 1, 1, a => Math.Abs(a[0]), "Math", "ABS(x)");
         RegisterFunction("SIGN", 1, 1, a => Math.Sign(a[0]), "Math", "SIGN(x)");
         RegisterFunction("MOD", 2, 2, a => a[0] % a[1], "Math", "MOD(x, y)");
-        RegisterFunction("CEIL", 1, 1, a => Math.Ceiling(a[0]), "Math", "CEIL(x)");
-        RegisterFunction("FLOOR", 1, 1, a => Math.Floor(a[0]), "Math", "FLOOR(x)");
+        RegisterFunction("CEIL", 1, 1, a => Math.Ceiling(Settle(a[0])), "Math", "CEIL(x)");
+        RegisterFunction("FLOOR", 1, 1, a => Math.Floor(Settle(a[0])), "Math", "FLOOR(x)");
         RegisterFunction("ROUND", 1, 2, a => a.Length > 1
             ? Math.Round(a[0], (int)a[1], MidpointRounding.AwayFromZero)
             : Math.Round(a[0], MidpointRounding.AwayFromZero), "Math", "ROUND(x [, digits])");
-        RegisterFunction("TRUNC", 1, 1, a => Math.Truncate(a[0]), "Math", "TRUNC(x)");
+        RegisterFunction("TRUNC", 1, 1, a => Math.Truncate(Settle(a[0])), "Math", "TRUNC(x)");
         RegisterFunction("STEP", 1, 1, a => a[0] >= 0.0 ? 1.0 : 0.0, "Logic", "STEP(x)");
 
         // --- Statistical & Aggregates ---
@@ -239,4 +249,10 @@ public class FunctionRegistry
         // Built-in Fluid Mechanics, Heat Transfer, Gas Dynamics & Complex/Phasor Libraries
         EngineeringLibraries.RegisterAll(this);
     }
+
+    /// <summary>
+    /// A value within a few rounding errors of an integer is that integer. 24*0.0254/0.0381 is 16 in the 80-bit arithmetic of EES
+    /// and 15.999999999999998 in doubles, where Floor would lose a whole tube.
+    /// </summary>
+    private static double Settle(double x) => Math.Abs(x - Math.Round(x)) <= 8 * 2.220446049250313e-16 * Math.Abs(x) ? Math.Round(x) : x;
 }

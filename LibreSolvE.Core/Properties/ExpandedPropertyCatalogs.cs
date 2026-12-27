@@ -24,12 +24,10 @@ internal static class ExpandedPropertyCatalogs
         var addedIncompLiquidNames = new List<string>();
         var addedSolidNames = new List<string>();
 
-        LoadCoolPropIncompressibles(solidData, aliasMap, addedIncompLiquidNames);
         PopulateExtendedSolidsAndLiquids(solidData, aliasMap, addedSolidNames, addedIncompLiquidNames);
 
         fluidCatalog["Real fluids (Helmholtz equations of state)"] = RealFluidLibrary.Names.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (addedIncompLiquidNames.Count > 0)
-            fluidCatalog["Extended Incompressible Fluids, Oils & Brines (CoolProp)"] = addedIncompLiquidNames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
+        fluidCatalog["Brines and heat-transfer liquids (CoolProp, Incropera)"] = IncompressibleLibrary.DisplayNames.Concat(addedIncompLiquidNames).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
         if (addedSolidNames.Count > 0)
             fluidCatalog["Extended Engineering Solids, Alloys, Ceramics & Polymers"] = addedSolidNames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
         if (NasaCeaDatabase.SpeciesCount > 0)
@@ -43,70 +41,6 @@ internal static class ExpandedPropertyCatalogs
 
     private static string NormalizeKey(string raw)
         => raw.Trim().Trim('\'', '"').ToUpperInvariant().Replace("-", "").Replace(" ", "");
-
-    private static void LoadCoolPropIncompressibles(
-        Dictionary<string, ThermophysicalProperties.SolidLiquidModel> solidData,
-        Dictionary<string, string> aliasMap,
-        List<string> addedLiquidNames)
-    {
-        var asm = Assembly.GetExecutingAssembly();
-        string? resName = asm.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith("incomp_coolprop.tsv.gz", StringComparison.OrdinalIgnoreCase));
-        if (resName == null) return;
-
-        using var raw = asm.GetManifestResourceStream(resName);
-        if (raw == null) return;
-        using var gz = new GZipStream(raw, CompressionMode.Decompress);
-        using var sr = new StreamReader(gz);
-
-        string? line;
-        while ((line = sr.ReadLine()) != null)
-        {
-            if (line.Length == 0 || line[0] == '#') continue;
-            var cols = line.Split('\t');
-            if (cols.Length < 10) continue;
-
-            string code = cols[0].Trim();
-            string desc = cols[1].Trim();
-            double tref = ParseD(cols[2]);
-            double rhoAtRef = ParseD(cols[3]);
-            double drho = ParseD(cols[4]);
-            double cpAtRef = ParseD(cols[5]);
-            double dcp = ParseD(cols[6]);
-            double kAtRef = ParseD(cols[7]);
-            double dk = ParseD(cols[8]);
-            double muAtRef = ParseD(cols[9]);
-
-            if (rhoAtRef <= 1.0 || cpAtRef <= 10.0) continue;
-
-            // Shift linear reference from tref -> 298.15 K (SolidLiquidModel convention)
-            double shift = 298.15 - tref;
-            double rho298 = Math.Max(50.0, rhoAtRef + drho * shift);
-            double cp298 = Math.Max(50.0, cpAtRef + dcp * shift);
-            double k298 = Math.Max(0.01, kAtRef + dk * shift);
-            double beta = Math.Clamp(-drho / Math.Max(100.0, rho298), 1e-5, 5e-3);
-            double mu298 = muAtRef > 1e-7 ? muAtRef : 2.0e-3;
-            double muB = mu298 > 0.05 ? 3500.0 : 1800.0;
-
-            string key = NormalizeKey(code);
-            // Avoid clobbering reserved primary fluids (WATER, AIR, AIRH2O) or element symbol AL (Aluminum)
-            if (key is "WATER" or "H2O" or "STEAM" or "AIR" or "AIRH2O") key = "INCOMP_" + key;
-            if (key == "AL") key = "ANTIFROGEN_L";
-            if (!solidData.ContainsKey(key))
-            {
-                solidData[key] = new ThermophysicalProperties.SolidLiquidModel(
-                    true, 100.0, rho298, drho, cp298, dcp, k298, dk, mu298, muB, beta);
-                addedLiquidNames.Add(key == "ANTIFROGEN_L" ? "Antifrogen_L" : code);
-            }
-
-            // Also register descriptive alias e.g. "Dowtherm Q" -> "DQ", without overwriting reserved fluids
-            string descFirst = desc.Split(',')[0].Trim();
-            string normDesc = NormalizeKey(descFirst);
-            if (normDesc.Length >= 4 && normDesc is not ("WATER" or "STEAM" or "AIRH2O")
-                && !aliasMap.ContainsKey(normDesc) && !solidData.ContainsKey(normDesc))
-                aliasMap[normDesc] = key;
-        }
-    }
 
     private static void PopulateExtendedSolidsAndLiquids(
         Dictionary<string, ThermophysicalProperties.SolidLiquidModel> solidData,

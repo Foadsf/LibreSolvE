@@ -42,10 +42,10 @@ public class ThermodynamicsSuiteTests
         Assert.InRange(hFus, 333.0, 334.0);
 
         // Phase$ string classification across all 4 regimes
-        Assert.Contains("subcooled", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 50, ["P"] = 500 }, us));
-        Assert.Contains("saturated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["P"] = 101.325, ["x"] = 0.4 }, us));
-        Assert.Contains("superheated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 300, ["P"] = 500 }, us));
-        Assert.Contains("supercritical", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 450, ["P"] = 25000 }, us));
+        Assert.Equal("liquid", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 50, ["P"] = 500 }, us));
+        Assert.Equal("saturated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["P"] = 101.325, ["x"] = 0.4 }, us));
+        Assert.Equal("superheated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 300, ["P"] = 500 }, us));
+        Assert.Equal("supercritical", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 450, ["P"] = 25000 }, us));
     }
 
     [Fact]

@@ -17,8 +17,12 @@ namespace LibreSolvE.Core.Analysis;
 public sealed class LookupTable
 {
     public string Name { get; }
+    /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
+    public bool IsParametric { get; init; }
     public List<string> Columns { get; } = new();
     public List<double[]> Rows { get; } = new();
+    /// <summary>Text cells by zero-based row and column.</summary>
+    public Dictionary<(int Row, int Column), string> Text { get; } = new();
 
     public LookupTable(string name) => Name = name;
 
@@ -48,8 +52,12 @@ public sealed class LookupTableStore
     {
         var copy = new LookupTableStore();
         foreach (var t in _tables.Values) copy.AddTable(t);
+        copy.Fallback = Fallback;
         return copy;
     }
+
+    /// <summary>Finds a table that is not in the store, such as one of the user library.</summary>
+    public Func<string, LookupTable?>? Fallback { get; set; }
 
     public void RegisterTable(LookupTable table) => _tables[table.Name] = table;
     public void AddTable(LookupTable table) => _tables[table.Name] = table;
@@ -91,12 +99,13 @@ public sealed class LookupTableStore
         tbl.Rows[rowIdx][colIdx] = value;
     }
 
-    public double AggregateColumn(string tableName, string colRef, string op)
+    public double AggregateColumn(string tableName, string colRef, string op, int? firstRow = null, int? lastRow = null)
     {
         if (!TryGetTable(tableName, out var tbl))
             throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
         int col = tbl.GetColumnIndex(colRef);
-        var vals = tbl.Rows.Select(r => r[col]).Where(double.IsFinite).ToList();
+        int first = Math.Max(1, firstRow ?? 1), last = Math.Min(tbl.Rows.Count, lastRow ?? tbl.Rows.Count);
+        var vals = tbl.Rows.Skip(first - 1).Take(last - first + 1).Select(r => r[col]).Where(double.IsFinite).ToList();
         if (vals.Count == 0) return 0.0;
         return op switch
         {
@@ -104,39 +113,83 @@ public sealed class LookupTableStore
             "MIN" => vals.Min(),
             "MAX" => vals.Max(),
             "AVG" => vals.Average(),
-            _ => vals.Sum()
+            "STDDEV" => vals.Count < 2 ? 0 : Math.Sqrt(vals.Sum(v => (v - vals.Average()) * (v - vals.Average())) / (vals.Count - 1)),
+            _ => throw new ArgumentException($"Unknown operation '{op}'.")
         };
     }
 
-    public double FindRowByValue(string tableName, string colRef, double targetVal)
+    /// <summary>The row (from 1, with a fraction) where a column has a value. Outside the values the nearest end holds, with a note.</summary>
+    public double FindRowByValue(string tableName, string colRef, double targetVal, int skip = 0)
     {
-        if (!TryGetTable(tableName, out var tbl))
-            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
-        int col = tbl.GetColumnIndex(colRef);
-        for (int i = 0; i < tbl.Rows.Count - 1; i++)
+        var table = Need(tableName);
+        int col = table.GetColumnIndex(colRef);
+        return Position(table.Rows.Select(r => r[col]).ToList(), targetVal, skip, $"{tableName}, column {table.Columns[col]}");
+    }
+
+    /// <summary>The column (from 1, with a fraction) where a row has a value.</summary>
+    public double FindColumnByValue(string tableName, double row1Based, double targetVal, int skip)
+    {
+        var table = Need(tableName);
+        int row = (int)Math.Round(row1Based);
+        if (row < 1 || row > table.Rows.Count) throw new ArgumentOutOfRangeException(nameof(row1Based), $"Table '{tableName}' has no row {row}.");
+        return Position(table.Rows[row - 1], targetVal, skip, $"{tableName}, row {row}");
+    }
+
+    private static double Position(IList<double> values, double target, int skip, string where)
+    {
+        var known = Enumerable.Range(skip, Math.Max(0, values.Count - skip)).Where(i => double.IsFinite(values[i])).ToList();
+        if (known.Count == 0) throw new InvalidOperationException($"{where} has no values.");
+        for (int k = 0; k + 1 < known.Count; k++)
         {
-            double y0 = tbl.Rows[i][col], y1 = tbl.Rows[i + 1][col];
-            if ((targetVal >= Math.Min(y0, y1)) && (targetVal <= Math.Max(y0, y1)))
-            {
-                double frac = Math.Abs(y1 - y0) > 1e-15 ? (targetVal - y0) / (y1 - y0) : 0.0;
-                return (i + 1) + frac;
-            }
+            double a = values[known[k]], b = values[known[k + 1]];
+            if (target >= Math.Min(a, b) && target <= Math.Max(a, b)) return known[k] + 1 + (a == b ? 0 : (target - a) / (b - a) * (known[k + 1] - known[k]));
         }
-        return tbl.Rows.Count;
+        Properties.PropertyNotes.Add($"{where}: {target.ToString("G6", CultureInfo.InvariantCulture)} is outside the values in the table; the nearest end is used.");
+        return Math.Abs(target - values[known[0]]) < Math.Abs(target - values[known[^1]]) ? known[0] + 1 : known[^1] + 1;
     }
 
     public bool TryGetTable(string name, out LookupTable table)
     {
         if (_tables.TryGetValue(name, out table!)) return true;
-        // Auto-load from CSV/LKT file if path exists
-        if (File.Exists(name))
+        table = File.Exists(name) ? LoadFile(name) : Fallback?.Invoke(name)!;
+        if (table != null)
         {
-            table = LoadCsv(name);
             _tables[name] = table;
             return true;
         }
         table = null!;
         return false;
+    }
+
+    /// <summary>Loads a native EES lookup table (.LKT) or a text table.</summary>
+    public static LookupTable LoadFile(string path)
+        => Path.GetExtension(path).Equals(".lkt", StringComparison.OrdinalIgnoreCase) && IO.EesLibraryFiles.IsNativeLookup(File.ReadAllBytes(path))
+            ? IO.EesLibraryFiles.ReadLookup(path) : LoadCsv(path);
+
+    private LookupTable Need(string name) => TryGetTable(name, out var table) ? table : throw new KeyNotFoundException($"Lookup table '{name}' not found.");
+
+    public string LookupText(string tableName, double row1Based, string column)
+    {
+        var table = Need(tableName);
+        int row = (int)Math.Round(row1Based) - 1, col = table.GetColumnIndex(column);
+        if (row < 0 || row >= table.Rows.Count) throw new ArgumentOutOfRangeException(nameof(row1Based), $"Table '{tableName}' has no row {row + 1}.");
+        return table.Text.TryGetValue((row, col), out string? text) ? text : table.Rows[row][col].ToString("G10", CultureInfo.InvariantCulture);
+    }
+
+    public string ColumnName(string tableName, int column1Based)
+    {
+        var table = Need(tableName);
+        return column1Based >= 1 && column1Based <= table.Columns.Count ? table.Columns[column1Based - 1] : throw new ArgumentOutOfRangeException(nameof(column1Based), $"Table '{tableName}' has no column {column1Based}.");
+    }
+
+    /// <summary>The first row (from 1) whose text cell equals the text, ignoring case; 0 when there is none.</summary>
+    public double FindRowByText(string tableName, string column, string text)
+    {
+        var table = Need(tableName);
+        int col = table.GetColumnIndex(column);
+        for (int r = 0; r < table.Rows.Count; r++)
+            if (table.Text.TryGetValue((r, col), out string? cell) && cell.Trim().Equals(text.Trim(), StringComparison.OrdinalIgnoreCase)) return r + 1;
+        return 0;
     }
 
     public static LookupTable LoadCsv(string path, string? tableName = null)
@@ -171,6 +224,17 @@ public sealed class LookupTableStore
 
     public int GetColCount(string tableName)
         => TryGetTable(tableName, out var t) ? t.Columns.Count : 0;
+
+    /// <summary>A cell by row and column number, interpolated for fractions of either.</summary>
+    public double Lookup(string tableName, double row1Based, double column1Based)
+    {
+        var table = Need(tableName);
+        double c = Math.Clamp(column1Based, 1, Math.Max(1, table.Columns.Count));
+        int left = (int)Math.Floor(c);
+        string At(int column) => column.ToString(CultureInfo.InvariantCulture);
+        double value = Lookup(tableName, row1Based, At(left));
+        return c == left ? value : value + (c - left) * (Lookup(tableName, row1Based, At(left + 1)) - value);
+    }
 
     public double Lookup(string tableName, double row1Based, string colRef)
     {
@@ -236,11 +300,11 @@ public sealed class LookupTableStore
         return sum;
     }
 
-    public double Differentiate(string tableName, string yCol, string xCol, double xVal, int? startRow1Based = null, int? endRow1Based = null)
+    public double Differentiate(string tableName, string yCol, string xCol, double xVal, int? startRow1Based = null, int? endRow1Based = null, int order = 3)
     {
         double h = Math.Max(1e-6, 1e-5 * Math.Abs(xVal));
-        double yp = Interpolate(tableName, yCol, xCol, xVal + h, 3, startRow1Based, endRow1Based);
-        double ym = Interpolate(tableName, yCol, xCol, xVal - h, 3, startRow1Based, endRow1Based);
+        double yp = Interpolate(tableName, yCol, xCol, xVal + h, order, startRow1Based, endRow1Based);
+        double ym = Interpolate(tableName, yCol, xCol, xVal - h, order, startRow1Based, endRow1Based);
         return (yp - ym) / (2.0 * h);
     }
 
@@ -815,6 +879,8 @@ public sealed class ParametricTableResult
     public Dictionary<(int Row, string Column), string> Text { get; } = new();
     /// <summary>Why a run failed, by row index.</summary>
     public SortedDictionary<int, string> Failures { get; } = new();
+    /// <summary>What the first run had to say about its property data.</summary>
+    public IReadOnlyList<string> Notes { get; set; } = Array.Empty<string>();
     public int ConvergedRuns { get; set; }
     public int TotalRuns => Rows.Count;
 

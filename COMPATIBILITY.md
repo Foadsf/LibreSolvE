@@ -29,7 +29,7 @@ which real EES ignores:
 
 ---
 
-## 2. Rule: Comments - Exactly Two Forms
+## 2. Rule: Comments
 
 > "Comments must be enclosed within braces `{ }` or within quote marks `" "`.
 > Comments may span as many lines as needed. Comments within braces may be
@@ -39,7 +39,8 @@ which real EES ignores:
 
 - `{ ... }` supports arbitrary nesting `{ outer { inner } }`.
 - `" ... "` supports multi-line text and `""` escaped quotes.
-- `//` and `/* ... */` are **strictly rejected** as syntax errors.
+- `//` starts a comment that ends with the line, as in EES since version 9.988.
+- `/* ... */` is a syntax error.
 
 ---
 

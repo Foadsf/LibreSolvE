@@ -174,7 +174,7 @@ g_steam = Gibbs(Water, T=200, P=100)
         Assert.Equal(6.0, res.Store.GetVariable("n_pos"), 6);
         Assert.Equal(42.5, res.Store.GetVariable("n_val"), 6);
         Assert.Equal("real", res.Store.GetStringVariable("ft_water$"));
-        Assert.Equal("brine/incompressible", res.Store.GetStringVariable("ft_libr$"));
+        Assert.Equal("brine", res.Store.GetStringVariable("ft_libr$"));
         Assert.InRange(res.Store.GetVariable("rho_libr"), 1400.0, 1650.0);
         Assert.InRange(res.Store.GetVariable("cp_licl"), 2.0, 4.0);
         Assert.True(double.IsFinite(res.Store.GetVariable("g_steam")));
@@ -604,7 +604,7 @@ rho_ace = Density(Acetone, T=300, P=101.325)
 k_alumina = Conductivity(Alumina, T=300)
 k_aerogel = Conductivity(Aerogel, T=300)
 rho_ti64 = Density(Ti_6Al_4V, T=300)
-cp_aeg = Cp(AEG, T=300)
+cp_pg = Cp(PG, T=300, C=30)
 ";
         var res = LseEngine.Run(code);
         Assert.True(res.Succeeded, res.FailureMessage);
@@ -619,7 +619,7 @@ cp_aeg = Cp(AEG, T=300)
         Assert.InRange(res.Store.GetVariable("k_alumina"), 30.0, 42.0);
         Assert.InRange(res.Store.GetVariable("k_aerogel"), 0.010, 0.025);
         Assert.InRange(res.Store.GetVariable("rho_ti64"), 80.0, 110.0); // molar density of Ti_6Al_4V (~4430 / 46.5 = 95.3 kmol/m^3)
-        Assert.InRange(res.Store.GetVariable("cp_aeg"), 250.0, 450.0);
+        Assert.InRange(res.Store.GetVariable("cp_pg"), 89.0, 92.0);       // kJ/kmol-K of the solution
     }
 
     [Fact]
@@ -651,15 +651,12 @@ CALL LiBrSSCflash(h_lb + 40, P_lb * 0.5, 0.55 : T_fl, Q_fl, X_fl, hl_fl, hv_fl)
 P_lc = P_LiCl(40, 0.30)
 T_lc = T_LiCl(P_lc, 0.30)
 
-{ 3D Radiation View Factors (Analytical vs Deterministic Monte Carlo) }
+{ 3D Radiation View Factors (analytical) }
 F1_an = F3D_1(2, 2, 1)
-F1_mc = F3D_21MC(2, 2, 1, 0, 0, 60000)
-F2_an = F3D_2(2, 2, 2)
-F2_mc = F3D_32MC(2, 2, 2, 60000)
+F2_an = F3D_2(1, 2, 3)
+F2_back = F3D_2(2, 1, 3)
 F3_an = F3D_3(1, 1, 1)
-F3_mc = F3D_31MC(1, 1, 1, 0, 60000)
-F4_an = F3D_4(1, 2, 4)
-F76_an = F3D76(1, 2)
+F4_an = F3D_4(1, 2, 3)
 ";
         var res = LseEngine.Run(code);
         Assert.True(res.Succeeded, res.FailureMessage);
@@ -678,12 +675,11 @@ F76_an = F3D76(1, 2)
         Assert.InRange(st.GetVariable("T_cryst"), 25.0, 50.0);
         Assert.InRange(st.GetVariable("Q_fl"), 0.001, 0.25);
         Assert.Equal(40.0, st.GetVariable("T_lc"), 2);
-        // Monte Carlo matches exact Howell analytical within 0.015
-        Assert.True(Math.Abs(st.GetVariable("F1_an") - st.GetVariable("F1_mc")) < 0.015);
-        Assert.True(Math.Abs(st.GetVariable("F2_an") - st.GetVariable("F2_mc")) < 0.015);
-        Assert.True(Math.Abs(st.GetVariable("F3_an") - st.GetVariable("F3_mc")) < 0.015);
-        Assert.InRange(st.GetVariable("F4_an"), 0.35, 0.50);
-        Assert.InRange(st.GetVariable("F76_an"), 0.10, 0.30);
+        Assert.InRange(st.GetVariable("F1_an"), 0.4152, 0.4153);              // two 2 x 2 squares, 1 apart
+        Assert.Equal(0.318997, st.GetVariable("F2_an"), 5);             // these two as computed by EES's own View Factors library
+        Assert.Equal(0.771519, st.GetVariable("F4_an"), 5);
+        Assert.Equal(1 * st.GetVariable("F2_an"), 2 * st.GetVariable("F2_back"), 9);     // reciprocity
+        Assert.Equal((3 - Math.Sqrt(5)) / 2, st.GetVariable("F3_an"), 9);
     }
 
     [Fact]
@@ -697,14 +693,14 @@ CALL External_Flow_Plate('Air', 25, 75, 101.325, 5, 1.0 : Fd_p, h_p, Cf_p, Nu_p,
 CALL External_Flow_Cylinder('Air', 25, 75, 101.325, 5, 0.05 : Fd_c, h_c, Cd_c, Nu_c, Re_c)
 CALL External_Flow_Sphere('Air', 25, 75, 101.325, 5, 0.05 : Fd_s, h_s, Cd_s, Nu_s, Re_s)
 CALL FC_Plate_Vertical('Air', 80, 20, 101.325, 0.5 : h_fc, Nu_fc, Ra_fc)
-CALL PipeDimensions('2', '40' : Do_2, Di_2, tw_2)
+CALL PipeDimensions(50, '40' : Do_2, Di_2, tw_2, A_2)
 
 { Boiling, Condensation, Fins, Shape Factors, Transient Conduction }
 q_chf = Boiling_CHF('Water', 100)
 h_cond = Condensation_Vertical_Plate('Water', 100, 90, 0.5)
 eta_rect = Eta_Fin_Straight_Rect(0.002, 0.05, 50, 200)
-eta_ann = Eta_Fin_Annular_Rect(0.02, 0.05, 0.002, 50, 200)
-sf5 = SF_5(0.05, 0.2, 1.0)
+eta_ann = Eta_Fin_Annular_Rect(0.002, 0.02, 0.05, 50, 200)
+sf5 = SF_5(0.1, 0.2, 2, 5)
 theta_wall = Transient_Plane_Wall(0.0, 0.5, 2.0)
 rf_w = FoulingFactor('City Water')
 eps_cu = Emissivity('Copper_Polished', 300)
@@ -731,7 +727,8 @@ D_air_h2o = Fuller_Diffusion('Air', 'H2O', 25, 101.325)
         Assert.InRange(st.GetVariable("h_c"), 20.0, 80.0);
         Assert.InRange(st.GetVariable("h_s"), 20.0, 90.0);
         Assert.InRange(st.GetVariable("h_fc"), 3.0, 12.0);
-        Assert.Equal(0.06033, st.GetVariable("Do_2"), 4);
+        Assert.Equal(60.33, st.GetVariable("Do_2"), 4);
+        Assert.Equal(Math.PI / 4 * 0.05251 * 0.05251, st.GetVariable("A_2"), 8);
         Assert.InRange(st.GetVariable("q_chf"), 0.8e6, 1.5e6);
         Assert.InRange(st.GetVariable("h_cond"), 4000.0, 12000.0);
         Assert.InRange(st.GetVariable("eta_rect"), 0.65, 0.95);
@@ -901,11 +898,10 @@ K_2 = y_NO^2 / (y_O2 * y_N2)
     }
 
     [Fact]
-    public void EesParity_KaysLondonCHX_CraneMinorLosses_AndBrineConcentration()
+    public void CraneMinorLosses_BrineConcentration_AndNoInventedExchangerData()
     {
         string code = @"
 $UnitSystem SI C kPa kJ mass
-CALL CHX_geom_finned_tube('fc_tubes_s80-38T' : D_h, sigma, alpha, A_fin_A, D_o, fin_pitch, fin_thk)
 K_exit = K_Sharp_Edged_Pipe_Exit('turbulent')
 K_inlet = K_Sharp_Edged_Pipe_Inlet(0.05)
 K_bend = K_ReturnBend(0.001)
@@ -916,7 +912,10 @@ cp_pg = Cp(PG, T=20, C=30)
         var res = LseEngine.Run(code);
         Assert.True(res.Succeeded, res.FailureMessage);
         var st = res.Store!;
-        Assert.True(st.GetVariable("D_h") > 0 && st.GetVariable("sigma") > 0 && st.GetVariable("alpha") > 0);
+        // The Kays and London surfaces are measured data in EES's own library; LSE used to invent coefficients for them.
+        var chx = LseEngine.Run("CALL CHX_geom_finned_tube('fc_tubes_s80-38T' : D_h)");
+        Assert.False(chx.Succeeded);
+        Assert.Contains("LSE_USERLIB_DIR", chx.FailureMessage);
         Assert.Equal(1.0, st.GetVariable("K_exit"), 4);
         Assert.Equal(0.5, st.GetVariable("K_inlet"), 4);
         Assert.True(st.GetVariable("K_bend") > 0);

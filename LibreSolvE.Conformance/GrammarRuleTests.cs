@@ -11,13 +11,16 @@ namespace LibreSolvE.Conformance;
 /// </summary>
 public class GrammarRuleTests
 {
-    // --- COMPATIBILITY.md SS2: comments are only { } and " ", not // ---
+    // --- COMPATIBILITY.md SS2: { }, " " and, since EES 9.988, // to the end of the line ---
 
     [Fact]
-    public void SlashSlash_IsRejected()
+    public void SlashSlash_CommentsToTheEndOfTheLine()
     {
-        var result = LseRunner.Run("x = 1 // not a real EES comment\n");
-        Assert.False(result.Succeeded, "'//' should not lex as a comment -- COMPATIBILITY.md Rule 2.");
+        var result = LseRunner.Run("// a comment (EES 7.534)\nx = 1 // another, with y = 2 (EES 9.988)\nz = 3\n");
+        Assert.True(result.Succeeded, result.FailureMessage);
+        Assert.Equal(3.0, result.Store!.GetVariable("z"), 10);
+        Assert.False(result.Store.HasVariable("y"));
+        Assert.False(LseRunner.Run("x = 1 /* not a comment */\n").Succeeded);
     }
 
     [Fact]

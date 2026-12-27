@@ -24,6 +24,13 @@ public sealed class UnitSystemConfig
     /// <summary>Reference states chosen with $Reference: fluid key → DFT, NBP, ASH or IIR.</summary>
     public Dictionary<string, string> ReferenceStates { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    public UnitSystemConfig Copy()
+    {
+        var copy = new UnitSystemConfig { IsSI = IsSI, TemperatureUnit = TemperatureUnit, PressureUnit = PressureUnit, EnergyUnit = EnergyUnit, MassBasis = MassBasis, TrigInDegrees = TrigInDegrees };
+        foreach (var (fluid, state) in ReferenceStates) copy.ReferenceStates[fluid] = state;
+        return copy;
+    }
+
     public void ApplyDirective(string directiveLine)
     {
         var tokens = directiveLine.Split(new[] { ' ', '\t', ',', ';' }, StringSplitOptions.RemoveEmptyEntries);

@@ -122,6 +122,7 @@ condition
     | NOT operand=condition                                 # NotCond
     | LPAREN condition RPAREN                               # ParenCond
     | left=expression op=(EQ | NEQ | LT | GT | LE | GE) right=expression # RelCond
+    | expression                                            # ValueCond   // `If (useQuality) Then`: true when not zero
     ;
 
 // --- Expressions (canonical EES precedence) ---

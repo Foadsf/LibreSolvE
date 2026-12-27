@@ -23,6 +23,8 @@ public sealed class LseRunOptions
 {
     public SolverSettings SolverSettings { get; set; } = new();
     public string? BaseDirectory { get; set; }
+    /// <summary>The file the model came from, for EESFileName$.</summary>
+    public string? ModelPath { get; set; }
     public LookupTableStore? LookupTables { get; set; }
     public bool FailOnUnitMismatch { get; set; }
     public bool AutoUnits { get; set; }
@@ -48,6 +50,8 @@ public sealed record InputBinding(string Name, double Value, string Source)
 public sealed class LseExecutionResult
 {
     public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
+    /// <summary>What the user should know about the data behind the solution: approximate property data, states outside a correlation's range.</summary>
+    public IReadOnlyList<string> Notes { get; set; } = Array.Empty<string>();
     /// <summary>State of table-based Integral(f, x) calls, carried from one Parametric Table run to the next.</summary>
     internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
     /// <summary>The executor of this run, to evaluate its equations at other values.</summary>
@@ -86,6 +90,7 @@ public sealed class PreparedLseModel
     internal LookupTableStore? LookupTables { get; init; }
     internal bool FailOnUnitMismatch { get; init; }
     internal string? BaseDirectory { get; init; }
+    internal string? ModelPath { get; init; }
     internal EesDocument? SourceEesDocument { get; init; }
 
     /// <summary>The unit check of the first table run; the runs of a table differ in values, not in units.</summary>
@@ -160,6 +165,10 @@ public static class LseEngine
     public static LseExecutionResult RunFile(string path, LseRunOptions? options = null)
         => RunDocument(EesBinaryCodec.ReadFile(path), path, options);
 
+    /// <summary>Evaluates the equations once at the solution and keeps what the property functions have to say about it.</summary>
+    private static IReadOnlyList<string> NotesOf(StatementExecutor executor, VariableStore store)
+        => Properties.PropertyNotes.Collect(() => executor.EvaluateAt(store.GetAllVariableNames().ToDictionary(n => n, store.GetVariable, StringComparer.OrdinalIgnoreCase)));
+
     /// <summary>Solves a loaded document. <paramref name="path"/> resolves its relative $Include and lookup files.</summary>
     public static LseExecutionResult RunDocument(EesDocument doc, string path, LseRunOptions? options = null)
     {
@@ -177,6 +186,7 @@ public static class LseEngine
         {
             SolverSettings = options?.SolverSettings.Clone() ?? new SolverSettings(),
             BaseDirectory = options?.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
+            ModelPath = options?.ModelPath ?? Path.GetFullPath(path),
             LookupTables = options?.LookupTables ?? (doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null),
             FailOnUnitMismatch = options?.FailOnUnitMismatch ?? false,
             AutoUnits = options?.AutoUnits ?? false,
@@ -304,6 +314,7 @@ public static class LseEngine
             var executor = new StatementExecutor(store, registry, settings)
             {
                 BaseDirectory = options.BaseDirectory,
+                ModelPath = options.ModelPath,
                 SourceEesDocument = options.SourceEesDocument
             };
             if (options.SourceEesDocument != null)
@@ -313,14 +324,7 @@ public static class LseEngine
                         store.SetStringVariable(kvp.Key, kvp.Value);
             }
             var activeLookupTables = options.LookupTables ?? new LookupTableStore();
-            var userlib = UserlibLoader.LoadInto(options.BaseDirectory, activeLookupTables, ParseToAst);
-            if (userlib.Functions.Count > 0 || userlib.Procedures.Count > 0)
-            {
-                var existingFns = new HashSet<string>(execAst.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
-                var existingProcs = new HashSet<string>(execAst.Procedures.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-                foreach (var fn in userlib.Functions) if (existingFns.Add(fn.Name)) execAst.Functions.Add(fn);
-                foreach (var pr in userlib.Procedures) if (existingProcs.Add(pr.Name)) execAst.Procedures.Add(pr);
-            }
+            UserlibLoader.LoadInto(execAst, expandedSource, options.BaseDirectory, activeLookupTables, ParseToAst);
             executor.LookupTables = activeLookupTables;
 
             bool solved;
@@ -389,6 +393,7 @@ public static class LseEngine
             result.Store = store;
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, execAst, store)).ToList();
+            if (ok) result.Notes = NotesOf(executor, store);
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
@@ -494,14 +499,7 @@ public static class LseEngine
         EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
 
         var preparedTables = options.LookupTables ?? new LookupTableStore();
-        var userlibPrep = UserlibLoader.LoadInto(options.BaseDirectory, preparedTables, ParseToAst);
-        if (userlibPrep.Functions.Count > 0 || userlibPrep.Procedures.Count > 0)
-        {
-            var existingFns = new HashSet<string>(execAst.Functions.Select(f => f.Name), StringComparer.OrdinalIgnoreCase);
-            var existingProcs = new HashSet<string>(execAst.Procedures.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-            foreach (var fn in userlibPrep.Functions) if (existingFns.Add(fn.Name)) execAst.Functions.Add(fn);
-            foreach (var pr in userlibPrep.Procedures) if (existingProcs.Add(pr.Name)) execAst.Procedures.Add(pr);
-        }
+        UserlibLoader.LoadInto(execAst, expandedSource, options.BaseDirectory, preparedTables, ParseToAst);
 
         return new PreparedLseModel
         {
@@ -517,6 +515,7 @@ public static class LseEngine
             LookupTables = preparedTables,
             FailOnUnitMismatch = options.FailOnUnitMismatch,
             BaseDirectory = options.BaseDirectory,
+            ModelPath = options.ModelPath,
             SourceEesDocument = options.SourceEesDocument
         };
     }
@@ -565,7 +564,7 @@ public static class LseEngine
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
+            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, ModelPath = model.ModelPath, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
             if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
 
@@ -589,6 +588,7 @@ public static class LseEngine
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.ExecAst, store)).ToList();
+            if (ok && !(inTableRun && store.GetVariable("TableRun#") > 1)) result.Notes = NotesOf(executor, store);
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;

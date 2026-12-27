@@ -1,158 +1,130 @@
 // LibreSolvE.Core/IO/UserlibLoader.cs
-// Auto-loads user-supplied engineering libraries (.lse / .lib) and lookup tables (.lkt / .csv)
-// from a Userlib/ directory next to the active model, next to the binary, or LSE_USERLIB_DIR.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
-using LibreSolvE.Core.Evaluation;
 
 namespace LibreSolvE.Core.IO;
 
+/// <summary>
+/// The user library: folders with .LIB files (native EES or plain text), .lse files and lookup tables (.LKT, .csv). They are the
+/// folders in LSE_USERLIB_DIR (an EES installation's Userlib folder works as it is), Userlib next to the model and Userlib next to
+/// the program. As in EES, a library function takes precedence over a built-in one of the same name, and a definition in the model
+/// over both. Only what a model refers to is read and parsed.
+/// </summary>
 public static class UserlibLoader
 {
-    public sealed record UserlibLoadSummary(
-        int LibraryFilesLoaded,
-        int LookupTablesLoaded,
-        List<FunctionDefNode> Functions,
-        List<ProcedureDefNode> Procedures,
-        List<string> LoadedPaths);
+    /// <summary>How to make EES's libraries available; the end of a sentence in error messages.</summary>
+    public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB file, or put it in a Userlib folder next to the model.";
 
-    /// <summary>
-    /// Discover candidate Userlib directories without ever failing if absent.
-    /// </summary>
-    public static IReadOnlyList<string> GetSearchDirectories(string? modelBaseDir)
+    private static readonly Regex DefinitionRegex = new(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
+    private static readonly Regex CallRegex = new(@"([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CommentRegex = new(@"\{[^{}]*\}|""[^""]*""", RegexOptions.Compiled);
+
+    private sealed record Library(string Path, string Source, HashSet<string> Public, HashSet<string> Calls)
     {
-        var dirs = new List<string>();
-        string? envDir = Environment.GetEnvironmentVariable("LSE_USERLIB_DIR");
-        if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir))
-            dirs.Add(Path.GetFullPath(envDir));
-
-        if (!string.IsNullOrWhiteSpace(modelBaseDir))
-        {
-            string localUserlib = Path.Combine(modelBaseDir, "Userlib");
-            if (Directory.Exists(localUserlib))
-                dirs.Add(Path.GetFullPath(localUserlib));
-        }
-
-        string appUserlib = Path.Combine(AppContext.BaseDirectory, "Userlib");
-        if (Directory.Exists(appUserlib))
-            dirs.Add(Path.GetFullPath(appUserlib));
-
-        return dirs.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        /// <summary>Parsed on first use; a file that cannot be parsed keeps the reason.</summary>
+        public Lazy<(EesFileNode? Ast, string? Error)> Parsed { get; init; } = null!;
     }
 
-    /// <summary>
-    /// Load any .lse/.lib function/procedure definitions and .lkt/.csv lookup tables from Userlib folders.
-    /// </summary>
-    public static UserlibLoadSummary LoadInto(
-        string? modelBaseDir,
-        LookupTableStore targetTables,
-        Func<string, EesFileNode> parser)
+    private static readonly ConcurrentDictionary<string, (DateTime Stamp, Library? Library)> Libraries = new();
+    private static readonly ConcurrentDictionary<string, (DateTime Stamp, LookupTable Table)> Tables = new();
+
+    public static IReadOnlyList<string> GetSearchDirectories(string? modelFolder)
     {
-        var functions = new List<FunctionDefNode>();
-        var procedures = new List<ProcedureDefNode>();
-        var loadedPaths = new List<string>();
-        int libFiles = 0;
-        int lktFiles = 0;
-
-        foreach (string dir in GetSearchDirectories(modelBaseDir))
-        {
-            foreach (string path in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-            {
-                string ext = Path.GetExtension(path).ToLowerInvariant();
-                if (ext is ".lkt" or ".csv")
-                {
-                    if (TryLoadLookupTableFile(path, targetTables))
-                    {
-                        lktFiles++;
-                        loadedPaths.Add(path);
-                    }
-                }
-                else if (ext is ".lse" or ".lib")
-                {
-                    try
-                    {
-                        string text = File.ReadAllText(path);
-                        // Skip binary proprietary files safely (must be printable ASCII/UTF-8 text)
-                        if (text.Take(256).Any(c => c == '\0')) continue;
-                        string preprocessed = EesPreprocessor.Process(text, new EesPreprocessContext()).ExpandedSource;
-                        var ast = parser(preprocessed);
-                        int added = 0;
-                        foreach (var fn in ast.Functions) { functions.Add(fn); added++; }
-                        foreach (var pr in ast.Procedures) { procedures.Add(pr); added++; }
-                        foreach (var stmt in ast.Statements)
-                        {
-                            if (stmt is FunctionDefNode fn) { functions.Add(fn); added++; }
-                            else if (stmt is ProcedureDefNode pr) { procedures.Add(pr); added++; }
-                        }
-                        if (added > 0)
-                        {
-                            libFiles++;
-                            loadedPaths.Add(path);
-                        }
-                    }
-                    catch
-                    {
-                        // Ignore malformed or binary third-party files in Userlib gracefully
-                    }
-                }
-            }
-        }
-
-        return new UserlibLoadSummary(libFiles, lktFiles, functions, procedures, loadedPaths);
+        var folders = (Environment.GetEnvironmentVariable("LSE_USERLIB_DIR") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        if (!string.IsNullOrWhiteSpace(modelFolder)) folders.Add(Path.Combine(modelFolder, "Userlib"));
+        folders.Add(Path.Combine(AppContext.BaseDirectory, "Userlib"));
+        return folders.Where(Directory.Exists).Select(Path.GetFullPath).Distinct().ToList();
     }
 
-    public static bool TryLoadLookupTableFile(string path, LookupTableStore targetTables)
+    /// <summary>Adds the library definitions that the model needs to its AST, and lets its tables fall back on the library's.</summary>
+    /// <exception cref="InvalidDataException">A library file the model needs cannot be read.</exception>
+    public static void LoadInto(EesFileNode model, string source, string? modelFolder, LookupTableStore tables, Func<string, EesFileNode> parser)
     {
-        try
+        var folders = GetSearchDirectories(modelFolder);
+        if (folders.Count == 0) return;
+        var files = folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories)).ToList();
+
+        var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".csv")) lookups.TryAdd(Path.GetFileNameWithoutExtension(f), f);
+        if (lookups.Count > 0)
+            tables.Fallback = name => lookups.TryGetValue(Path.GetFileNameWithoutExtension(name.Replace('\\', '/')), out string? path) ? ReadTable(path) : null;
+
+        var definedIn = new Dictionary<string, Library>(StringComparer.OrdinalIgnoreCase);
+        foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse"))
+            if (ReadLibrary(f, parser) is { } library)
+                foreach (string name in library.Public) definedIn.TryAdd(name, library);
+        if (definedIn.Count == 0) return;
+
+        var own = model.Functions.Select(f => f.Name).Concat(model.Procedures.Select(p => p.Name)).Concat(model.Subprograms.Select(p => p.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var loaded = new HashSet<Library>();
+        var queue = new Queue<string>(CallsIn(source));
+        var seen = new HashSet<string>(queue, StringComparer.OrdinalIgnoreCase);
+        while (queue.TryDequeue(out string? name))
         {
-            byte[] head = File.ReadAllBytes(path);
-            // Skip binary .LKT files unless ASCII text (CSV / TSV / EES text lookup)
-            if (head.Length == 0 || head.Take(Math.Min(128, head.Length)).Any(b => b == 0))
-                return false;
-
-            string[] lines = File.ReadAllLines(path)
-                .Where(l => !string.IsNullOrWhiteSpace(l) && !l.TrimStart().StartsWith("#"))
-                .ToArray();
-            if (lines.Length < 2) return false;
-
-            char sep = lines[0].Contains('\t') ? '\t' : (lines[0].Contains(',') ? ',' : ';');
-            string[] headers = lines[0].Split(sep).Select(h => h.Trim().Trim('"', '\'')).ToArray();
-            if (headers.Length == 0) return false;
-
-            string tableName = Path.GetFileNameWithoutExtension(path);
-            var table = new LookupTable(tableName);
-            foreach (string h in headers)
-                table.Columns.Add(string.IsNullOrWhiteSpace(h) ? $"Col{table.Columns.Count + 1}" : h);
-
-            for (int r = 1; r < lines.Length; r++)
-            {
-                var parts = lines[r].Split(sep);
-                var row = new double[headers.Length];
-                for (int c = 0; c < headers.Length; c++)
-                {
-                    if (c < parts.Length && double.TryParse(parts[c].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
-                        row[c] = v;
-                    else
-                        row[c] = double.NaN;
-                }
-                table.Rows.Add(row);
-            }
-
-            if (table.Rows.Count > 0)
-            {
-                targetTables.AddTable(table);
-                return true;
-            }
-            return false;
+            if (own.Contains(name) || !definedIn.TryGetValue(name, out var library) || !loaded.Add(library)) continue;
+            var (ast, error) = library.Parsed.Value;
+            if (ast == null) throw new InvalidDataException($"'{name}' is defined in the library file '{library.Path}', which could not be read: {error}");
+            model.Functions.AddRange(ast.Functions.Where(f => own.Add(f.Name)));
+            model.Procedures.AddRange(ast.Procedures.Where(p => own.Add(p.Name)));
+            model.Subprograms.AddRange(ast.Subprograms.Where(p => own.Add(p.Name)));
+            foreach (string call in library.Calls) if (seen.Add(call)) queue.Enqueue(call);
         }
-        catch
+    }
+
+    private static HashSet<string> CallsIn(string source)
+        => CallRegex.Matches(CommentRegex.Replace(source, " ")).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static Library? ReadLibrary(string path, Func<string, EesFileNode> parser)
+    {
+        var stamp = File.GetLastWriteTimeUtc(path);
+        if (Libraries.TryGetValue(path, out var cached) && cached.Stamp == stamp) return cached.Library;
+        Library? library = null;
+        try { library = Index(path, EesLibraryFiles.ReadLibrary(path), parser); }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { }     // not a library; a call to something it should define fails by name
+        Libraries[path] = (stamp, library);
+        return library;
+    }
+
+    private static Library Index(string path, string source, Func<string, EesFileNode> parser)
+    {
+        // $Private hides a definition from everything outside its file. Libraries use the same names for their private helpers,
+        // so each gets a name of its own.
+        var definitions = DefinitionRegex.Matches(CommentRegex.Replace(source, m => Regex.Replace(m.Value, @"[^\r\n]", " ")));
+        var publicNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var privateNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < definitions.Count; i++)
         {
-            return false;
+            int end = i + 1 < definitions.Count ? definitions[i + 1].Index : source.Length;
+            bool hidden = Regex.IsMatch(source[definitions[i].Index..end], @"^\s*\$Private\b", RegexOptions.IgnoreCase | RegexOptions.Multiline);
+            (hidden ? privateNames : publicNames).Add(definitions[i].Groups[2].Value);
         }
+        string suffix = "_in_" + Regex.Replace(Path.GetFileNameWithoutExtension(path), @"\W", "_");
+        foreach (string name in privateNames.Except(publicNames, StringComparer.OrdinalIgnoreCase))
+            source = Regex.Replace(source, $@"(?<![\w$\\]){Regex.Escape(name)}(?![\w$\\])", m => m.Value.EndsWith('$') ? m.Value[..^1] + suffix + "$" : m.Value + suffix, RegexOptions.IgnoreCase);
+
+        string text = source;
+        return new Library(path, text, publicNames, CallsIn(text))
+        {
+            Parsed = new(() =>
+            {
+                try { return (parser(EesPreprocessor.Process(text, new EesPreprocessContext()).ExpandedSource), null); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { return (null, ex.Message); }
+            })
+        };
+    }
+
+    private static LookupTable ReadTable(string path)
+    {
+        var stamp = File.GetLastWriteTimeUtc(path);
+        if (Tables.TryGetValue(path, out var cached) && cached.Stamp == stamp) return cached.Table;
+        var table = LookupTableStore.LoadFile(path);
+        Tables[path] = (stamp, table);
+        return table;
     }
 }

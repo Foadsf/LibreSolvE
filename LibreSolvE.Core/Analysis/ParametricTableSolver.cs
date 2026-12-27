@@ -12,7 +12,7 @@ namespace LibreSolvE.Core.Analysis;
 public static class ParametricTableSolver
 {
     // These make a run depend on the runs before it, so the table must be solved from top to bottom.
-    private static readonly Regex ReferencesOtherRuns = new(@"\b(TableValue|TableRun#|SumParametric|IntegralValue|AvgParametric|MinParametric|MaxParametric)",
+    private static readonly Regex ReferencesOtherRuns = new(@"\b(TableValue|TableRun#|SumParametric|IntegralValue|AvgParametric|StdDevParametric|MinParametric|MaxParametric)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex TableIntegral = new(@"\bIntegral\s*\([^,()]*(\([^()]*\)[^,()]*)*,[^,()]*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -26,7 +26,7 @@ public static class ParametricTableSolver
         var (source, opts) = LseEngine.PrepareDocument(doc, path, options);
         int runs = table.Rows.Count, cols = table.Columns.Count;
 
-        var working = new LookupTable(table.Name, table.Columns);
+        var working = new LookupTable(table.Name, table.Columns) { IsParametric = true };
         for (int r = 0; r < runs; r++)
             working.Rows.Add(table.Rows[r].Select((v, c) => table.IsInput[r][c] ? v : double.NaN).ToArray());
         opts.LookupTables = opts.LookupTables?.ShallowCopy() ?? new LookupTableStore();
@@ -50,7 +50,7 @@ public static class ParametricTableSolver
         for (int r = 0; r < runs; r++)
         {
             inputs[r] = new(StringComparer.OrdinalIgnoreCase) { ["TableRun#"] = r + 1 };
-            texts[r] = new(StringComparer.OrdinalIgnoreCase);
+            texts[r] = new(StringComparer.OrdinalIgnoreCase) { ["TableName$"] = table.Name };
             for (int c = 0; c < cols; c++)
             {
                 if (!table.IsInput[r][c]) continue;
@@ -100,7 +100,7 @@ public static class ParametricTableSolver
         for (int r = runs - 2; r >= 0 && !sequential; r--)
             if (!results[r]!.Succeeded && results[r + 1]!.Succeeded) Keep(r, SolveRun(r, results[r + 1]));
 
-        var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns) };
+        var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns), Notes = results[0]?.Notes ?? Array.Empty<string>() };
         output.Columns.AddRange(table.Columns);
         for (int r = 0; r < runs; r++)
         {

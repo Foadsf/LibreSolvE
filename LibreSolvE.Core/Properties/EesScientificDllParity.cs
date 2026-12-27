@@ -3,8 +3,7 @@
 //   1. GEN_EOS: Lee-Kesler (1975) 3-parameter corresponding-states EOS
 //   2. Peng_Robinson: Peng-Robinson (1976) cubic EOS + Van der Waals mixing rules
 //   3. LIBR / SSCLiBr / LiClH2O: Aqueous LiBr (Patek & Klomfar 2006 / ASHRAE) & LiCl (Conde 2004)
-//   4. 3D Radiation View Factors: Howell analytical formulas (F3D_1..4, F3D_15, F3D71..77)
-//      and deterministic cosine-weighted Monte Carlo ray-tracing (F3D_21MC, F3D_31MC, F3D_32MC)
+//   4. 3D Radiation View Factors: Howell analytical formulas (F3D_1..4)
 using System;
 using System.Collections.Generic;
 using LibreSolvE.Core.Units;
@@ -579,11 +578,11 @@ public static class EesScientificDllParity
         return Math.Clamp((2.0 / (Math.PI * X * Y)) * (term1 + term2 + term3 + term4), 0.0, 1.0);
     }
 
-    /// <summary>F3D_2(a, b, c): Perpendicular rectangles with common edge a (widths b and c).</summary>
+    /// <summary>F3D_2(a, b, c) as in EES: from rectangle 1 of height a to the perpendicular rectangle 2 of height b, with a common edge of length c.</summary>
     public static double F3D_2(double a, double b, double c)
     {
         if (a <= 0 || b <= 0 || c <= 0) return 0.0;
-        double H = c / a, W = b / a;
+        double H = b / c, W = a / c;
         double h2 = H * H, w2 = W * W, s2 = h2 + w2;
         double t1 = W * Math.Atan(1.0 / W) + H * Math.Atan(1.0 / H) - Math.Sqrt(s2) * Math.Atan(1.0 / Math.Sqrt(s2));
         double lnArg = ((1.0 + w2) * (1.0 + h2) / (1.0 + s2))
@@ -603,7 +602,7 @@ public static class EesScientificDllParity
         return Math.Clamp(0.5 * (X - rad), 0.0, 1.0);
     }
 
-    /// <summary>F3D_4(r1, r2, h): Outer coaxial cylinder (r2) to inner coaxial cylinder (r1) of length h.</summary>
+    /// <summary>F3D_4(r_1, r_2, w) as in EES: from the inner of two coaxial cylinders of length w to the outer one.</summary>
     public static double F3D_4(double r1, double r2, double h)
     {
         if (r1 <= 0 || r2 <= r1 || h <= 0) return 0.0;
@@ -616,163 +615,6 @@ public static class EesScientificDllParity
                 Math.Sqrt(Math.Max(0.0, (A + 2.0) * (A + 2.0) - 4.0 * R * R)) * Math.Acos(Math.Clamp(B / (R * A), -1.0, 1.0))
                 + B * Math.Asin(Math.Clamp(1.0 / R, -1.0, 1.0))
                 - Math.PI * A / 2.0));
-        return Math.Clamp(t1, 0.0, 1.0);
-    }
-
-    /// <summary>F3D_15(w, l, h): Two parallel finite rectangles of width w, length l separated by h (alias / offset).</summary>
-    public static double F3D_15(double w, double l, double h) => F3D_1(w, l, h);
-
-    /// <summary>F3D71(r_sphere, r_disk, h): Sphere of radius r_s to coaxial disk of radius r_d at center distance h.</summary>
-    public static double F3D71(double rSphere, double rDisk, double h)
-    {
-        if (rDisk <= 0 || h <= rSphere) return 0.0;
-        double R = rDisk / h;
-        return Math.Clamp(0.5 * (1.0 - 1.0 / Math.Sqrt(1.0 + R * R)), 0.0, 0.5);
-    }
-
-    /// <summary>F3D72(r_sphere, a, b, h): Sphere to parallel rectangle a x b with corner directly under center at height h.</summary>
-    public static double F3D72(double a, double b, double h)
-    {
-        if (a <= 0 || b <= 0 || h <= 0) return 0.0;
-        double D1 = a / h, D2 = b / h;
-        return Math.Clamp((1.0 / (4.0 * Math.PI)) * Math.Atan(D1 * D2 / Math.Sqrt(1.0 + D1 * D1 + D2 * D2)), 0.0, 0.25);
-    }
-
-    /// <summary>F3D73(r_inner, r_outer, h): Coaxial cylinders (outer cylinder self-view factor F_22).</summary>
-    public static double F3D73(double r1, double r2, double h)
-    {
-        if (r1 <= 0 || r2 <= r1 || h <= 0) return 0.0;
-        double R = r2 / r1, L = h / r1;
-        double A = L * L + R * R - 1.0;
-        double B = L * L - R * R + 1.0;
-        double f22 = 1.0 - (1.0 / R) + (2.0 / (Math.PI * R)) * Math.Atan(2.0 * Math.Sqrt(R * R - 1.0) / L)
-                     - (L / (2.0 * Math.PI * R)) * (
-                         (Math.Sqrt(4.0 * R * R + L * L) / L) * Math.Asin(Math.Clamp((4.0 * (R * R - 1.0) + (L * L / (R * R)) * (R * R - 2.0)) / (L * L + 4.0 * (R * R - 1.0)), -1.0, 1.0))
-                         - Math.Asin(Math.Clamp((R * R - 2.0) / (R * R), -1.0, 1.0))
-                         + (Math.PI / 2.0) * (Math.Sqrt(4.0 * R * R + L * L) / L - 1.0));
-        return Math.Clamp(f22, 0.0, 1.0);
-    }
-
-    /// <summary>F3D74(r1, r2, h): Annular ring (r1..r2) to coaxial disk of radius r1 separated by h.</summary>
-    public static double F3D74(double r1, double r2, double h)
-    {
-        if (r1 <= 0 || r2 <= r1 || h <= 0) return 0.0;
-        double a1 = Math.PI * r1 * r1;
-        double a2 = Math.PI * r2 * r2;
-        double aRing = a2 - a1;
-        double fDisk2ToDisk1 = F3D_3(r2, r1, h);
-        double fDisk1ToDisk1 = F3D_3(r1, r1, h);
-        return Math.Clamp((a2 * fDisk2ToDisk1 - a1 * fDisk1ToDisk1) / aRing, 0.0, 1.0);
-    }
-
-    /// <summary>F3D75(r, l, s): Parallel infinite cylinders of equal radius r with center spacing s (per unit length).</summary>
-    public static double F3D75(double r, double s)
-    {
-        if (r <= 0 || s <= 2.0 * r) return 0.0;
-        double X = s / (2.0 * r);
-        return Math.Clamp((1.0 / Math.PI) * (Math.Sqrt(X * X - 1.0) + Math.Asin(1.0 / X) - X), 0.0, 0.5);
-    }
-
-    /// <summary>F3D76(r, h): Inside of circular cylinder (radius r, height h) to its circular base disk.</summary>
-    public static double F3D76(double r, double h)
-    {
-        if (r <= 0 || h <= 0) return 0.0;
-        double fBaseToTop = F3D_3(r, r, h);
-        double aBase = Math.PI * r * r;
-        double aWall = 2.0 * Math.PI * r * h;
-        // F_base_to_wall = 1 - F_base_to_top; by reciprocity F_wall_to_base = (aBase/aWall)*(1 - F_base_to_top)
-        return Math.Clamp((aBase / aWall) * (1.0 - fBaseToTop), 0.0, 0.5);
-    }
-
-    /// <summary>F3D77(r1, r2, h): Inner cylinder (r1) to outer coaxial cylinder (r2) of length h.</summary>
-    public static double F3D77(double r1, double r2, double h)
-    {
-        if (r1 <= 0 || r2 <= r1 || h <= 0) return 0.0;
-        return Math.Clamp((r2 / r1) * F3D_4(r1, r2, h), 0.0, 1.0);
-    }
-
-    /// <summary>
-    /// F3D_21MC(a, b, c, dx, dy, N): Deterministic cosine-weighted Monte Carlo view factor
-    /// between parallel rectangles [0,a]x[0,b] (z=0) and [dx,dx+a]x[dy,dy+b] (z=c).
-    /// </summary>
-    public static double F3D_21MC(double a, double b, double c, double dx = 0.0, double dy = 0.0, int nRays = 50000)
-    {
-        if (a <= 0 || b <= 0 || c <= 0) return 0.0;
-        int n = Math.Clamp(nRays, 1000, 200000);
-        var rng = new Random(133742);
-        int hits = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double x0 = rng.NextDouble() * a;
-            double y0 = rng.NextDouble() * b;
-            // Lambertian cosine-weighted hemisphere: sin^2(theta) = u1, phi = 2*pi*u2
-            double u1 = rng.NextDouble();
-            double phi = 2.0 * Math.PI * rng.NextDouble();
-            double sinT = Math.Sqrt(u1);
-            double cosT = Math.Sqrt(Math.Max(1e-12, 1.0 - u1));
-            double t = c / cosT;
-            double x1 = x0 + t * sinT * Math.Cos(phi);
-            double y1 = y0 + t * sinT * Math.Sin(phi);
-            if (x1 >= dx && x1 <= dx + a && y1 >= dy && y1 <= dy + b) hits++;
-        }
-        return (double)hits / n;
-    }
-
-    /// <summary>
-    /// F3D_31MC(r1, r2, h, offset, N): Deterministic Monte Carlo view factor between
-    /// parallel circular disks of radii r1, r2 separated by h with lateral center offset.
-    /// </summary>
-    public static double F3D_31MC(double r1, double r2, double h, double offset = 0.0, int nRays = 50000)
-    {
-        if (r1 <= 0 || r2 <= 0 || h <= 0) return 0.0;
-        int n = Math.Clamp(nRays, 1000, 200000);
-        var rng = new Random(133743);
-        double r2Sq = r2 * r2;
-        int hits = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double rad = r1 * Math.Sqrt(rng.NextDouble());
-            double ang = 2.0 * Math.PI * rng.NextDouble();
-            double x0 = rad * Math.Cos(ang);
-            double y0 = rad * Math.Sin(ang);
-
-            double u1 = rng.NextDouble();
-            double phi = 2.0 * Math.PI * rng.NextDouble();
-            double sinT = Math.Sqrt(u1);
-            double cosT = Math.Sqrt(Math.Max(1e-12, 1.0 - u1));
-            double t = h / cosT;
-            double x1 = x0 + t * sinT * Math.Cos(phi) - offset;
-            double y1 = y0 + t * sinT * Math.Sin(phi);
-            if (x1 * x1 + y1 * y1 <= r2Sq) hits++;
-        }
-        return (double)hits / n;
-    }
-
-    /// <summary>
-    /// F3D_32MC(a, b, c, N): Deterministic Monte Carlo view factor between perpendicular
-    /// rectangles a x b (z=0, y in [0,b]) and a x c (y=0, z in [0,c]) sharing edge a.
-    /// </summary>
-    public static double F3D_32MC(double a, double b, double c, int nRays = 50000)
-    {
-        if (a <= 0 || b <= 0 || c <= 0) return 0.0;
-        int n = Math.Clamp(nRays, 1000, 200000);
-        var rng = new Random(133744);
-        int hits = 0;
-        for (int i = 0; i < n; i++)
-        {
-            double x0 = rng.NextDouble() * a;
-            double y0 = rng.NextDouble() * b;
-            double u1 = rng.NextDouble();
-            double phi = 2.0 * Math.PI * rng.NextDouble();
-            double sinT = Math.Sqrt(u1);
-            double cosT = Math.Sqrt(Math.Max(1e-12, 1.0 - u1));
-            double dy = sinT * Math.Sin(phi);
-            if (dy >= -1e-12) continue; // moving away from y = 0 plane
-            double t = -y0 / dy;
-            double x1 = x0 + t * sinT * Math.Cos(phi);
-            double z1 = t * cosT;
-            if (x1 >= 0.0 && x1 <= a && z1 >= 0.0 && z1 <= c) hits++;
-        }
-        return (double)hits / n;
+        return Math.Clamp(R * t1, 0.0, 1.0);
     }
 }

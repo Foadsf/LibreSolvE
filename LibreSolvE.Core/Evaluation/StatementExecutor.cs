@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Solver;
@@ -248,6 +249,8 @@ public class StatementExecutor
         // 8. Expand SUBPROGRAM / MODULE calls into equations, and evaluate direct PROCEDURE calls where inputs are known
         ExpandSubprogramAndProcedureCalls();
 
+        var afterIntegration = SetAsideIntegralValues();
+
         // 9. Run explicit sequential pass for constant / direct equations (before ODEs & simultaneous solve)
         RunDirectEvaluationPass(_algebraicEquations);
 
@@ -279,6 +282,7 @@ public class StatementExecutor
                     if (eq.LeftHandSide is VariableNode lv && CollectVars(eq.RightHandSide) is var used && used.Contains(name) && !used.Contains(lv.Name))
                         _variableStore.SetSolvedVariable(lv.Name, _evaluator.Evaluate(eq.RightHandSide));
             }
+            _algebraicEquations.AddRange(afterIntegration);
             // Re-run direct evaluation pass for post-ODE derived quantities (e.g., theta_small_angle_deg)
             RunDirectEvaluationPass(_algebraicEquations);
         }
@@ -310,7 +314,8 @@ public class StatementExecutor
         {
             LastSolveReport = new SolveReport { Converged = true, TotalEquations = _allExpandedEquations.Count, TotalUnknowns = 0 };
             PopulateAllEquationResiduals(LastSolveReport);
-            return RejectUnsatisfiedEquations(LastSolveReport);
+            EvaluateDeferredTexts();
+            return RejectUnsatisfiedEquations(LastSolveReport) && !HasErrors;
         }
 
         var solver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
@@ -320,18 +325,39 @@ public class StatementExecutor
         if (!LastSolveReport.Converged && !string.IsNullOrEmpty(LastSolveReport.DiagnosticsMessage))
             _executionErrors.Add(LastSolveReport.DiagnosticsMessage);
 
-        // Evaluate any deferred string assignments (e.g. Phase$(Water, T=T_2, P=P_2)) now that all variables are solved
-        foreach (var seq in _deferredStringAssignments)
-        {
-            if (seq.LeftHandSide is VariableNode sv)
-            {
-                try { _variableStore.SetStringVariable(sv.Name, _evaluator.EvaluateString(seq.RightHandSide)); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {seq.Line}: {ex.Message}"); }
-            }
-        }
+        EvaluateDeferredTexts();
 
         return LastSolveReport.Converged && RejectUnsatisfiedEquations(LastSolveReport) && !HasErrors;
     }
+
+    /// <summary>Evaluates text equations that had to wait for a number or for another text, such as Phase$(Water, T=T_2, P=P_2).</summary>
+    private void EvaluateDeferredTexts()
+    {
+        var open = _deferredStringAssignments.Where(e => e.LeftHandSide is VariableNode).ToList();
+        for (int before = open.Count + 1; open.Count > 0 && open.Count < before;)
+        {
+            before = open.Count;
+            open.RemoveAll(e =>
+            {
+                try { _variableStore.SetStringVariable(((VariableNode)e.LeftHandSide).Name, _evaluator.EvaluateString(e.RightHandSide)); return true; }
+                catch (Exception ex) when (ex is not OperationCanceledException) { return false; }
+            });
+        }
+        foreach (var e in open)
+            try { _evaluator.EvaluateString(e.RightHandSide); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {e.Line} ({e.LeftHandSide} = {e.RightHandSide}): {ex.Message}"); }
+    }
+
+    /// <summary>The size of the Arrays table: the highest index, and one column per array (per second index of a matrix).</summary>
+    internal (int Rows, int Columns) ArrayExtent()
+    {
+        var elements = _allExpandedEquations.SelectMany(e => CollectVars(e.LeftHandSide).Concat(CollectVars(e.RightHandSide))).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(v => Regex.Match(v, @"^([^\[]+)\[(\d+)(?:,(\d+))?\]$")).Where(m => m.Success).ToList();
+        return elements.Count == 0 ? (0, 0) : (elements.Max(m => int.Parse(m.Groups[2].Value)), elements.Select(m => (m.Groups[1].Value.ToUpperInvariant(), m.Groups[3].Value)).Distinct().Count());
+    }
+
+    /// <summary>The file of the model, when it has one.</summary>
+    public string? ModelPath { get; set; }
 
     /// <summary>Relative residual above which an equation counts as not satisfied, whatever the solver reported.</summary>
     private const double UnsatisfiedResidual = 1e-4;
@@ -733,6 +759,15 @@ public class StatementExecutor
                     _allExpandedEquations.Add(eq2);
                 }
             }
+            else if (PropertyProcedures.Expand(call) is { } properties)
+            {
+                foreach (var (output, property) in properties)
+                {
+                    var eq = new EquationNode(output, property) { Line = call.Line };
+                    _algebraicEquations.Add(eq);
+                    _allExpandedEquations.Add(eq);
+                }
+            }
             else if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
             {
                 // Built-in EES CALL NASA(Species$, T : cp, h, s)
@@ -831,7 +866,7 @@ public class StatementExecutor
             }
             else
             {
-                _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'.");
+                _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'. If it is part of an EES library, {IO.UserlibLoader.Hint}");
             }
         }
     }
@@ -922,6 +957,31 @@ public class StatementExecutor
     }
 
     /// <summary>Solves equations with one unknown that do not involve the ODE states, e.g. c_p = c_v + R with c_p and R known.</summary>
+    /// <summary>
+    /// Takes out the equations that read the integral table with IntegralValue, and those that build on them: they can only be solved
+    /// once the integration is done. An integrand that itself needs one keeps them all in place.
+    /// </summary>
+    private List<EquationNode> SetAsideIntegralValues()
+    {
+        var waiting = new List<EquationNode>();
+        if (_integralSpecs.Count == 0) return waiting;
+        var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (bool found = true; found;)
+        {
+            found = false;
+            foreach (var eq in _algebraicEquations.Except(waiting).ToList())
+            {
+                if (!ContainsCall(eq.LeftHandSide, "INTEGRALVALUE") && !ContainsCall(eq.RightHandSide, "INTEGRALVALUE") && !CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Any(results.Contains)) continue;
+                waiting.Add(eq);
+                if (eq.LeftHandSide is VariableNode result) results.Add(result.Name);
+                found = true;
+            }
+        }
+        if (_integralSpecs.Any(s => results.Contains(s.DepVar) || CollectVars(s.IntegralCall).Any(results.Contains))) return new();
+        _algebraicEquations.RemoveAll(waiting.Contains);
+        return waiting;
+    }
+
     private void SolveStandaloneEquationsBeforeOde()
     {
         var odeVars = new HashSet<string>(_integralSpecs.Select(sp => sp.DepVar), StringComparer.OrdinalIgnoreCase);
@@ -1048,13 +1108,15 @@ public class StatementExecutor
         if (unknowns.Count > eqs.Count)
         {
             var free = FreeVariables(eqs, unknowns);
+            var unknownFunctions = _algebraicEquations.SelectMany(e => CallsIn(e.LeftHandSide).Concat(CallsIn(e.RightHandSide))).Where(f => !_evaluator.Knows(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             LastSolveReport = new SolveReport
             {
                 Converged = false,
                 Underspecified = true,
                 TotalEquations = eqs.Count,
                 TotalUnknowns = unknowns.Count,
-                DiagnosticsMessage = $"Underspecified: {eqs.Count} equations for {unknowns.Count} variables. Define {unknowns.Count - eqs.Count} more of: {string.Join(", ", free.Take(12))}{(free.Count > 12 ? ", ..." : "")}."
+                DiagnosticsMessage = (unknownFunctions.Count == 0 ? "" : $"Unknown function {string.Join(", ", unknownFunctions)}. If it is part of an EES library, {UserlibLoader.Hint} ")
+                    + $"Underspecified: {eqs.Count} equations for {unknowns.Count} variables. Define {unknowns.Count - eqs.Count} more of: {string.Join(", ", free.Take(12))}{(free.Count > 12 ? ", ..." : "")}."
             };
             LastSolveReport.FreeVariables.AddRange(free);
             return false;
@@ -1710,6 +1772,15 @@ public class StatementExecutor
         _ => false
     };
 
+    private static IEnumerable<string> CallsIn(ExpressionNode expr) => expr switch
+    {
+        FunctionCallNode fn => fn.Arguments.SelectMany(CallsIn).Prepend(fn.FunctionName),
+        BinaryOperationNode b => CallsIn(b.Left).Concat(CallsIn(b.Right)),
+        UnaryOperationNode u => CallsIn(u.Operand),
+        NamedArgNode na => CallsIn(na.Value),
+        _ => Enumerable.Empty<string>()
+    };
+
     private void ProcessDirectives()
     {
         foreach (var dir in _directives)
@@ -1977,6 +2048,7 @@ public class StatementExecutor
             case FunctionCallNode fn:
                 string up = fn.FunctionName.ToUpperInvariant();
                 if (up is "CONVERT" or "UNITSYSTEM" or "ISIDEALGAS") break;
+                if (up == "INTEGRALVALUE" && fn.Arguments.Count == 2) { CollectVarsInto(fn.Arguments[0], set); break; }
                 if (up == "INTERPOLATE2D")
                 {
                     // Interpolate2D('Tbl', zCol, xCol, yCol, xCol=xVal, yCol=yVal): args 0..3 are table/column names
@@ -1988,7 +2060,7 @@ public class StatementExecutor
                     for (int i = 1; i < fn.Arguments.Count; i++) CollectVarsInto(fn.Arguments[i], set);
                     break;
                 }
-                if (up is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE")
+                if (up is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "INTERPOLATE3" or "DIFFERENTIATE" or "DIFFERENTIATE1" or "DIFFERENTIATE2")
                 {
                     foreach (var a in fn.Arguments)
                         if (a is NamedArgNode na) CollectVarsInto(na.Value, set);

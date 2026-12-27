@@ -46,6 +46,13 @@ public static class EesPreprocessor
         new(@"^\s*\$Include\s+'([^']+)'\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex StringAssignRegex =
         new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*(?:""[^""]*""|\{[^}]*\})?\s*$", RegexOptions.Compiled);
+    private static readonly Regex EndWithTrailerRegex = new(@"^(\s*END)\s+(?!IF\b|CASE\b)[^""{}]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    /// <summary>AND and END used as variable names, as in EES's view factor library ("AND=a/b"): they stand where an operand is expected.</summary>
+    private static readonly Regex KeywordAsNameRegex = new(@"('[^']*'|""[^""]*"")|^(\s*)(AND|END)(?=\s*:?=)|(?<=[=+\-*/^(,<>]\s*)(AND|END)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex HeaderRegex = new(@"^\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s+[A-Z]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DoubledCommaRegex = new(@",(?:\s*,)+", RegexOptions.Compiled);
+    private static readonly Regex GluedHeaderRegex = new(@"^(\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM))(?=[A-Z][A-Z0-9_$]*\s*\([^=]*$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex ErrorMessageRegex = new(@"^(.*\bCALL\s+(?:ERROR|WARNING)\s*\(\s*')(.*)('\s*[,)].*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex SingleLineIfRegex =
         new(@"^(\s*IF\b.+\bTHEN\s+)(.+?)(\s*(?:""[^""]*""|\{[^}]*\})?\s*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex InputDirectiveRegex =
@@ -231,6 +238,19 @@ public static class EesPreprocessor
 
                 string emitLine = line;
 
+                // EES ignores what follows END on its line: "End Kelvin_ber(x)", "end thermal conductivity".
+                emitLine = KeywordAsNameRegex.Replace(emitLine, m => m.Groups[1].Success ? m.Value : m.Groups[2].Value + m.Groups[3].Value + m.Groups[4].Value + "_");
+                var endLine = EndWithTrailerRegex.Match(emitLine);
+                if (endLine.Success) emitLine = endLine.Groups[1].Value;
+
+                emitLine = GluedHeaderRegex.Replace(emitLine, "$1 ");      // "FunctionF3D_32(w,h,d)" is accepted by EES
+                if (HeaderRegex.IsMatch(emitLine)) emitLine = DoubledCommaRegex.Replace(emitLine, ",");     // "function F3D_69(r_c, r_1,r_2,,r_3)", also EES's
+
+                // In the text of Call Error and Call Warning, EES lets a quoted name stand unescaped: 'The number of sides 'N' must be ...'
+                var message = ErrorMessageRegex.Match(emitLine);
+                if (message.Success && !Regex.IsMatch(message.Groups[2].Value, @"'\s*,|''"))
+                    emitLine = message.Groups[1].Value + message.Groups[2].Value.Replace("'", "''") + message.Groups[3].Value;
+
                 // Normalize single-line procedural IF cond THEN stmt -> append ENDIF so ANTLR never steals an enclosing ENDIF
                 if (!trimmed.StartsWith("$") && !trimmed.StartsWith("\"") && !trimmed.StartsWith("{"))
                 {
@@ -241,7 +261,7 @@ public static class EesPreprocessor
                         // Strip inline comments from body check
                         string bodyNoCmt = Regex.Replace(body, @"""[^""]*""|\{[^}]*\}", "").Trim();
                         if (!string.IsNullOrEmpty(bodyNoCmt) &&
-                            !Regex.IsMatch(bodyNoCmt, @"\bENDIF\b", RegexOptions.IgnoreCase) &&
+                            !Regex.IsMatch(bodyNoCmt, @"\bENDIF\b|\bELSE$", RegexOptions.IgnoreCase) &&     // "then x=1 else" goes on in the next line
                             !Regex.IsMatch(bodyNoCmt, @"\bTHEN\b", RegexOptions.IgnoreCase))
                         {
                             emitLine = slm.Groups[1].Value + body + " ; ENDIF" + slm.Groups[3].Value;

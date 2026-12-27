@@ -196,13 +196,21 @@ public sealed class TarjanBlockSolver
             }
             else
             {
-                diag = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars);
+                bool canRetry = _settings.EnableFallbackRetry;
+                diag = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars, giveUpWhenStalled: canRetry);
+                bool stalled = !diag.Converged && diag.Method == StalledMethod;
                 // EES fn_a81cc0 fallback retry: if block fails convergence, retry once with central-diff full Jacobian & stronger damping
                 if (!diag.Converged && _settings.EnableFallbackRetry)
                 {
                     var retry = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars, forceFallbackMode: true);
                     if (retry.Converged || retry.MaxResidual < diag.MaxResidual)
                         diag = retry with { RetriedWithFallback = true };
+                }
+                // Neither start converged quickly: let the first one use its whole budget and the last resorts after it.
+                if (!diag.Converged && stalled)
+                {
+                    var patient = SolveCoupledBlock(bIdx, blockEqs, blockVars, collectVars);
+                    if (patient.Converged || patient.MaxResidual < diag.MaxResidual) diag = patient;
                 }
             }
 
@@ -423,12 +431,16 @@ public sealed class TarjanBlockSolver
             bestRes <= Math.Max(_settings.Tolerance * 10, 1e-5));
     }
 
+    private const string StalledMethod = "Newton-LM-Stalled";
+    private const int StallWindow = 30;
+
     private BlockDiagnostic SolveCoupledBlock(
         int blockIdx,
         IReadOnlyList<EquationNode> blockEqs,
         IReadOnlyList<string> blockVars,
         Func<ExpressionNode, HashSet<string>> collectVars,
-        bool forceFallbackMode = false)
+        bool forceFallbackMode = false,
+        bool giveUpWhenStalled = false)
     {
         var sw = Stopwatch.StartNew();
         int m = blockEqs.Count;
@@ -492,6 +504,7 @@ public sealed class TarjanBlockSolver
         int broydenSteps = 0;
         double condLog10 = 0.0;
         int singularRetries = 0;
+        double stallReference = double.PositiveInfinity;
 
         for (int iter = 0; iter < maxIter; iter++)
         {
@@ -505,6 +518,15 @@ public sealed class TarjanBlockSolver
             {
                 bestInfNorm = infNorm;
                 bestX = x.Clone();
+            }
+
+            // Less than a tenth gained in 30 iterations: a local minimum or a kink. Another start is a better use of the time.
+            if (giveUpWhenStalled && iter > 0 && iter % StallWindow == 0)
+            {
+                if (bestInfNorm > 0.9 * stallReference && bestInfNorm > Math.Max(_settings.Tolerance * 10, 1e-5))
+                    return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
+                        StalledMethod, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, false, condLog10, condLog10 > 12.0, false);
+                stallReference = bestInfNorm;
             }
 
             if (infNorm <= tol)

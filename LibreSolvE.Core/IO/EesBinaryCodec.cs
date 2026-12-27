@@ -792,7 +792,7 @@ public static class EesBinaryCodec
     /// Decodes a little-endian 80-bit x87 Extended floating-point number (Delphi Extended).
     /// Values with |exponent| > 1020 (such as EES's +/-1e4000 bound sentinels) return +/-Infinity or 0.
     /// </summary>
-    public static double ReadFloat80(byte[] buf, int offset)
+    internal static double ReadFloat80(byte[] buf, int offset)
     {
         if (offset < 0 || offset + 10 > buf.Length) return double.NaN;
         ulong mantissa = BitConverter.ToUInt64(buf, offset);

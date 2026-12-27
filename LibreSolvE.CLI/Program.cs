@@ -1,4 +1,4 @@
-﻿// LibreSolvE.CLI/Program.cs
+// LibreSolvE.CLI/Program.cs
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -72,7 +72,9 @@ internal static class Program
         bool strictUnits = false;
         bool autoUnits = false;
         var solverSettings = new SolverSettings();
-        var overrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool solveTable = false;
+        string? tableName = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -129,9 +131,17 @@ internal static class Program
                     foreach (var pair in args[++i].Split(',', StringSplitOptions.RemoveEmptyEntries))
                     {
                         var kv = pair.Split('=', 2);
-                        if (kv.Length == 2 && double.TryParse(kv[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double sv))
-                            overrides[kv[0].Trim()] = sv;
+                        if (kv.Length != 2) { Console.Error.WriteLine($"Error: --set expects Name=value, not '{pair}'."); return 2; }
+                        string name = kv[0].Trim(), text = kv[1].Trim();
+                        if (name.EndsWith('$')) overrides[name] = $"'{text.Trim('\'')}'";
+                        else if (double.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out double sv)) overrides[name] = sv.ToString("G17", CultureInfo.InvariantCulture);
+                        else { Console.Error.WriteLine($"Error: --set {name}: '{text}' is not a number."); return 2; }
                     }
+                    break;
+                case "--solve-table":
+                    solveTable = true;
+                    // The name is optional, so a following argument is one only when the input file is already known or follows.
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-') && !File.Exists(args[i + 1])) tableName = args[++i];
                     break;
                 case "--parametric" when i + 1 < args.Length:
                     paramSpec = args[++i]; break;
@@ -187,6 +197,11 @@ internal static class Program
             AnsiConsole.MarkupLine($"[cyan]Note:[/] Loaded native binary EES file (`{loadedDoc.VersionTag}`, {loadedDoc.Variables.Count} variable info record(s){(loadedDoc.WasRtfEncoded ? ", RTF decoded" : "")}).");
         else if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) && !quiet && !jsonOut)
             AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
+        if (solveTable)
+        {
+            if (overrides.Count > 0) loadedDoc.EquationsText = ApplyVariableOverrides(loadedDoc.EquationsText, overrides);
+            return RunSolveTable(loadedDoc, inputFile, tableName, new LseRunOptions { SolverSettings = solverSettings }, csvOut, jsonOut, quiet);
+        }
         if (overrides.Count > 0)
             source = ApplyVariableOverrides(source, overrides);
 
@@ -298,6 +313,9 @@ internal static class Program
                 elapsedMs = Math.Round(result.ElapsedMs, 3),
                 unitSystem = result.UnitSystem.ToString(),
                 failureMessage = result.FailureMessage,
+                boundInputs = result.BoundInputs.Select(b => new { b.Name, Value = b.Text ?? (object)b.Value, b.Source }),
+                notes = result.Notes,
+                stringVariables = result.Store?.GetAllStringVariables().ToDictionary(k => k.Key, k => k.Value),
                 variables = result.Store?.GetAllVariableNames()
                     .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(k => k, k => new
@@ -349,6 +367,50 @@ internal static class Program
 
         RenderRichOutput(inputFile, result, showBlocks, showFormatted, cliSweep, cliUnc, cliOpt, plotDir);
         return result.Succeeded ? 0 : 1;
+    }
+
+    /// <summary>EES's Solve Table command (F3): one run per row of a Parametric Table stored in the file.</summary>
+    private static int RunSolveTable(EesDocument doc, string path, string? name, LseRunOptions options, string? csvOut, bool json, bool quiet)
+    {
+        var table = name == null ? doc.ParametricTables.FirstOrDefault() : doc.ParametricTables.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (table == null)
+        {
+            Console.Error.WriteLine(doc.ParametricTables.Count == 0 ? $"Error: '{Path.GetFileName(path)}' has no Parametric Table."
+                : $"Error: no Parametric Table is named '{name}'. The file has: {string.Join(", ", doc.ParametricTables.Select(t => $"'{t.Name}'"))}.");
+            return 2;
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var result = ParametricTableSolver.Solve(doc, path, table, options);
+        double ms = clock.Elapsed.TotalMilliseconds;
+        bool ok = result.ConvergedRuns == result.TotalRuns;
+        if (csvOut != null) File.WriteAllText(csvOut, result.ToCsv());
+
+        if (json)
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                file = Path.GetFileName(path), table = table.Name, succeeded = ok, elapsedMs = Math.Round(ms, 3), runs = result.TotalRuns, converged = result.ConvergedRuns,
+                inputs = table.InputColumns, columns = result.Columns,
+                rows = result.Rows.Select((row, r) => result.Columns.ToDictionary(c => c, c => row.TryGetValue(c, out double v) ? v : (object?)result.Text.GetValueOrDefault((r, c)))),
+                failures = result.Failures.ToDictionary(f => f.Key + 1, f => f.Value), notes = result.Notes
+            }, new JsonSerializerOptions { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
+        else if (!quiet)
+        {
+            var view = new Table().Border(TableBorder.Rounded).Title($"[bold cyan]{Markup.Escape(table.Name)}[/] [grey]({result.ConvergedRuns}/{result.TotalRuns} runs solved, {ms:F0} ms)[/]");
+            view.AddColumn("Run");
+            foreach (string c in result.Columns) view.AddColumn(Markup.Escape(c) + (table.InputColumns.Contains(c) ? " [grey](input)[/]" : ""));
+            for (int r = 0; r < result.Rows.Count; r++)
+                view.AddRow(result.Columns.Select(c => result.Rows[r].TryGetValue(c, out double v) ? v.ToString("G6", CultureInfo.InvariantCulture) : Markup.Escape(result.Text.GetValueOrDefault((r, c), "-"))).Prepend((r + 1).ToString()).ToArray());
+            AnsiConsole.Write(view);
+            RenderNotes(result.Notes);
+        }
+        if (!json)
+            foreach (var (row, why) in result.Failures) Console.Error.WriteLine($"Run {row + 1} failed: {why}");
+        return ok ? 0 : 1;
+    }
+
+    private static void RenderNotes(IReadOnlyList<string> notes)
+    {
+        foreach (string note in notes) AnsiConsole.MarkupLine($"[yellow]Note:[/] {Markup.Escape(note)}");
     }
 
     private static void RenderRichOutput(
@@ -423,11 +485,12 @@ internal static class Program
             tbl.AddColumn("[bold cyan]Units[/]");
             tbl.AddColumn("[bold cyan]Source[/]");
 
+            var bound = result.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
             {
                 double val = result.Store.GetVariable(name);
                 string unit = result.Store.GetUnit(name);
-                string src = result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
+                string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
                 tbl.AddRow(
                     Markup.Escape(name),
                     val.ToString("G10", CultureInfo.InvariantCulture),
@@ -440,6 +503,10 @@ internal static class Program
             }
             AnsiConsole.Write(tbl);
         }
+
+        foreach (var b in result.BoundInputs)
+            AnsiConsole.MarkupLine($"[yellow]Input not in the equations:[/] {Markup.Escape(b.Name)} = [white]{Markup.Escape(b.Display)}[/] [grey]({Markup.Escape(b.Source)})[/]");
+        RenderNotes(result.Notes);
 
         // Unit warnings & errors
         if (result.UnitReport != null && !result.UnitReport.IsConsistent)
@@ -682,7 +749,7 @@ internal static class Program
         return 0;
     }
 
-    private static string ApplyVariableOverrides(string source, Dictionary<string, double> overrides)
+    private static string ApplyVariableOverrides(string source, Dictionary<string, string> overrides)
     {
         if (overrides.Count == 0) return source;
         var applied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -699,13 +766,13 @@ internal static class Program
                 if (eq > 0 && (eq + 1 >= rawLine.Length || rawLine[eq + 1] != '=') && rawLine[eq - 1] != ':' && rawLine[eq - 1] != '<' && rawLine[eq - 1] != '>' && rawLine[eq - 1] != '!')
                 {
                     string lhs = rawLine[..eq].Trim();
-                    if (overrides.TryGetValue(lhs, out double val))
+                    if (overrides.TryGetValue(lhs, out string? val))
                     {
                         string rhs = rawLine[(eq + 1)..];
                         string suffix = "";
                         var mUnit = System.Text.RegularExpressions.Regex.Match(rhs, @"\[[^\]]+\]");
                         if (mUnit.Success) suffix = " " + mUnit.Value;
-                        outLines.Add($"{lhs} = {val.ToString("G17", CultureInfo.InvariantCulture)}{suffix}");
+                        outLines.Add($"{lhs} = {val}{suffix}");
                         applied.Add(lhs);
                         replaced = true;
                     }
@@ -717,7 +784,7 @@ internal static class Program
         foreach (var kvp in overrides)
         {
             if (!applied.Contains(kvp.Key))
-                outLines.Add($"{kvp.Key} = {kvp.Value.ToString("G17", CultureInfo.InvariantCulture)}");
+                outLines.Add($"{kvp.Key} = {kvp.Value}");
         }
         return string.Join("\n", outLines);
     }
@@ -829,7 +896,7 @@ internal static class Program
                         overrides[prop.Name] = prop.Value.GetDouble();
                 }
                 if (overrides.Count > 0)
-                    source = ApplyVariableOverrides(source, overrides);
+                    source = ApplyVariableOverrides(source, overrides.ToDictionary(o => o.Key, o => o.Value.ToString("G17", CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase));
 
                 var solverSettings = new SolverSettings();
                 if (root.TryGetProperty("guesses", out var gEl) && gEl.ValueKind == JsonValueKind.Object)
@@ -1183,6 +1250,7 @@ internal static class Program
         Console.WriteLine("  --formatted                    Show Unicode mathematical formatted equations");
         Console.WriteLine("  --strict-units                 Fail with non-zero exit if dimensional check finds mismatches");
         Console.WriteLine("  --parametric \"Var=a..b:N\"      Run N-point parametric sweep");
+        Console.WriteLine("  --solve-table [\"name\"]        Solve a Parametric Table stored in an .EES file (F3 in EES)");
         Console.WriteLine("  --uncertainty \"Y:x1=u1,x2=u2\"  Run RSS uncertainty propagation");
         Console.WriteLine("  --maximize \"Y:x=lo..hi\"        Find maximum of Y over x in [lo, hi]");
         Console.WriteLine("  --minimize \"Y:x=lo..hi\"        Find minimum of Y over x in [lo, hi]");

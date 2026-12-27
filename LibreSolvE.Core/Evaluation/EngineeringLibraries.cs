@@ -314,36 +314,11 @@ public static class EngineeringLibraries
         reg.RegisterFunction("F3D_1", 3, 3, a => EesScientificDllParity.F3D_1(a[0], a[1], a[2]),
             "Radiation", "F3D_1(a, b, c)", "Parallel directly opposed rectangles a x b separated by c");
         reg.RegisterFunction("F3D_2", 3, 3, a => EesScientificDllParity.F3D_2(a[0], a[1], a[2]),
-            "Radiation", "F3D_2(a, b, c)", "Perpendicular rectangles sharing common edge a");
+            "Radiation", "F3D_2(a, b, c)", "Rectangle of height a to a perpendicular one of height b, common edge c");
         reg.RegisterFunction("F3D_3", 3, 3, a => EesScientificDllParity.F3D_3(a[0], a[1], a[2]),
             "Radiation", "F3D_3(r1, r2, h)", "Parallel coaxial circular disks");
         reg.RegisterFunction("F3D_4", 3, 3, a => EesScientificDllParity.F3D_4(a[0], a[1], a[2]),
-            "Radiation", "F3D_4(r1, r2, h)", "Outer to inner coaxial concentric cylinders");
-        reg.RegisterFunction("F3D_15", 3, 3, a => EesScientificDllParity.F3D_15(a[0], a[1], a[2]),
-            "Radiation", "F3D_15(w, l, h)", "Parallel opposed finite rectangles");
-        reg.RegisterFunction("F3D71", 3, 3, a => EesScientificDllParity.F3D71(a[0], a[1], a[2]),
-            "Radiation", "F3D71(r_sphere, r_disk, h)", "Sphere to coaxial circular disk");
-        reg.RegisterFunction("F3D72", 3, 3, a => EesScientificDllParity.F3D72(a[0], a[1], a[2]),
-            "Radiation", "F3D72(a, b, h)", "Sphere to parallel corner-aligned rectangle");
-        reg.RegisterFunction("F3D73", 3, 3, a => EesScientificDllParity.F3D73(a[0], a[1], a[2]),
-            "Radiation", "F3D73(r1, r2, h)", "Outer coaxial cylinder self-view factor");
-        reg.RegisterFunction("F3D74", 3, 3, a => EesScientificDllParity.F3D74(a[0], a[1], a[2]),
-            "Radiation", "F3D74(r1, r2, h)", "Annular ring to coaxial circular disk");
-        reg.RegisterFunction("F3D75", 2, 2, a => EesScientificDllParity.F3D75(a[0], a[1]),
-            "Radiation", "F3D75(r, s)", "Parallel infinite cylinders of radius r, center spacing s");
-        reg.RegisterFunction("F3D76", 2, 2, a => EesScientificDllParity.F3D76(a[0], a[1]),
-            "Radiation", "F3D76(r, h)", "Inside cylinder wall to circular base");
-        reg.RegisterFunction("F3D77", 3, 3, a => EesScientificDllParity.F3D77(a[0], a[1], a[2]),
-            "Radiation", "F3D77(r1, r2, h)", "Inner to outer coaxial cylinder");
-        reg.RegisterFunction("F3D_21MC", 3, 6, a => EesScientificDllParity.F3D_21MC(
-            a[0], a[1], a[2], a.Length > 3 ? a[3] : 0.0, a.Length > 4 ? a[4] : 0.0, a.Length > 5 ? (int)Math.Round(a[5]) : 50000),
-            "Radiation", "F3D_21MC(a, b, c [, dx, dy, N])", "Monte Carlo parallel offset rectangles view factor");
-        reg.RegisterFunction("F3D_31MC", 3, 5, a => EesScientificDllParity.F3D_31MC(
-            a[0], a[1], a[2], a.Length > 3 ? a[3] : 0.0, a.Length > 4 ? (int)Math.Round(a[4]) : 50000),
-            "Radiation", "F3D_31MC(r1, r2, h [, offset, N])", "Monte Carlo parallel offset circular disks view factor");
-        reg.RegisterFunction("F3D_32MC", 3, 4, a => EesScientificDllParity.F3D_32MC(
-            a[0], a[1], a[2], a.Length > 3 ? (int)Math.Round(a[3]) : 50000),
-            "Radiation", "F3D_32MC(a, b, c [, N])", "Monte Carlo perpendicular rectangles view factor");
+            "Radiation", "F3D_4(r_1, r_2, w)", "Inner to outer coaxial cylinder of length w");
 
         // --- Heat Transfer Handbook: Fins, Conduction Shape Factors, Transient Conduction ---
         reg.RegisterFunction("Eta_Fin_Straight_Rect", 4, 4, a => EesHandbookLibraries.EtaFinStraightRect(a[0], a[1], a[2], a[3]),
@@ -351,17 +326,17 @@ public static class EngineeringLibraries
         reg.RegisterFunction("Eta_Fin_Pin_Cyl", 4, 4, a => EesHandbookLibraries.EtaFinPinCyl(a[0], a[1], a[2], a[3]),
             "Heat Transfer", "Eta_Fin_Pin_Cyl(D, L, h, k)", "Cylindrical pin fin efficiency");
         reg.RegisterFunction("Eta_Fin_Annular_Rect", 5, 5, a => EesHandbookLibraries.EtaFinAnnularRect(a[0], a[1], a[2], a[3], a[4]),
-            "Heat Transfer", "Eta_Fin_Annular_Rect(r1, r2, t, h, k)", "Annular rectangular-profile fin efficiency");
-        reg.RegisterFunction("SF_1", 2, 2, a => EesHandbookLibraries.ShapeFactor(1, a), "Heat Transfer", "SF_1(D, z)", "Shape factor: buried sphere");
-        reg.RegisterFunction("SF_2", 3, 3, a => EesHandbookLibraries.ShapeFactor(2, a), "Heat Transfer", "SF_2(D, L, z)", "Shape factor: horizontal buried cylinder");
-        reg.RegisterFunction("SF_3", 2, 2, a => EesHandbookLibraries.ShapeFactor(3, a), "Heat Transfer", "SF_3(D, L)", "Shape factor: vertical buried cylinder");
-        reg.RegisterFunction("SF_4", 4, 4, a => EesHandbookLibraries.ShapeFactor(4, a), "Heat Transfer", "SF_4(D1, D2, L, w)", "Shape factor: two parallel cylinders");
-        reg.RegisterFunction("SF_5", 3, 3, a => EesHandbookLibraries.ShapeFactor(5, a), "Heat Transfer", "SF_5(D, w, L)", "Shape factor: cylinder centered in square solid");
-        reg.RegisterFunction("SF_6", 3, 3, a => EesHandbookLibraries.ShapeFactor(6, a), "Heat Transfer", "SF_6(D, L, z)", "Shape factor: deep buried cylinder");
-        reg.RegisterFunction("SF_7", 1, 1, a => EesHandbookLibraries.ShapeFactor(7, a), "Heat Transfer", "SF_7(D)", "Shape factor: surface disk");
-        reg.RegisterFunction("SF_8", 1, 1, a => EesHandbookLibraries.ShapeFactor(8, a), "Heat Transfer", "SF_8(L)", "Shape factor: edge of adjoining walls");
-        reg.RegisterFunction("SF_9", 1, 1, a => EesHandbookLibraries.ShapeFactor(9, a), "Heat Transfer", "SF_9(t)", "Shape factor: corner of three walls");
-        reg.RegisterFunction("SF_10", 3, 4, a => EesHandbookLibraries.ShapeFactor(10, a), "Heat Transfer", "SF_10(r1, r2, L [, e])", "Shape factor: concentric/eccentric cylinders");
+            "Heat Transfer", "Eta_Fin_Annular_Rect(t, r_1, r_2, h, k)", "Annular rectangular-profile fin efficiency");
+        reg.RegisterFunction("SF_1", 2, 2, a => EesHandbookLibraries.ShapeFactor(1, a), "Heat Transfer", "SF_1(D, w)", "Shape factor: buried sphere");
+        reg.RegisterFunction("SF_2", 3, 3, a => EesHandbookLibraries.ShapeFactor(2, a), "Heat Transfer", "SF_2(D, w, L)", "Shape factor: buried horizontal cylinder");
+        reg.RegisterFunction("SF_3", 2, 2, a => EesHandbookLibraries.ShapeFactor(3, a), "Heat Transfer", "SF_3(D, L)", "Shape factor: vertical cylinder in a semi-infinite medium");
+        reg.RegisterFunction("SF_4", 4, 4, a => EesHandbookLibraries.ShapeFactor(4, a), "Heat Transfer", "SF_4(D_1, D_2, w, L)", "Shape factor: two parallel cylinders");
+        reg.RegisterFunction("SF_5", 4, 4, a => EesHandbookLibraries.ShapeFactor(5, a), "Heat Transfer", "SF_5(d_in, d_out, L, N)", "Shape factor: polygon inside a polygon");
+        reg.RegisterFunction("SF_6", 4, 4, a => EesHandbookLibraries.ShapeFactor(6, a), "Heat Transfer", "SF_6(b, a, w, L)", "Shape factor: buried beam");
+        reg.RegisterFunction("SF_7", 3, 3, a => EesHandbookLibraries.ShapeFactor(7, a), "Heat Transfer", "SF_7(b, a, L)", "Shape factor: square tube");
+        reg.RegisterFunction("SF_8", 1, 1, a => EesHandbookLibraries.ShapeFactor(8, a), "Heat Transfer", "SF_8(D)", "Shape factor: disk on the surface");
+        reg.RegisterFunction("SF_9", 4, 4, a => EesHandbookLibraries.ShapeFactor(9, a), "Heat Transfer", "SF_9(d_in, d_out, L, N)", "Shape factor: circle inside a polygon");
+        reg.RegisterFunction("SF_10", 3, 3, a => EesHandbookLibraries.ShapeFactor(10, a), "Heat Transfer", "SF_10(D, w, L)", "Shape factor: cylinder midway between plates");
         reg.RegisterFunction("Transient_Plane_Wall", 3, 3, a => EesHandbookLibraries.TransientConductionTheta(0, a[0], a[1], a[2]),
             "Heat Transfer", "Transient_Plane_Wall(x_star, Fo, Bi)", "Exact eigenseries theta* for 1D plane wall");
         reg.RegisterFunction("Transient_Cylinder", 3, 3, a => EesHandbookLibraries.TransientConductionTheta(1, a[0], a[1], a[2]),
@@ -390,8 +365,8 @@ public static class EngineeringLibraries
             "Radiation", "Emissivity('Aluminum_Polished' [, T])", "Engineering surface total hemispherical emissivity");
         reg.RegisterFunction("Fuller_Diffusion", 4, 4, _ => throw new NotImplementedException("Dispatched by evaluator."),
             "Mass Transfer", "Fuller_Diffusion('Air', 'H2O', T, P)", "Fuller-Schettler-Giddings binary gas diffusivity [m^2/s]");
-        reg.RegisterFunction("Nucleate_Boiling", 5, 5, _ => throw new NotImplementedException("Dispatched by evaluator."),
-            "Heat Transfer", "Nucleate_Boiling('Water', T_sat, dT_e, C_sf, n)", "Rohsenow pool nucleate boiling heat flux [W/m^2]");
+        reg.RegisterFunction("Nucleate_Boiling", 4, 5, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "Nucleate_Boiling('Water', T_sat, T_w, C_sf)", "Rohsenow pool nucleate boiling heat flux [W/m^2]");
         reg.RegisterFunction("Boiling_CHF", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."),
             "Heat Transfer", "Boiling_CHF('Water', T_sat)", "Zuber pool boiling critical heat flux [W/m^2]");
         reg.RegisterFunction("Condensation_Vertical_Plate", 4, 4, _ => throw new NotImplementedException("Dispatched by evaluator."),

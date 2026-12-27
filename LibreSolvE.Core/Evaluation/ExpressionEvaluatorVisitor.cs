@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Units;
 
@@ -25,7 +26,7 @@ public sealed class EesUserAbortException : InvalidOperationException
 /// user-defined FUNCTION bodies, thermophysical properties, unit conversions,
 /// lookup table interpolation, and boolean conditions.
 /// </summary>
-public class ExpressionEvaluatorVisitor
+public partial class ExpressionEvaluatorVisitor
 {
     private readonly VariableStore _variableStore;
     private readonly FunctionRegistry _functionRegistry;
@@ -33,8 +34,8 @@ public class ExpressionEvaluatorVisitor
     private bool _warningsAsErrors;
     private bool _evaluationUsedNonExplicitVariable;
 
-    public Dictionary<string, FunctionDefNode> UserFunctions { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, ProcedureDefNode> UserProcedures { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, FunctionDefNode> UserFunctions { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ProcedureDefNode> UserProcedures { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int Calls, string Arguments, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
@@ -113,6 +114,9 @@ public class ExpressionEvaluatorVisitor
             case LogicalNotNode logNot:
                 return EvaluateCondition(logNot) ? 1.0 : 0.0;
 
+            case StringLiteralNode text:
+                throw new ArgumentException($"The text '{text.Value}' stands where a number is needed.");
+
             default:
                 throw new NotImplementedException($"Evaluation not implemented for AST node type: {node?.GetType().Name}");
         }
@@ -127,12 +131,26 @@ public class ExpressionEvaluatorVisitor
             case VariableNode v:
                 if (_variableStore.HasStringVariable(v.Name))
                     return _variableStore.GetStringVariable(v.Name);
+                if (v.Name.EndsWith('$')) return TextConstant(v.Name) ?? throw new KeyNotFoundException($"The text variable {v.Name} has no value.");
                 return v.Name;
+            case ArrayAccessNode array when array.ToString().Contains("$["):
+                string element = ResolveArrayName(array);
+                return _variableStore.HasStringVariable(element) ? _variableStore.GetStringVariable(element) : throw new KeyNotFoundException($"The text variable {element} has no value.");
             case BinaryOperationNode b when b.Operator == BinaryOperator.Concat:
                 return EvaluateString(b.Left) + EvaluateString(b.Right);
             case FunctionCallNode fn:
             {
                 string n = fn.FunctionName.ToUpperInvariant();
+                if (n.EndsWith('$') && UserFunctions.TryGetValue(fn.FunctionName, out var textFunction))
+                    return ExecuteUserFunctionToStore(textFunction, fn.Arguments).GetStringVariable(textFunction.Name);
+                if (n is "LOOKUP$" or "TABLEVALUE$")
+                {
+                    if (fn.Arguments.Count is not (2 or 3)) throw new ArgumentException($"{fn.FunctionName} needs a table, a row and a column.");
+                    int first = fn.Arguments.Count - 2;
+                    return LookupTables.LookupText(first == 0 ? "Lookup 1" : ExtractIdentifierOrString(fn.Arguments[0]), Evaluate(fn.Arguments[first]), ExtractColumnRef(fn.Arguments[first + 1]));
+                }
+                if (n is "LOOKUPCOLNAME$" && fn.Arguments.Count == 2)
+                    return LookupTables.ColumnName(ExtractIdentifierOrString(fn.Arguments[0]), (int)Math.Round(Evaluate(fn.Arguments[1])));
                 if (n == "CONCAT$" && fn.Arguments.Count >= 2)
                     return string.Concat(fn.Arguments.Select(EvaluateString));
                 if (n is "LOWER$" or "LOWERCASE$" && fn.Arguments.Count == 1)
@@ -176,6 +194,8 @@ public class ExpressionEvaluatorVisitor
                     }
                     return ThermophysicalProperties.EvaluatePhaseString(fluid, named, _functionRegistry.UnitSystem);
                 }
+                if (TextFunction(n, fn.Arguments) is { } made) return made;
+                if (n.EndsWith('$')) throw new KeyNotFoundException($"The text function {fn.FunctionName} is not defined. If it is part of an EES library, {UserlibLoader.Hint}");
                 break;
             }
         }
@@ -234,6 +254,7 @@ public class ExpressionEvaluatorVisitor
     private bool IsStringExpr(ExpressionNode n)
         => n is StringLiteralNode
         || (n is VariableNode v && (v.Name.EndsWith('$') || _variableStore.HasStringVariable(v.Name)))
+        || (n is FunctionCallNode f && f.FunctionName.EndsWith('$') && !f.FunctionName.StartsWith("__", StringComparison.Ordinal))
         || (n is BinaryOperationNode b && b.Operator == BinaryOperator.Concat);
 
     private double EvaluateBinaryOperation(BinaryOperationNode binOp)
@@ -338,8 +359,7 @@ public class ExpressionEvaluatorVisitor
         // 8. Synthetic CALL procedure output dispatch (supports string & array-range inputs/outputs!)
         if (SyntheticProcCalls.TryGetValue(funcCall.FunctionName, out var synth))
         {
-            var outs = ExecuteUserProcedure(synth.Proc, funcCall.Arguments);
-            return outs[synth.OutputIndex];
+            return CallOnce(synth.Proc, funcCall.Arguments)[synth.OutputIndex];
         }
         if (SyntheticArrayProcCalls.TryGetValue(funcCall.FunctionName, out var arrSynth))
         {
@@ -350,7 +370,7 @@ public class ExpressionEvaluatorVisitor
 
         // 8a. EES fluid metadata predicate: IsIdealGas(Fluid$) -> 1 if ideal gas, 0 otherwise
         if (fnUpper == "ISIDEALGAS" && funcCall.Arguments.Count == 1)
-            return ThermophysicalProperties.IsIdealGasFluid(ExtractIdentifierOrString(funcCall.Arguments[0])) ? 1.0 : 0.0;
+            return ThermophysicalProperties.IdealGasCode(ExtractIdentifierOrString(funcCall.Arguments[0]));
 
         // 8b. User-defined FUNCTION (takes precedence over built-ins, matching EES shadowing rules e.g. ChemEq.EES)
         if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
@@ -381,11 +401,19 @@ public class ExpressionEvaluatorVisitor
         if (fnUpper == "TEMPTC" && funcCall.Arguments.Count == 2)
             return EesHandbookLibraries.TempTC(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), _functionRegistry.UnitSystem);
         if (fnUpper == "FOULINGFACTOR" && funcCall.Arguments.Count >= 1)
-            return EesHandbookLibraries.FoulingFactor(ExtractIdentifierOrString(funcCall.Arguments[0]));
+            return EesHandbookLibraries.FoulingFactor(ExtractIdentifierOrString(funcCall.Arguments[0]), _functionRegistry.UnitSystem);
         if (fnUpper == "EMISSIVITY" && funcCall.Arguments.Count >= 1)
-            return EesHandbookLibraries.Emissivity(ExtractIdentifierOrString(funcCall.Arguments[0]), funcCall.Arguments.Count >= 2 ? Evaluate(funcCall.Arguments[1]) : 300.0);
+{
+            string surface = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            double? t = funcCall.Arguments.Count >= 2 ? Evaluate(funcCall.Arguments[1] is NamedArgNode named ? named.Value : funcCall.Arguments[1]) : null;
+            if (t != null && IncompressibleTables.Find(surface, LookupTables) is { } table
+                && IncompressibleTables.Evaluate("EMISSIVITY", table, ThermophysicalProperties.ToKelvin(t.Value, _functionRegistry.UnitSystem), null) is { } tabulated) return tabulated;
+            return EesHandbookLibraries.Emissivity(surface);
+        }
         if (fnUpper == "FULLER_DIFFUSION" && funcCall.Arguments.Count == 4)
             return EesHandbookLibraries.FullerDiffusion(ExtractIdentifierOrString(funcCall.Arguments[0]), ExtractIdentifierOrString(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
+        if (fnUpper == "NUCLEATE_BOILING" && funcCall.Arguments.Count == 4)
+            return EesHandbookLibraries.NucleateBoiling(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), _functionRegistry.UnitSystem);
         if (fnUpper == "NUCLEATE_BOILING" && funcCall.Arguments.Count == 5)
             return EesHandbookLibraries.NucleateBoilingFlux(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]), Evaluate(funcCall.Arguments[3]), Evaluate(funcCall.Arguments[4]), _functionRegistry.UnitSystem);
         if (fnUpper == "BOILING_CHF" && funcCall.Arguments.Count == 2)
@@ -427,11 +455,13 @@ public class ExpressionEvaluatorVisitor
             return yVal;
         }
 
+        if (TableAndFileFunctions.Contains(fnUpper)) return EvaluateTableOrFileFunction(fnUpper, funcCall.Arguments);
+
         // 10. Lookup / Interpolate / Interpolate2D / Interpolate2DM / Differentiate / NTableRuns / NLookupRows / NLookupCols / TableValue / NRows / LookupCellEmpty / SumLookup
         if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "INTERPOLATE2D" or "INTERPOLATE2DM"
-            or "DIFFERENTIATE" or "NTABLERUNS" or "NLOOKUPROWS" or "NLOOKUPCOLS" or "LOOKUPROW" or "LOOKUPCOL"
-            or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY"
-            or "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
+            or "DIFFERENTIATE" or "NTABLERUNS" or "NLOOKUPROWS" or "NLOOKUPCOLS" or "LOOKUPROW"
+            or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY" or "LOOKUP$ROW" or "NLOOKUPCOLUMNS"
+)
             return EvaluateLookupCall(fnUpper, funcCall);
 
         // 11. Built-in functions (expanding any ArrayRangeNode like MAX(err[1..M]) or SUM(X[1..N]))
@@ -492,6 +522,18 @@ public class ExpressionEvaluatorVisitor
         }
     }
 
+    /// <summary>Functions that this class evaluates itself and that are not in the function registry.</summary>
+    private static readonly HashSet<string> OwnFunctions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "alpha_", "beta_", "c_", "cp_", "E_", "h_", "k_", "mu_", "Pr_", "rho_", "s_", "u_", "v_", "AvgLookup", "Differentiate", "Interpolate", "Interpolate1", "Interpolate2", "Interpolate2D", "Interpolate2DM", "IsIdealGas",
+        "Lookup", "Lookup$Row", "LookupCellEmpty", "LookupRow", "MaxLookup", "MinLookup", "NLookupCols", "NLookupColumns", "NLookupRows", "NRows", "NTableRuns", "RK4",
+        "StringLen", "StringPos", "StringVal", "StrLen", "StrToNum", "SumLookup", "TableValue"
+    };
+
+    /// <summary>False for a call of a function that is defined nowhere.</summary>
+    internal bool Knows(string function) => function.StartsWith("__", StringComparison.Ordinal) || function.EndsWith('$') || OwnFunctions.Contains(function) || TableAndFileFunctions.Contains(function)
+        || _functionRegistry.HasFunction(function) || ThermophysicalProperties.IsPropertyFunction(function) || UserFunctions.ContainsKey(function);
+
     private double EvaluateThermophysicalCall(FunctionCallNode funcCall)
     {
         if (funcCall.Arguments.Count < 1)
@@ -512,7 +554,7 @@ public class ExpressionEvaluatorVisitor
                     $"Thermophysical function '{funcCall.FunctionName}' expects named arguments like T=100, P=101.325 (got '{funcCall.Arguments[i]}').");
             }
         }
-        return ThermophysicalProperties.Evaluate(funcCall.FunctionName, fluid, named, _functionRegistry.UnitSystem);
+        return ThermophysicalProperties.Evaluate(funcCall.FunctionName, fluid, named, _functionRegistry.UnitSystem, LookupTables);
     }
 
     private double EvaluateLookupCall(string fnUpper, FunctionCallNode funcCall)
@@ -522,7 +564,12 @@ public class ExpressionEvaluatorVisitor
             string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
             return LookupTables.GetRowCount(tbl);
         }
-        if (fnUpper == "NLOOKUPCOLS")
+        if (fnUpper == "LOOKUP$ROW")
+        {
+            if (funcCall.Arguments.Count != 3) throw new ArgumentException("Lookup$Row needs a table, a column and a text.");
+            return LookupTables.FindRowByText(ExtractIdentifierOrString(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]), ExtractIdentifierOrString(funcCall.Arguments[2]));
+        }
+        if (fnUpper is "NLOOKUPCOLS" or "NLOOKUPCOLUMNS")
         {
             string tbl = funcCall.Arguments.Count > 0 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup";
             return LookupTables.GetColCount(tbl);
@@ -545,8 +592,9 @@ public class ExpressionEvaluatorVisitor
             {
                 double v1 = Evaluate(na1.Value);
                 double v2 = Evaluate(na2.Value);
-                double xVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v1 : v2;
-                double yVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v2 : v1;
+                bool inOrder = NamedColumn(na1.Name, c1, c2) == c1;
+                double xVal = inOrder ? v1 : v2;
+                double yVal = inOrder ? v2 : v1;
                 return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal, funcCall.Arguments.Count > 6 ? (int)Evaluate(funcCall.Arguments[6]) : 16);
             }
             return LookupTables.Interpolate2D(tbl, zCol, c1, c2, Evaluate(funcCall.Arguments[4]), Evaluate(funcCall.Arguments[5]));
@@ -556,13 +604,6 @@ public class ExpressionEvaluatorVisitor
             if (funcCall.Arguments.Count != 3) throw new ArgumentException("LookupCellEmpty needs a table, a row and a column.");
             // Despite its name, EES defines it as 0 for an empty cell and 1 for a cell with a value.
             return LookupTables.CellHasValue(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2])) ? 1 : 0;
-        }
-        if (fnUpper is "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
-        {
-            string op = fnUpper[..3];
-            string tbl = funcCall.Arguments.Count >= 2 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup 1";
-            string col = funcCall.Arguments.Count >= 2 ? ExtractColumnRef(funcCall.Arguments[1]) : ExtractColumnRef(funcCall.Arguments[0]);
-            return LookupTables.AggregateColumn(tbl, col, op);
         }
         if (fnUpper == "LOOKUPROW" && funcCall.Arguments.Count >= 3)
         {
@@ -580,10 +621,10 @@ public class ExpressionEvaluatorVisitor
         }
         if (fnUpper == "LOOKUP")
         {
-            if (funcCall.Arguments.Count == 2)
-                return LookupTables.Lookup("Lookup", Evaluate(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]));
-            if (funcCall.Arguments.Count == 3)
-                return LookupTables.Lookup(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2]));
+            if (funcCall.Arguments.Count is not (2 or 3)) throw new ArgumentException("Lookup needs a table, a row and a column.");
+            string tbl = funcCall.Arguments.Count == 3 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup 1";
+            double row = Evaluate(funcCall.Arguments[^2]);
+            return IsStringExpr(funcCall.Arguments[^1]) ? LookupTables.Lookup(tbl, row, ExtractColumnRef(funcCall.Arguments[^1])) : LookupTables.Lookup(tbl, row, Evaluate(funcCall.Arguments[^1]));
         }
         if (fnUpper is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE")
         {
@@ -597,7 +638,7 @@ public class ExpressionEvaluatorVisitor
                 double xVal = Evaluate(na4.Value);
                 // Canonical EES: Interpolate('Tbl', 'Col1', 'Col2', Col1=val [, StartRow, EndRow])
                 // The named argument specifies the independent X column; the OTHER column is the dependent Y column!
-                string xCol = string.Equals(na4.Name, colA, StringComparison.OrdinalIgnoreCase) ? colA : colB;
+                string xCol = NamedColumn(na4.Name, colA, colB);
                 string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
                 int? rStart = funcCall.Arguments.Count >= 5 ? (int)Math.Round(Evaluate(funcCall.Arguments[4])) : null;
                 int? rEnd = funcCall.Arguments.Count >= 6 ? (int)Math.Round(Evaluate(funcCall.Arguments[5])) : null;
@@ -610,7 +651,7 @@ public class ExpressionEvaluatorVisitor
                 string colA = ExtractIdentifierOrString(funcCall.Arguments[0]);
                 string colB = ExtractIdentifierOrString(funcCall.Arguments[1]);
                 double xVal = Evaluate(na3.Value);
-                string xCol = string.Equals(na3.Name, colA, StringComparison.OrdinalIgnoreCase) ? colA : colB;
+                string xCol = NamedColumn(na3.Name, colA, colB);
                 string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
                 return deriv
                     ? LookupTables.Differentiate("Lookup 1", yCol, xCol, xVal)
@@ -618,6 +659,14 @@ public class ExpressionEvaluatorVisitor
             }
         }
         throw new ArgumentException($"Invalid arguments to '{funcCall.FunctionName}'.");
+    }
+
+    /// <summary>Which of two columns the independent value of Interpolate names, as in T=300, or X$=300 where X$ holds the name.</summary>
+    private string NamedColumn(string name, string first, string second)
+    {
+        if (_variableStore.HasStringVariable(name)) name = _variableStore.GetStringVariable(name);
+        return name.Equals(first, StringComparison.OrdinalIgnoreCase) ? first : name.Equals(second, StringComparison.OrdinalIgnoreCase) ? second
+            : throw new ArgumentException($"Interpolate has a value for '{name}', which is neither '{first}' nor '{second}'.");
     }
 
     private string ExtractColumnRef(ExpressionNode arg)
@@ -635,10 +684,10 @@ public class ExpressionEvaluatorVisitor
     }
 
     private static bool IsSolidLiquidFunc(string fnUpper) => fnUpper is
-        "RHO_" or "DENSITY_" or "CP_" or "SPECHEAT_" or "K_" or "CONDUCTIVITY_" or
+        "RHO_" or "DENSITY_" or "C_" or "CP_" or "SPECHEAT_" or "K_" or "CONDUCTIVITY_" or
         "MU_" or "VISCOSITY_" or "ALPHA_" or "THERMALDIFFUSIVITY_" or "BETA_" or
         "PR_" or "PRANDTL_" or "V_" or "VOLUME_" or "H_" or "ENTHALPY_" or
-        "S_" or "ENTROPY_" or "E_" or "INTENERGY_";
+        "S_" or "ENTROPY_" or "E_" or "U_" or "INTENERGY_";
 
     private double EvaluateSolidLiquidCall(string fnUpper, FunctionCallNode funcCall)
     {
@@ -647,20 +696,23 @@ public class ExpressionEvaluatorVisitor
         string propName = fnUpper switch
         {
             "RHO_" or "DENSITY_" => "Density",
-            "CP_" or "SPECHEAT_" => "Cp",
+            "C_" or "CP_" or "SPECHEAT_" => "Cp",
             "K_" or "CONDUCTIVITY_" => "Conductivity",
             "MU_" or "VISCOSITY_" => "Viscosity",
-            "ALPHA_" or "THERMALDIFFUSIVITY_" => "ThermalDiffusivity",
-            "BETA_" => "VolExpCoef",
+            "THERMALDIFFUSIVITY_" => "ThermalDiffusivity",
+            "ALPHA_" or "BETA_" => "VolExpCoef",
+            "E_" => "YoungsModulus",
             "PR_" or "PRANDTL_" => "Prandtl",
             "V_" or "VOLUME_" => "Volume",
             "H_" or "ENTHALPY_" => "Enthalpy",
             "S_" or "ENTROPY_" => "Entropy",
-            "E_" or "INTENERGY_" => "IntEnergy",
+            "U_" or "INTENERGY_" => "IntEnergy",
             _ => "Density"
         };
+        if (fnUpper is "U_" or "H_" or "S_" && !ThermophysicalProperties.HasAbsoluteEnergy(mat) && IncompressibleTables.Find(mat, LookupTables) == null) PropertyNotes.Add($"{funcCall.FunctionName}: the energy and entropy of solids and liquids count from 0 C; only differences can be compared with EES.");
         var named = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["T"] = T };
-        return ThermophysicalProperties.Evaluate(propName, mat, named, _functionRegistry.UnitSystem);
+        double value = ThermophysicalProperties.Evaluate(propName, mat, named, _functionRegistry.UnitSystem, LookupTables);
+        return fnUpper == "ALPHA_" ? value / 3 : value;     // EES's alpha_ is the linear expansion coefficient
     }
 
     // --- Procedural execution for user FUNCTION and PROCEDURE bodies ---
@@ -727,6 +779,14 @@ public class ExpressionEvaluatorVisitor
 
     public double ExecuteUserFunction(FunctionDefNode fn, IReadOnlyList<ExpressionNode> argExprs)
     {
+        var store = ExecuteUserFunctionToStore(fn, argExprs);
+        if (!store.HasVariable(fn.Name))
+            throw new InvalidOperationException($"Function '{fn.Name}' completed without assigning a return value to '{fn.Name}'.");
+        return store.GetVariable(fn.Name);
+    }
+
+    private VariableStore ExecuteUserFunctionToStore(FunctionDefNode fn, IReadOnlyList<ExpressionNode> argExprs)
+    {
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
@@ -738,11 +798,8 @@ public class ExpressionEvaluatorVisitor
             BindFormalArgument(localStore, fn.Parameters[i], argExprs[i]);
 
         var localEval = CreateChildEvaluator(localStore);
-        localEval.ExecuteProceduralBlock(fn.Body);
-
-        if (!localStore.HasVariable(fn.Name))
-            throw new InvalidOperationException($"Function '{fn.Name}' completed without assigning a return value to '{fn.Name}'.");
-        return localStore.GetVariable(fn.Name);
+        localEval.RunBody(fn.Body);
+        return localStore;
     }
 
     private VariableStore ExecuteUserProcedureToStore(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
@@ -778,7 +835,7 @@ public class ExpressionEvaluatorVisitor
             BindFormalArgument(localStore, proc.Inputs[i], inputExprs[i]);
 
         var localEval = CreateChildEvaluator(localStore);
-        localEval.ExecuteProceduralBlock(proc.Body);
+        localEval.RunBody(proc.Body);
 
         if (maxCalls > 0)
         {
@@ -787,6 +844,36 @@ public class ExpressionEvaluatorVisitor
         }
         return localStore;
     }
+
+    private readonly Dictionary<(ProcedureDefNode, string), double[]> _callResults = new();
+    private bool? _procedureResultsDependOnInputsOnly;
+
+    /// <summary>
+    /// The outputs of a CALL are separate equations. This keeps the outputs of recent calls, so that reading six of them, or changing a
+    /// variable the CALL does not depend on, does not run the procedure again.
+    /// </summary>
+    private double[] CallOnce(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputs)
+    {
+        _procedureResultsDependOnInputsOnly ??= !UserProcedures.Values.Select(p => p.Body).Concat(UserFunctions.Values.Select(f => f.Body)).Any(HasSideEffects);
+        if (_procedureResultsDependOnInputsOnly == false || PropertyNotes.Collecting || inputs.Any(a => a is ArrayRangeNode)) return ExecuteUserProcedure(proc, inputs);
+        string key = string.Join("|", inputs.Select((a, i) => i < proc.Inputs.Count && proc.Inputs[i].EndsWith('$') ? EvaluateString(a) : BitConverter.DoubleToInt64Bits(Evaluate(a)).ToString("X")));
+        if (_callResults.TryGetValue((proc, key), out var known)) return known;
+        if (_callResults.Count >= 256) _callResults.Clear();
+        return _callResults[(proc, key)] = ExecuteUserProcedure(proc, inputs);
+    }
+
+    /// <summary>True for a body that reads $Common variables or writes to a table.</summary>
+    private static bool HasSideEffects(List<StatementNode> body) => body.Any(s => s switch
+    {
+        DirectiveNode d => d.Text.TrimStart().StartsWith("$Common", StringComparison.OrdinalIgnoreCase),
+        LookupAssignNode => true,
+        IfStatementNode i => HasSideEffects(i.ThenBody) || HasSideEffects(i.ElseBody),
+        RepeatUntilNode r => HasSideEffects(r.Body),
+        DuplicateNode d => HasSideEffects(d.Body),
+        CaseStatementNode c => c.Branches.Any(b => HasSideEffects(b.Body)),
+        LabeledStatementNode l => HasSideEffects(new List<StatementNode> { l.Statement }),
+        _ => false
+    });
 
     public double[] ExecuteUserProcedure(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
     {
@@ -821,7 +908,7 @@ public class ExpressionEvaluatorVisitor
             localStore.SetVariable(proc.Inputs[i], inputVals[i]);
 
         var localEval = CreateChildEvaluator(localStore);
-        localEval.ExecuteProceduralBlock(proc.Body);
+        localEval.RunBody(proc.Body);
 
         var outputs = new double[proc.Outputs.Count];
         for (int i = 0; i < proc.Outputs.Count; i++)
@@ -839,14 +926,39 @@ public class ExpressionEvaluatorVisitor
         {
             Cancellation = Cancellation,
             LookupTables = LookupTables,
-            BaseDirectory = BaseDirectory
+            BaseDirectory = BaseDirectory,
+            UserFunctions = UserFunctions,
+            UserProcedures = UserProcedures
         };
-        foreach (var kvp in UserFunctions) child.UserFunctions[kvp.Key] = kvp.Value;
-        foreach (var kvp in UserProcedures) child.UserProcedures[kvp.Key] = kvp.Value;
         return child;
     }
 
+    /// <summary>Runs a FUNCTION or PROCEDURE body. A $UnitSystem in it applies to that body only; without one the caller's units apply.</summary>
+    private void RunBody(List<StatementNode> body)
+    {
+        var directives = body.OfType<DirectiveNode>().Where(d => d.Text.TrimStart().StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (directives.Count == 0) { ExecuteProceduralBlock(body); return; }
+        var callers = _functionRegistry.UnitSystem;
+        var own = callers.Copy();
+        foreach (var d in directives) own.ApplyDirective(d.Text.Trim());
+        _functionRegistry.UnitSystem = _variableStore.UnitSystem = own;
+        try { ExecuteProceduralBlock(body); }
+        finally { _functionRegistry.UnitSystem = callers; }
+    }
+
     private void ExecuteProceduralBlock(List<StatementNode> statements)
+    {
+        int? unresolved = ExecuteBlock(statements);
+        if (unresolved is { } label && label != ReturnFromBody) throw new InvalidOperationException($"GOTO target label {label} not found.");
+    }
+
+    private const int ReturnFromBody = int.MinValue;
+
+    /// <summary>
+    /// Runs a block of a FUNCTION or PROCEDURE body. The result is null when it ran to its end, <see cref="ReturnFromBody"/> after a RETURN,
+    /// or the label of a GOTO that points outside the block; the enclosing block deals with it.
+    /// </summary>
+    private int? ExecuteBlock(List<StatementNode> statements)
     {
         // Flatten labeled statements and build label jump table
         var flat = new List<StatementNode>();
@@ -866,6 +978,17 @@ public class ExpressionEvaluatorVisitor
 
         int pc = 0;
         int guard = 0;
+        int? leave = null;
+
+        // Runs an inner block and moves on: to the next statement, or to the label of its GOTO. False when this block must be left as well.
+        bool Continue(List<StatementNode>? inner)
+        {
+            leave = inner == null ? null : ExecuteBlock(inner);
+            if (leave == null) { pc++; return true; }
+            if (leave == ReturnFromBody || !labels.TryGetValue(leave.Value, out int target)) return false;
+            pc = target;
+            return true;
+        }
         const int MaxSteps = 100_000;
 
         while (pc < flat.Count)
@@ -945,9 +1068,7 @@ public class ExpressionEvaluatorVisitor
                             break;
                         }
                     }
-                    if (matchedBody != null && matchedBody.Count > 0)
-                        ExecuteProceduralBlock(matchedBody);
-                    pc++;
+                    if (!Continue(matchedBody)) return leave;
                     break;
                 }
 
@@ -975,60 +1096,50 @@ public class ExpressionEvaluatorVisitor
 
                 case IfStatementNode ifStmt:
                 {
-                    var branch = EvaluateCondition(ifStmt.Condition) ? ifStmt.ThenBody : ifStmt.ElseBody;
-                    if (branch.Count == 1 && branch[0] is GotoStatementNode g && labels.TryGetValue(g.TargetLabel, out int tgt))
-                    {
-                        pc = tgt;
-                    }
-                    else if (branch.Count == 1 && branch[0] is ReturnStatementNode)
-                    {
-                        return;
-                    }
-                    else
-                    {
-                        ExecuteProceduralBlock(branch);
-                        pc++;
-                    }
+                    if (!Continue(EvaluateCondition(ifStmt.Condition) ? ifStmt.ThenBody : ifStmt.ElseBody)) return leave;
                     break;
                 }
 
                 case RepeatUntilNode rep:
                 {
-                    int repGuard = 0;
+                    int repGuard = 0, here = pc;
                     do
                     {
                         if (++repGuard > MaxSteps)
                             throw new InvalidOperationException("Infinite REPEAT..UNTIL loop detected.");
-                        ExecuteProceduralBlock(rep.Body);
+                        if (!Continue(rep.Body)) return leave;
+                        if (pc != here + 1) break;       // a GOTO left the loop
+                        pc = here;
                         Cancellation.ThrowIfCancellationRequested();
                     } while (!EvaluateCondition(rep.Condition));
-                    pc++;
+                    if (pc == here) pc++;
                     break;
                 }
 
                 case DuplicateNode dup:
                 {
                     int start = (int)Math.Round(Evaluate(dup.Start));
-                    int end = (int)Math.Round(Evaluate(dup.End));
+                    int end = (int)Math.Round(Evaluate(dup.End)), here = pc;
                     for (int i = start; i <= end; i++)
                     {
                         _variableStore.SetVariable(dup.IndexVar, i);
-                        ExecuteProceduralBlock(dup.Body);
+                        if (!Continue(dup.Body)) return leave;
+                        if (pc != here + 1) break;
+                        pc = here;
                     }
-                    pc++;
+                    if (pc == here) pc++;
                     break;
                 }
 
                 case GotoStatementNode go:
                 {
-                    if (!labels.TryGetValue(go.TargetLabel, out int targetPc))
-                        throw new InvalidOperationException($"GOTO target label {go.TargetLabel} not found.");
+                    if (!labels.TryGetValue(go.TargetLabel, out int targetPc)) return go.TargetLabel;
                     pc = targetPc;
                     break;
                 }
 
                 case ReturnStatementNode:
-                    return;
+                    return ReturnFromBody;
 
                 case CallStatementNode call:
                 {
@@ -1042,25 +1153,62 @@ public class ExpressionEvaluatorVisitor
                     break;
             }
         }
+        return null;
+    }
+
+    /// <summary>
+    /// The text of CALL ERROR and CALL WARNING. A format such as XXXF3 (fixed), XXXE4 (exponential) or XXXA3 (automatic) in the text stands
+    /// for the value of the second argument.
+    /// </summary>
+    private string UserMessage(IReadOnlyList<ExpressionNode> args, string fallback)
+    {
+        if (args.Count == 0) return fallback;
+        if (!IsStringExpr(args[0])) return $"{fallback} Value: {Evaluate(args[0]).ToString("G6", CultureInfo.InvariantCulture)}";
+        string text = EvaluateString(args[0]).Replace("||", "\n");
+        if (args.Count == 1) return text;
+        return System.Text.RegularExpressions.Regex.Replace(text, @"XXX(?:([AEF])(\d+)|\$)?", m =>
+        {
+            if (IsStringExpr(args[1])) return EvaluateString(args[1]);
+            double value = Evaluate(args[1]);
+            string format = m.Groups[1].Value.ToUpperInvariant() switch { "F" => "F" + m.Groups[2].Value, "E" => "E" + m.Groups[2].Value, _ => "G6" };
+            return value.ToString(format, CultureInfo.InvariantCulture);
+        }, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
 
     private void ExecuteProceduralCall(CallStatementNode call)
     {
         if (string.Equals(call.TargetName, "ERROR", StringComparison.OrdinalIgnoreCase))
+            throw new EesUserAbortException(UserMessage(call.Inputs, "Calculations halted by CALL ERROR."));
+        if (string.Equals(call.TargetName, "WARNING", StringComparison.OrdinalIgnoreCase))
         {
-            string msg = "Calculations halted by CALL ERROR.";
-            if (call.Inputs.Count == 1)
+            PropertyNotes.Add("Warning from the model: " + UserMessage(call.Inputs, "a parameter is out of range."));     // shown when it still holds at the solution
+            return;
+        }
+
+        if (UserProcedures.TryGetValue(call.TargetName, out var proc))
+        {
+            var results = ExecuteUserProcedureToStore(proc, call.Inputs);
+            for (int i = 0; i < Math.Min(proc.Outputs.Count, call.Outputs.Count); i++)
             {
-                double val = Evaluate(call.Inputs[0]);
-                msg = $"Calculations halted: parameter out of range ({val:G6}).";
+                string formal = proc.Outputs[i];
+                if (formal.EndsWith('$'))
+                {
+                    if (call.Outputs[i] is VariableNode text && results.HasStringVariable(formal)) _variableStore.SetStringVariable(text.Name, results.GetStringVariable(formal));
+                    continue;
+                }
+                if (!results.HasVariable(formal)) throw new InvalidOperationException($"Procedure '{proc.Name}' did not assign output '{formal}'.");
+                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, results.GetVariable(formal));
+                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), results.GetVariable(formal));
             }
-            else if (call.Inputs.Count >= 2)
-            {
-                string tpl = EvaluateString(call.Inputs[0]);
-                double val = Evaluate(call.Inputs[1]);
-                msg = tpl.Replace("XXX", val.ToString("G6", CultureInfo.InvariantCulture));
-            }
-            throw new EesUserAbortException(msg);
+            return;
+        }
+
+        if (PropertyProcedures.Expand(call) is { } properties)
+        {
+            var values = properties.Select(p => (p.Output, Value: Evaluate(p.Property))).ToList();
+            foreach (var (output, value) in values)
+                _variableStore.SetVariable(output is ArrayAccessNode a ? ResolveArrayName(a) : ((VariableNode)output).Name, value);
+            return;
         }
 
         if (string.Equals(call.TargetName, "NASA", StringComparison.OrdinalIgnoreCase) && call.Inputs.Count >= 2)
@@ -1100,18 +1248,7 @@ public class ExpressionEvaluatorVisitor
             return;
         }
 
-        if (UserProcedures.TryGetValue(call.TargetName, out var proc))
-        {
-            double[] outVals = ExecuteUserProcedure(proc, call.Inputs);
-            for (int i = 0; i < Math.Min(outVals.Length, call.Outputs.Count); i++)
-            {
-                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outVals[i]);
-                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outVals[i]);
-            }
-            return;
-        }
-
-        throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined.");
+        throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined. If it is part of an EES library, {UserlibLoader.Hint}");
     }
 
     internal static readonly Dictionary<string, (int MinInputs, int MaxOutputs, string[] ParamNames)> BuiltinProcedureSpecs =
@@ -1127,15 +1264,12 @@ public class ExpressionEvaluatorVisitor
             ["FC_Plate_Vertical"]      = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "L" }),
             ["FC_Plate_Horizontal"]    = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "L" }),
             ["FC_Cylinder"]            = (5, 3, new[] { "Fluid$", "T_s", "T_inf", "P", "D" }),
-            ["Tube_Bank_Flow"]         = (10, 4, new[] { "Fluid$", "T_i", "T_s", "P", "V_max", "D", "S_T", "S_L", "N_L", "Aligned$" }),
-            ["PipeDimensions"]         = (2, 3, new[] { "NPS$", "Schedule$" }),
+            ["Tube_Bank_Flow"]         = (10, 3, new[] { "Fluid$", "T_i", "T_s", "P", "V_max", "D", "S_T", "S_L", "N_L", "Aligned$" }),
+            ["PipeDimensions"]         = (2, 4, new[] { "Size", "Schedule$" }),
             ["Inertia_Rect"]           = (2, 4, new[] { "b", "h" }),
             ["Inertia_Circle"]         = (1, 4, new[] { "D" }),
             ["Inertia_HollowCircle"]   = (2, 4, new[] { "D_o", "D_i" }),
             ["Inertia_IBeam"]          = (4, 4, new[] { "b", "h", "t_f", "t_w" }),
-            ["CHX_geom_finned_tube"]   = (1, 7, new[] { "HX$" }),
-            ["CHX_h_finned_tube"]      = (6, 1, new[] { "HX$", "m_dot", "A_fr", "Fluid$", "T", "P" }),
-            ["CHX_DELTAp_finned_tube"] = (8, 1, new[] { "HX$", "m_dot", "A_fr", "L", "Fluid$", "T_in", "T_out", "P" }),
             ["PYTHON"]                 = (1, 16, new[] { "Script$" })
         };
 
@@ -1145,20 +1279,6 @@ public class ExpressionEvaluatorVisitor
         var u = _functionRegistry.UnitSystem;
         switch (key)
         {
-            case "CHX_GEOM_FINNED_TUBE" when inputs.Count >= 1:
-                outputs = EesHandbookLibraries.ChxGeomFinnedTube(ExtractIdentifierOrString(inputs[0]));
-                return true;
-            case "CHX_H_FINNED_TUBE" when inputs.Count >= 6:
-                outputs = EesHandbookLibraries.ChxHFinnedTube(
-                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
-                    ExtractIdentifierOrString(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]), u);
-                return true;
-            case "CHX_DELTAP_FINNED_TUBE" when inputs.Count >= 8:
-                outputs = EesHandbookLibraries.ChxDeltaPFinnedTube(
-                    ExtractIdentifierOrString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
-                    Evaluate(inputs[3]), ExtractIdentifierOrString(inputs[4]),
-                    Evaluate(inputs[5]), Evaluate(inputs[6]), Evaluate(inputs[7]), u);
-                return true;
             case "PYTHON" when inputs.Count >= 1:
             {
                 string script = ExtractIdentifierOrString(inputs[0]);
@@ -1233,8 +1353,8 @@ public class ExpressionEvaluatorVisitor
                     ExtractIdentifierOrString(inputs[9]), u);
                 return true;
             case "PIPEDIMENSIONS" when inputs.Count >= 2:
-                outputs = EesHandbookLibraries.PipeDimensions(
-                    ExtractIdentifierOrString(inputs[0]), ExtractIdentifierOrString(inputs[1]), u);
+                bool text = inputs[0] is StringLiteralNode || inputs[0] is VariableNode size && _variableStore.HasStringVariable(size.Name);
+                outputs = EesHandbookLibraries.PipeDimensions(text ? EvaluateString(inputs[0]) : null, text ? 0 : Evaluate(inputs[0]), ExtractIdentifierOrString(inputs[1]), u);
                 return true;
             case "INERTIA_RECT" when inputs.Count >= 2:
                 outputs = EesHandbookLibraries.InertiaRect(Evaluate(inputs[0]), Evaluate(inputs[1]));

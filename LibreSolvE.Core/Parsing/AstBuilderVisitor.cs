@@ -293,6 +293,9 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitParenCond([NotNull] EesParser.ParenCondContext context)
         => Visit(context.condition());
 
+    public override AstNode VisitValueCond([NotNull] EesParser.ValueCondContext context)
+        => Visit(context.expression());
+
     public override AstNode VisitRelCond([NotNull] EesParser.RelCondContext context)
     {
         var left = (ExpressionNode)Visit(context.left);
@@ -459,6 +462,16 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     {
         string fnName = context.fname.Text;
         var args = ExtractArgList(context.callArgList());
+        // Names of substances and surfaces may stand without quotes: Emissivity(Copper_Polished, T=300), Enthalpy(C8H18,isooctane, T=300)
+        if (args.Count > 0 && args[0] is VariableNode name && !name.Name.EndsWith('$'))
+        {
+            if (fnName.Equals("Emissivity", StringComparison.OrdinalIgnoreCase)) args[0] = WithLine(new StringLiteralNode(name.Name), context);
+            else if (args.Count > 1 && args[1] is VariableNode isomer && Properties.ThermophysicalProperties.IsPropertyFunction(fnName))
+            {
+                args[0] = WithLine(new StringLiteralNode($"{name.Name},{isomer.Name}"), context);
+                args.RemoveAt(1);
+            }
+        }
         return WithLine(new FunctionCallNode(fnName, args), context);
     }
 

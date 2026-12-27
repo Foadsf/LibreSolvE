@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.Properties;
@@ -49,9 +50,11 @@ public static class ThermophysicalProperties
         // Saturation & phase change
         "T_sat", "P_sat", "Enthalpy_vaporization", "Enthalpy_fusion",
         // Fluid constants & thermochemistry (JANAF)
-        "MolarMass", "T_crit", "P_crit", "V_crit", "T_triple", "P_triple", "T_nbp", "NormalBoilingPt", "FreezingPt", "AcentricFactor",
+        "MolarMass", "MolarMass_Soln", "T_crit", "P_crit", "V_crit", "T_triple", "P_triple", "T_nbp", "NormalBoilingPt", "FreezingPt", "AcentricFactor",
         "Enthalpy_formation", "Enthalpy_JANAF", "Entropy_JANAF",
         "HigherHeatingValue", "HHV", "LowerHeatingValue", "LHV",
+        // Solids
+        "Debye_T", "Dipole", "IntK", "Electrical_Resistivity", "HenryConstant_Water", "LinearExpCoef", "TotalThermalExp", "YoungsModulus", "PoissonsRatio", "UltimateStress", "YieldStress", "ElectricalResistivity",
         // Psychrometrics
         "HumRat", "RelHum", "DewPoint", "WetBulb"
     };
@@ -62,7 +65,7 @@ public static class ThermophysicalProperties
 
     private static readonly Dictionary<string, string[]> FluidCatalogBacking = new()
     {
-        ["Water / Steam (IAPWS-IF97)"] = new[] { "Water", "Steam", "Steam_IAPWS", "Steam_NBS", "H2O" },
+        ["Water / Steam (IAPWS-95)"] = new[] { "Water", "Steam", "Steam_IAPWS", "Steam_NBS", "H2O" },
         ["Binary Absorption Mixtures"] = new[] { "NH3H2O", "LiBrH2O" },
         ["Psychrometrics (ASHRAE)"] = new[] { "AirH2O" },
         ["Refrigerants & HFOs"] = new[]
@@ -81,16 +84,10 @@ public static class ThermophysicalProperties
             "Air", "N2", "O2", "H2", "He", "Ar", "Ne", "CH4", "C2H6", "C3H8",
             "C4H10", "C8H18", "CO", "CO2_ig", "H2O_ig", "NO", "NO2", "SO2", "H2S"
         },
-        ["Incompressible Oils, Brines & Molten Salts"] = new[]
+        ["Molten salts and oils (approximate data)"] = new[]
         {
-            "Water_liq", "EngineOil", "Engine_Oil_10W", "Engine_Oil_20W", "Glycerin",
-            "Therminol_VP1", "Therminol_55", "Therminol_66", "Therminol_LT",
-            "Dowtherm_A", "Dowtherm_G", "Dowtherm_J", "Syltherm_800", "Syltherm_XLT",
-            "Marlotherm_SH", "Paratherm_HE", "Fluorinert_FC72",
-            "EG_50", "EG_30", "PG_50", "PG_30", "NaCl_20",
-            "LiBr_50", "LiCl_30", "CaCl2_20", "MgCl2_20", "K2CO3_30",
-            "EA_30", "MA_30", "GLYC_40", "NH3W_20",
-            "SolarSalt", "HITEC_Salt", "FLiNaK", "LiquidSodium", "Mercury"
+            "Water_liq", "Engine_Oil_10W", "Engine_Oil_20W", "Therminol_55", "Therminol_LT", "Dowtherm_G", "Marlotherm_SH", "Fluorinert_FC72",
+            "SolarSalt", "HITEC_Salt", "FLiNaK"
         },
         ["Engineering Solids, Building Materials & Insulations"] = new[]
         {
@@ -123,10 +120,16 @@ public static class ThermophysicalProperties
     {
         string fluid = CanonicalFluid(fluidName);
         if (fluid == "AIRH2O") return "psychrometric";
-        if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "brine/incompressible" : "incompressible";
+        string given = fluidName.Trim().Trim('\'', '"').ToUpperInvariant();
+        if (given.Length <= 2 && IncompressibleLibrary.TryGet(given, out var abbreviated, out _) && abbreviated.IsSolution) return "brine";       // PG is EES's brine, PropyleneGlycol the pure fluid
+        if (!RealFluidLibrary.TryGet(fluid, out _) && IncompressibleLibrary.TryGet(fluid, out var liquid, out _)) return liquid.IsSolution ? "brine" : "incompressible";
+        if (SolidData.ContainsKey(fluid)) return "incompressible";
         if (RealFluidLibrary.TryGet(fluid, out _)) return "real";
         return fluid is "NH3H2O" or "LIBRH2O" ? "mixture" : IdealGas.TryGet(fluid, out _) ? "ideal" : throw UnknownFluid(fluidName);
     }
+
+    /// <summary>EES's IsIdealGas: 1 for an ideal gas, 0 for a real fluid, -1 for a solid or incompressible liquid, -2 for a brine.</summary>
+    public static double IdealGasCode(string fluidName) => GetFluidTypeString(fluidName) switch { "ideal" or "psychrometric" => 1, "brine" => -2, "incompressible" => -1, _ => 0 };
 
     public static string EvaluatePhaseString(
         string fluidName,
@@ -135,13 +138,16 @@ public static class ThermophysicalProperties
     {
         string fluid = CanonicalFluid(fluidName);
         if (fluid == "AIRH2O") return "moist air";
-        if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "incompressible liquid" : "solid";
+        if (IncompressibleLibrary.TryGet(fluid, out _, out _) && !RealFluidLibrary.TryGet(fluid, out _)) return "incompressible liquid";
+        if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "incompressible liquid" : "incompressible solid";
         if (!RealFluidLibrary.TryGet(fluid, out _) && IdealGas.TryGet(fluid, out var gas))
             return gas.Name.Contains('(') ? "condensed phase (NASA CEA)" : "ideal gas";
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
         var state = SolveFluidState(fluid, si);
-        return ClassifyPhase(fluid, state);
+        if (!RealFluidLibrary.TryGet(fluid, out _)) return "ideal gas";
+        if (state.Quality is >= 0 and <= 1) return "saturated";
+        return state.T >= GetTCrit(fluid) ? "supercritical" : state.Quality < 0 || state.P > GetPCrit(fluid) ? "liquid" : "superheated";
     }
 
     public static PropertySnapshot GetFullStateSnapshot(
@@ -169,23 +175,21 @@ public static class ThermophysicalProperties
                 rh, 343.0, 1.0, 1.4, mu, mu / Math.Max(1e-9, d), k, k / Math.Max(1e-9, d * cp * 1000.0), pr, 0.0, 1.0 / ToKelvin(t, units), 0.0);
         }
 
-        if (SolidData.TryGetValue(fluid, out var sol))
+        SolidData.TryGetValue(fluid, out var sol);
+        var known = LiquidFor(fluidName, fluid, namedInputs, out double fraction);
+        if (sol != null || known != null)
         {
-            double tK = namedInputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
-            double rho = sol.DensityAt(tK);
-            double cp = sol.CpAt(tK);
-            double k = sol.ConductivityAt(tK);
-            double mu = sol.ViscosityAt(tK);
-            double h = sol.EnthalpyAt(tK);
-            double s = sol.EntropyAt(tK);
+            var state = known != null ? StateOf(known, RequiredTemperature(known.Name, namedInputs, units), fraction) : StateOf(fluid, sol!, RequiredTemperature(fluid, namedInputs, units));
+            bool isLiquid = known != null || sol!.IsLiquid;
+            var (tK, rho, cp, k, mu, expansion, h, s, molarMass) = state;
             return new PropertySnapshot(
-                fluidName, sol.IsLiquid ? "Incompressible Liquid" : "Solid",
-                sol.IsLiquid ? "incompressible liquid" : "solid",
+                fluidName, isLiquid ? "Incompressible Liquid" : "Solid",
+                isLiquid ? "incompressible liquid" : "solid",
                 FromKelvin(tK, units), namedInputs.TryGetValue("P", out double pVal) ? pVal : FromPa(101325.0, units),
-                FromM3PerKg(1.0 / rho, units, sol.MolarMass), FromKgPerM3(rho, units, sol.MolarMass),
-                FromJPerKg(h, units, sol.MolarMass), FromJPerKg(h, units, sol.MolarMass),
-                FromJPerKgK(s, units, sol.MolarMass), FromJPerKgK(cp, units, sol.MolarMass), FromJPerKgK(cp, units, sol.MolarMass),
-                -100.0, 0.0, 0.0, 1.0, mu, mu / rho, k, k / (rho * cp), mu > 0 ? cp * mu / k : 0.0, 0.0, sol.Beta, 0.0);
+                FromM3PerKg(1.0 / rho, units, molarMass), FromKgPerM3(rho, units, molarMass),
+                FromJPerKg(h, units, molarMass), FromJPerKg(h, units, molarMass),
+                FromJPerKgK(s, units, molarMass), FromJPerKgK(cp, units, molarMass), FromJPerKgK(cp, units, molarMass),
+                -100.0, 0.0, 0.0, 1.0, mu, mu / rho, k, k / (rho * cp), mu > 0 ? cp * mu / k : 0.0, 0.0, expansion, 0.0);
         }
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
@@ -218,10 +222,34 @@ public static class ThermophysicalProperties
         string propertyName,
         string fluidName,
         Dictionary<string, double> namedInputs,
-        UnitSystemConfig units)
+        UnitSystemConfig units,
+        Analysis.LookupTableStore? tables = null)
     {
-        double value = EvaluateCore(propertyName, fluidName, namedInputs, units);
+        double value = FromTables(propertyName, fluidName, namedInputs, units, tables) ?? EvaluateCore(propertyName, fluidName, namedInputs, units);
         return FromSI(propertyName.Trim().ToUpperInvariant(), value, units);
+    }
+
+    /// <summary>The property of a solid or an incompressible liquid from the tables of the user library, if they have it.</summary>
+    private static double? FromTables(string propertyName, string fluidName, Dictionary<string, double> inputs, UnitSystemConfig units, Analysis.LookupTableStore? tables)
+    {
+        if (tables?.Fallback == null || inputs.ContainsKey("C") || inputs.Keys.Any(k => !k.Equals("T", StringComparison.OrdinalIgnoreCase) && !k.Equals("P", StringComparison.OrdinalIgnoreCase))) return null;
+        string fluid = CanonicalFluid(fluidName ?? "");
+        if (fluid is "AIRH2O" or "NH3H2O" or "LIBRH2O" || RealFluidLibrary.TryGet(fluid, out _)) return null;
+        if (IncompressibleTables.Find(fluidName!, tables) is not { } table) return null;
+        string prop = propertyName.Trim().ToUpperInvariant() switch { "SPECHEAT" => "CP", "HHV" => "HIGHERHEATINGVALUE", "LHV" => "LOWERHEATINGVALUE", "ELECTRICAL_RESISTIVITY" => "ELECTRICALRESISTIVITY", var p => p };
+        if (IncompressibleTables.Evaluate(prop, table, inputs.TryGetValue("T", out double t) ? ToKelvin(t, units) : null, inputs.TryGetValue("P", out double pressure) ? ToPa(pressure, units) : null) is not { } si) return null;
+        double MolarMass() => units.MassBasis != "molar" ? 1 : IncompressibleTables.Evaluate("MOLARMASS", table, null, null) ?? throw new NotSupportedException($"The molar mass of {fluidName} is not known.");
+        return prop switch
+        {
+            "FREEZINGPT" or "NORMALBOILINGPT" or "T_NBP" or "T_CRIT" => FromKelvin(si, units),
+            "DEBYE_T" => units.IsSI ? si : 1.8 * si,
+            "P_CRIT" or "P_SAT" => FromPa(si, units),
+            "DENSITY" => FromKgPerM3(si, units, MolarMass()),
+            "VOLUME" => FromM3PerKg(si, units, MolarMass()),
+            "CP" or "CV" or "ENTROPY" => FromJPerKgK(si, units, MolarMass()),
+            "ENTHALPY" or "INTENERGY" or "ENTHALPY_FUSION" or "ENTHALPY_VAPORIZATION" or "ENTHALPY_FORMATION" or "HIGHERHEATINGVALUE" or "LOWERHEATINGVALUE" => FromJPerKg(si, units, MolarMass()),
+            _ => si
+        };
     }
 
     private static double FromSI(string property, double value, UnitSystemConfig units)
@@ -238,7 +266,11 @@ public static class ThermophysicalProperties
             "KINEMATICVISCOSITY" or "THERMALDIFFUSIVITY" => value * 3600 / (foot * foot),        // ft^2/hr
             "SOUNDSPEED" => value / foot,                                                        // ft/s
             "SURFACETENSION" => value * foot / 4.4482216152605,                                  // lb_f/ft
-            "VOLEXPCOEF" => value / 1.8,                                                         // 1/F
+            "VOLEXPCOEF" or "LINEAREXPCOEF" => value / 1.8,                                      // 1/F
+            "YOUNGSMODULUS" => value * 145.0377377,                                              // GPa to ksi
+            "ULTIMATESTRESS" or "YIELDSTRESS" => value * 0.1450377377,                           // MPa to ksi
+            "INTK" => value * 3600 * foot / btu,                                                 // Btu/hr-ft
+            "ELECTRICALRESISTIVITY" or "ELECTRICAL_RESISTIVITY" => value / foot,                                             // ohm-ft
             _ => value
         };
     }
@@ -251,38 +283,25 @@ public static class ThermophysicalProperties
     {
         string prop = propertyName.Trim().ToUpperInvariant();
         if (prop == "SPECHEAT") prop = "CP";
+        if (prop == "ELECTRICAL_RESISTIVITY") prop = "ELECTRICALRESISTIVITY";
         if (prop == "HHV") prop = "HIGHERHEATINGVALUE";
         if (prop == "LHV") prop = "LOWERHEATINGVALUE";
 
         string rawFluidTrim = (fluidName ?? "").Trim().Trim('\'', '"');
         string fluid = CanonicalFluid(rawFluidTrim);
 
-        // EES Aqueous Glycol / Brine Concentration Support: e.g. Density(EG, T=323 [K], C=20 [%])
-        if (rawFluidTrim.Equals("EG", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("PG", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("EthyleneGlycol", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("PropyleneGlycol", StringComparison.OrdinalIgnoreCase))
+        if (LiquidFor(rawFluidTrim, fluid, namedInputs, out double fraction) is { } liquid)
         {
-            double concPct = namedInputs.TryGetValue("C", out double cv) ? cv : (namedInputs.TryGetValue("c", out double cv2) ? cv2 : 50.0);
-            if (concPct <= 1.0 && concPct > 0.0) concPct *= 100.0;
-            double frac50 = Math.Clamp(concPct / 50.0, 0.0, 1.4);
-            var wModel = SolidData["WATER_LIQ"];
-            var gModel = rawFluidTrim.StartsWith("P", StringComparison.OrdinalIgnoreCase) ? SolidData["PG_50"] : SolidData["EG_50"];
-            var blend = new SolidLiquidModel(
-                true,
-                wModel.MolarMass + frac50 * (gModel.MolarMass - wModel.MolarMass),
-                wModel.Rho0 + frac50 * (gModel.Rho0 - wModel.Rho0),
-                wModel.DRhoDt + frac50 * (gModel.DRhoDt - wModel.DRhoDt),
-                wModel.Cp0 + frac50 * (gModel.Cp0 - wModel.Cp0),
-                wModel.DCpDt + frac50 * (gModel.DCpDt - wModel.DCpDt),
-                wModel.K0 + frac50 * (gModel.K0 - wModel.K0),
-                wModel.DKDt + frac50 * (gModel.DKDt - wModel.DKDt),
-                wModel.Mu0 * Math.Pow(gModel.Mu0 / wModel.Mu0, frac50),
-                wModel.MuB + frac50 * (gModel.MuB - wModel.MuB),
-                wModel.Beta + frac50 * (gModel.Beta - wModel.Beta));
-            return EvaluateSolid(prop, blend, namedInputs, units);
+            if (prop == "FREEZINGPT") return FromKelvin(liquid.FreezingPoint(fraction), units);
+            if (prop is "MOLARMASS" or "MOLARMASS_SOLN") return liquid.MolarMass(fraction) is > 0 and var m ? m : throw new NotSupportedException($"The molar mass of {liquid.Name} is not known.");
+            if (prop is "NORMALBOILINGPT" or "T_NBP" or "T_CRIT" or "P_CRIT" or "V_CRIT" or "ENTHALPY_FORMATION" or "HIGHERHEATINGVALUE" or "LOWERHEATINGVALUE" or "ENTHALPY_FUSION")
+                throw new NotSupportedException($"{propertyName} is not known for {liquid.Name}.");
+            return EvaluateCondensed(prop, StateOf(liquid, RequiredTemperature(liquid.Name, namedInputs, units), fraction), units);
         }
 
+        if (prop == "HENRYCONSTANT_WATER") return FromPa(HenryConstant(fluid, RequiredTemperature("Henry's law", namedInputs, units)), units);
+        if (prop is "DIPOLE" or "DEBYE_T" or "INTK")
+            throw new NotSupportedException($"LSE has no {propertyName} data for {fluidName}. EES keeps it in the tables of its Incompressible library; {UserlibLoader.Hint}");
         double mm = GetMolarMass(fluid);
 
         // Constant fluid metadata & thermochemical properties (no state args required)
@@ -296,9 +315,10 @@ public static class ThermophysicalProperties
         if (prop == "FREEZINGPT") return FromKelvin(GetTTriple(fluid), units);
         if (prop == "ACENTRICFACTOR") return Constants(fluid).Acentric;
         if (prop == "ENTHALPY_FUSION") return FromJPerKg(GetEnthalpyFusionSI(fluid), units, mm);
-        if (prop == "ENTHALPY_FORMATION") return FromJPerKg(GetEnthalpyFormationSI(fluid), units, mm);
-        if (prop == "HIGHERHEATINGVALUE") return FromJPerKg(GetHeatingValueSI(fluid, higher: true), units, mm);
-        if (prop == "LOWERHEATINGVALUE") return FromJPerKg(GetHeatingValueSI(fluid, higher: false), units, mm);
+        bool asGas = fluid.Contains(',') || rawFluidTrim.EndsWith("_ig", StringComparison.OrdinalIgnoreCase);
+        if (prop == "ENTHALPY_FORMATION") return FromJPerKg(GetEnthalpyFormationSI(fluid, asGas), units, mm);
+        if (prop == "HIGHERHEATINGVALUE") return FromJPerKg(GetHeatingValueSI(fluid, asGas, higher: true), units, mm);
+        if (prop == "LOWERHEATINGVALUE") return FromJPerKg(GetHeatingValueSI(fluid, asGas, higher: false), units, mm);
 
         // JANAF Ideal-Gas Enthalpy/Entropy (includes standard enthalpy of formation h_f0 at 298.15 K!)
         if (prop == "ENTHALPY_JANAF" || prop == "ENTROPY_JANAF")
@@ -316,7 +336,7 @@ public static class ThermophysicalProperties
 
         // Incompressible solids/liquids
         if (SolidData.TryGetValue(fluid, out var solid))
-            return EvaluateSolid(prop, solid, namedInputs, units);
+            return EvaluateCondensed(prop, StateOf(fluid, solid, RequiredTemperature(fluid, namedInputs, units)), units);
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
 
@@ -363,6 +383,7 @@ public static class ThermophysicalProperties
         double R = 8314.462618 / mm;
         double rho = 1.0 / state.V;
 
+        NoteTransport(prop, fluid);
         return prop switch
         {
             "TEMPERATURE" => FromKelvin(state.T, units),
@@ -377,7 +398,7 @@ public static class ThermophysicalProperties
             "QUALITY" => state.Quality,
             "SOUNDSPEED" => state.SoundSpeed,
             "COMPRESSIBILITYFACTOR" => state.P * state.V / Math.Max(1e-12, R * state.T),
-            "ISENTROPICEXPONENT" => state.Cp / Math.Max(1e-9, state.Cv),
+            "ISENTROPICEXPONENT" => state.SoundSpeed * state.SoundSpeed * rho / state.P,      // -(v/P)(dP/dv)_s; cp/cv only for an ideal gas
             "VISCOSITY" => TransportOf(fluid, state).Viscosity,
             "KINEMATICVISCOSITY" => TransportOf(fluid, state).Viscosity / rho,
             "CONDUCTIVITY" => TransportOf(fluid, state).Conductivity,
@@ -400,8 +421,18 @@ public static class ThermophysicalProperties
 
     /// <summary>Viscosity (Pa·s) and thermal conductivity (W/m-K) of a state.</summary>
     private static (double Viscosity, double Conductivity) TransportOf(string fluid, in FluidState st)
-        => RealFluidLibrary.TryGet(fluid, out var real) ? real.TransportOf(st)
+        => RealFluidLibrary.TryGet(fluid, out var real) ? real.TransportOf(st)     // callers disclose estimates with NoteTransport
             : IdealGas.TryGet(fluid, out var gas) ? gas.TransportAt(st.T) : throw UnknownFluid(fluid);
+
+    /// <summary>Tells the user when a transport property comes from corresponding states instead of a fitted correlation.</summary>
+    private static void NoteTransport(string property, string fluid)
+    {
+        if (!RealFluidLibrary.TryGet(fluid, out var real)) return;
+        if (real.Transport.ViscosityEstimated && property is "VISCOSITY" or "KINEMATICVISCOSITY" or "PRANDTL")
+            PropertyNotes.Add($"{fluid}: the viscosity is an estimate by corresponding states; no fitted correlation is available.");
+        if (real.Transport.ConductivityEstimated && property is "CONDUCTIVITY" or "THERMALDIFFUSIVITY" or "PRANDTL")
+            PropertyNotes.Add($"{fluid}: the conductivity is an estimate by corresponding states; no fitted correlation is available.");
+    }
 
     /// <summary>
     /// Solves for the state with h, u and s counted from the reference state that a $Reference directive selected for the fluid,
@@ -452,7 +483,7 @@ public static class ThermophysicalProperties
         return st.Quality < 0 ? "subcooled liquid" : "superheated vapor";
     }
 
-    private static string CanonicalFluid(string name)
+    internal static string CanonicalFluid(string name)
     {
         string n = name.Trim().Trim('\'', '"').ToUpperInvariant().Replace("-", "").Replace(" ", "");
         if (n.EndsWith("_IG", StringComparison.Ordinal)) return n[..^3] is "WATER" or "STEAM" ? "H2O" : n[..^3];
@@ -464,17 +495,7 @@ public static class ThermophysicalProperties
             "LIBR" => "LIBRH2O",
             // Incompressible liquids & brines
             "WATER_LIQ" or "LIQUIDWATER" => "WATER_LIQ",
-            "ENGINEOIL" or "OIL" => "ENGINEOIL",
-            "GLYCERIN" or "GLYCEROL" => "GLYCERIN",
-            "THERMINOL_VP1" or "THERMINOLVP1" => "THERMINOL_VP1",
-            "DOWTHERM_A" or "DOWTHERMA" => "DOWTHERM_A",
-            "SYLTHERM_800" or "SYLTHERM800" => "SYLTHERM_800",
-            "EG" or "ETHYLENEGLYCOL" or "EG_50" or "EG50" or "ETHYLENEGLYCOL50" => "EG_50",
-            "PG" or "PROPYLENEGLYCOL" or "PG_50" or "PG50" or "PROPYLENEGLYCOL50" => "PG_50",
-            "NACL_20" or "NACL20" or "BRINE" => "NACL_20",
             "SOLARSALT" or "MOLTENSALT" => "SOLARSALT",
-            "LIQUIDSODIUM" or "SODIUM" or "NA" => "LIQUIDSODIUM",
-            "MERCURY" or "MERCURY_LIQUID" or "HG" => "MERCURY",
             // Solids
             "COPPER" or "CU" => "COPPER",
             "ALUMINUM" or "ALUMINIUM" or "AL" => "ALUMINUM",
@@ -513,6 +534,10 @@ public static class ThermophysicalProperties
             "POLYURETHANE" => "POLYURETHANE",
             "PTFE" or "TEFLON" => "PTFE",
             "ICE" => "ICE",
+            "OIL" => "ENGINEOIL",
+            "GLYCEROL" => "GLYCERIN",
+            "SODIUM" or "NA" => "LIQUIDSODIUM",
+            "HG" => "MERCURY",
             _ => DynamicAliases.TryGetValue(n, out string? mapped) ? mapped : n
         };
     }
@@ -655,25 +680,46 @@ public static class ThermophysicalProperties
     /// <summary>The internal key of a fluid name, as the other members here expect it.</summary>
     internal static string KeyOf(string fluidName) => CanonicalFluid(fluidName);
 
-    private static double GetEnthalpyFusionSI(string fluid) => fluid switch
+    /// <summary>Heat of fusion at the melting point in kJ/mol (CRC Handbook of Chemistry and Physics) and the molar mass.</summary>
+    private static readonly Dictionary<string, (double Heat, double MolarMass)> Fusion = new()
     {
-        "WATER" or "ICE" or "WATER_LIQ" => 333550.0,
-        "AMMONIA" => 332300.0,
-        "CO2" => 196000.0,
-        "COPPER" => 205000.0,
-        "ALUMINUM" => 397000.0,
-        "IRON" or "STEEL" => 247000.0,
-        "MERCURY" => 11400.0,
-        "LIQUIDSODIUM" => 113000.0,
-        _ => 100000.0
+        ["WATER"] = (6.009, 18.01527), ["ICE"] = (6.009, 18.01527), ["WATER_LIQ"] = (6.009, 18.01527), ["AMMONIA"] = (5.66, 17.0305), ["CO2"] = (9.02, 44.0098),
+        ["NITROGEN"] = (0.71, 28.0134), ["OXYGEN"] = (0.44, 31.9988), ["ARGON"] = (1.18, 39.948), ["METHANE"] = (0.94, 16.0428), ["COPPER"] = (13.26, 63.546),
+        ["ALUMINUM"] = (10.789, 26.98154), ["IRON"] = (13.81, 55.845), ["MERCURY"] = (2.29, 200.59), ["LIQUIDSODIUM"] = (2.60, 22.98977), ["SODIUM"] = (2.60, 22.98977),
+        ["LEAD"] = (4.77, 207.2), ["ZINC"] = (7.32, 65.38), ["SILVER"] = (11.28, 107.868), ["GOLD"] = (12.72, 196.967), ["NICKEL"] = (17.04, 58.693)
     };
 
-    /// <summary>Standard enthalpy of formation at 298.15 K (J/kg); water is the liquid, H2O the gas.</summary>
-    private static double GetEnthalpyFormationSI(string fluid)
+    private static double GetEnthalpyFusionSI(string fluid) => Fusion.TryGetValue(fluid, out var f) ? f.Heat * 1e6 / f.MolarMass
+        : throw new ArgumentException($"The heat of fusion of '{fluid}' is not known.");
+
+    /// <summary>Heat of formation in kJ/mol of the substances that are liquid at 25 °C and 1 atm (CRC Handbook).</summary>
+    private static readonly Dictionary<string, double> LiquidFormation = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (fluid is "WATER" or "WATER_LIQ") return -285830000.0 / GetMolarMass("WATER");
+        ["H2O"] = -285.83, ["CH3OH"] = -239.2, ["C2H5OH"] = -277.6, ["C6H6"] = 49.1, ["C7H8"] = 12.4, ["C6H14,n-hexane"] = -198.7, ["C7H16,n-heptane"] = -224.2,
+        ["C8H18,n-octane"] = -250.1, ["C8H18,isooctane"] = -259.2, ["C10H22,n-decane"] = -300.9
+    };
+
+    /// <summary>Standard enthalpy of formation at 25 °C in J/kg, as in EES of the phase the substance has at 25 °C and 1 atm; a NASA species named with its isomer, or a name with _ig, is a gas.</summary>
+    private static double GetEnthalpyFormationSI(string fluid, bool asGas)
+    {
         var gas = FormationGas(fluid);
-        return gas.At(298.15, 101325).H;
+        return !asGas && LiquidFormation.TryGetValue(gas.Name, out double liquid) ? liquid * 1e6 / gas.MolarMass : gas.At(298.15, 101325).H;
+    }
+
+    /// <summary>A, B and C of Henry's constant for gases in water (IAPWS guideline G7-04, 2004).</summary>
+    private static readonly Dictionary<string, (double A, double B, double C)> Henry = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["He"] = (-3.52839, 7.12983, 4.47770), ["Ne"] = (-3.18301, 5.31448, 5.43774), ["Ar"] = (-8.40954, 4.29587, 10.52779), ["Kr"] = (-8.97358, 3.61508, 11.29963), ["Xe"] = (-14.21635, 4.00041, 15.60999),
+        ["H2"] = (-4.73284, 6.08954, 6.06066), ["N2"] = (-9.67578, 4.72162, 11.70585), ["O2"] = (-9.44833, 4.43822, 11.42005), ["CO"] = (-10.52862, 5.13259, 12.01421), ["CO2"] = (-8.55445, 4.01195, 9.52345),
+        ["H2S"] = (-4.51499, 5.23538, 4.42126), ["CH4"] = (-10.44708, 4.66491, 12.12986), ["C2H6"] = (-19.67563, 4.51222, 20.62567), ["SF6"] = (-16.56118, 2.15289, 20.35440)
+    };
+
+    /// <summary>Partial pressure over mole fraction (Pa) of a gas dissolved in water.</summary>
+    private static double HenryConstant(string fluid, double t)
+    {
+        if (!Henry.TryGetValue(RealFluidLibrary.FormulaOf(fluid) ?? fluid, out var c)) throw new NotSupportedException($"Henry's constant in water is known for {string.Join(", ", Henry.Keys)}, not for {fluid}.");
+        double tr = t / 647.096, tau = 1 - tr;
+        return SaturationP("WATER", t) * Math.Exp(c.A / tr + c.B * Math.Pow(tau, 0.355) / tr + c.C * Math.Pow(tr, -0.41) * Math.Exp(tau));
     }
 
     /// <summary>The ideal gas of a fluid with the enthalpy of formation included.</summary>
@@ -684,21 +730,23 @@ public static class ThermophysicalProperties
             : throw new ArgumentException($"The JANAF/NASA tables have no species for '{fluid}'.");
     }
 
-    // Standard Higher & Lower Heating Values (J/kg) for common fuels (Cengel & Boles Table A-27)
-    private static double GetHeatingValueSI(string fluid, bool higher) => (fluid, higher) switch
+    /// <summary>
+    /// Heating value in J/kg of a fuel of C, H, O and N in its natural phase at 25 °C, from the heats of formation of the fuel, CO2 and water
+    /// (liquid for the higher, vapour for the lower value).
+    /// </summary>
+    private static double GetHeatingValueSI(string fluid, bool asGas, bool higher)
     {
-        ("H2", true) => 141800000.0,      ("H2", false) => 120000000.0,
-        ("CH4", true) => 55530000.0,      ("CH4", false) => 50050000.0,
-        ("C2H6" or "ETHANE", true) => 51900000.0, ("C2H6" or "ETHANE", false) => 47520000.0,
-        ("C3H8" or "PROPANE", true) => 50330000.0, ("C3H8" or "PROPANE", false) => 46340000.0,
-        ("C4H10" or "BUTANE", true) => 49150000.0, ("C4H10" or "BUTANE", false) => 45370000.0,
-        ("C8H18" or "OCTANE", true) => 47890000.0, ("C8H18" or "OCTANE", false) => 44430000.0,
-        ("METHANOL", true) => 22700000.0, ("METHANOL", false) => 19920000.0,
-        ("ETHANOL", true) => 29670000.0,  ("ETHANOL", false) => 26810000.0,
-        ("CO", true) => 10100000.0,       ("CO", false) => 10100000.0,
-        ("AMMONIA", true) => 22500000.0,  ("AMMONIA", false) => 18600000.0,
-        _ => throw new ArgumentException($"Heating value not defined for non-fuel '{fluid}'.")
-    };
+        var gas = FormationGas(fluid);
+        string formula = gas.Name.Split(',')[0];
+        var atoms = new Dictionary<string, int> { ["C"] = 0, ["H"] = 0, ["O"] = 0, ["N"] = 0 };
+        var parts = System.Text.RegularExpressions.Regex.Matches(formula, "([A-Z][a-z]?)([0-9]*)");
+        if (parts.Sum(p => p.Length) != formula.Length || parts.Any(p => !atoms.ContainsKey(p.Groups[1].Value)))
+            throw new ArgumentException($"The heating value is only defined for fuels of C, H, O and N, not for '{gas.Name}'.");
+        foreach (System.Text.RegularExpressions.Match p in parts) atoms[p.Groups[1].Value] += p.Groups[2].Length == 0 ? 1 : int.Parse(p.Groups[2].Value);
+        double heat = GetEnthalpyFormationSI(fluid, asGas) * gas.MolarMass / 1e6 + 393.51 * atoms["C"] + (higher ? 285.83 : 241.826) * atoms["H"] / 2;       // kJ/mol
+        if (atoms["C"] + atoms["H"] == 0 || heat < 1) throw new ArgumentException($"'{gas.Name}' is not a fuel.");
+        return heat * 1e6 / gas.MolarMass;
+    }
 
     /// <summary>
     /// F-Chart's external procedure CALL NASA(S$, T : cp, h, s): heat capacity, enthalpy including the heat of formation,
@@ -788,7 +836,7 @@ public static class ThermophysicalProperties
     {
         if (string.IsNullOrWhiteSpace(fluid)) return false;
         string key = CanonicalFluid(fluid);
-        return key is not ("AIRH2O" or "NH3H2O" or "LIBRH2O") && !RealFluidLibrary.TryGet(key, out _) && !SolidData.ContainsKey(key)
+        return key is not ("AIRH2O" or "NH3H2O" or "LIBRH2O") && !RealFluidLibrary.TryGet(key, out _) && !SolidData.ContainsKey(key) && !IncompressibleLibrary.TryGet(key, out _, out _)
             && IdealGas.TryGet(key, out _);
     }
 
@@ -815,41 +863,16 @@ public static class ThermophysicalProperties
     {
         // Incompressible Liquids, Thermal Oils, Brines & Molten Salts
         ["WATER_LIQ"]     = new(true,  18.015, 997.0,  -0.30,  4181.0,  0.10,  0.607,  0.0012, 8.90e-4, 1750.0, 2.57e-4),
-        ["ENGINEOIL"]     = new(true,  350.0,  884.1,  -0.60,  1909.0,  4.10,  0.145, -0.0001, 0.486,   5200.0, 7.00e-4),
-        ["GLYCERIN"]      = new(true,  92.09,  1259.9, -0.62,  2427.0,  5.50,  0.286,  0.0001, 0.799,   6500.0, 4.80e-4),
-        ["THERMINOL_VP1"] = new(true,  166.0,  1060.0, -0.82,  1560.0,  2.85,  0.136, -0.0001, 3.60e-3, 1850.0, 8.50e-4),
-        ["DOWTHERM_A"]    = new(true,  166.0,  1056.0, -0.80,  1580.0,  2.80,  0.138, -0.0001, 3.70e-3, 1850.0, 8.20e-4),
-        ["SYLTHERM_800"]  = new(true,  200.0,  935.0,  -0.88,  1616.0,  1.71,  0.135, -0.0002, 9.50e-3, 1650.0, 1.05e-3),
-        ["EG_50"]         = new(true,  30.0,   1070.0, -0.55,  3300.0,  3.50,  0.390,  0.0006, 3.80e-3, 2400.0, 5.50e-4),
-        ["EG_30"]         = new(true,  24.0,   1043.0, -0.46,  3680.0,  2.80,  0.465,  0.0008, 2.20e-3, 2100.0, 4.30e-4),
-        ["PG_50"]         = new(true,  32.0,   1040.0, -0.60,  3550.0,  3.80,  0.360,  0.0005, 5.80e-3, 2800.0, 6.20e-4),
-        ["PG_30"]         = new(true,  25.0,   1026.0, -0.48,  3870.0,  3.00,  0.440,  0.0007, 2.90e-3, 2300.0, 4.80e-4),
-        ["NACL_20"]       = new(true,  22.0,   1148.0, -0.42,  3430.0,  0.50,  0.575,  0.0010, 1.56e-3, 1850.0, 4.10e-4),
-        ["LIBR_50"]       = new(true,  30.5,   1535.0, -0.52,  2180.0,  1.20,  0.455,  0.0008, 3.90e-3, 2100.0, 3.50e-4),
-        ["LICL_30"]       = new(true,  22.6,   1182.0, -0.40,  2980.0,  0.90,  0.520,  0.0009, 3.10e-3, 2000.0, 3.70e-4),
-        ["CACL2_20"]      = new(true,  22.1,   1178.0, -0.45,  3080.0,  0.85,  0.570,  0.0010, 1.85e-3, 1900.0, 3.90e-4),
-        ["MGCL2_20"]      = new(true,  21.8,   1175.0, -0.44,  3120.0,  0.80,  0.555,  0.0010, 2.40e-3, 1950.0, 3.80e-4),
-        ["K2CO3_30"]      = new(true,  25.1,   1298.0, -0.48,  2960.0,  0.75,  0.545,  0.0009, 2.35e-3, 1950.0, 3.80e-4),
-        ["EA_30"]         = new(true,  22.4,   954.0,  -0.65,  4190.0,  2.10,  0.430,  0.0006, 2.65e-3, 2200.0, 6.90e-4),
-        ["MA_30"]         = new(true,  20.9,   952.0,  -0.62,  3960.0,  2.40,  0.445,  0.0007, 1.72e-3, 2000.0, 6.50e-4),
-        ["GLYC_40"]       = new(true,  27.5,   1100.0, -0.50,  3490.0,  3.20,  0.448,  0.0006, 3.72e-3, 2500.0, 4.70e-4),
-        ["NH3W_20"]       = new(true,  17.8,   923.0,  -0.60,  4380.0,  1.50,  0.515,  0.0007, 1.15e-3, 1800.0, 5.80e-4),
         ["SOLARSALT"]     = new(true,  91.4,   2090.0, -0.636, 1443.0,  0.172, 0.443,  0.0002, 4.50e-3, 1500.0, 3.40e-4),
         ["HITEC_SALT"]    = new(true,  82.5,   1980.0, -0.73,  1560.0,  0.0,   0.480,  0.0002, 3.20e-3, 1400.0, 3.70e-4),
         ["FLINAK"]        = new(true,  41.3,   2020.0, -0.73,  1884.0,  0.0,   0.920,  0.0005, 2.90e-3, 1800.0, 3.60e-4),
         ["THERMINOL_55"]  = new(true,  320.0,  872.0,  -0.66,  1920.0,  3.60,  0.128, -0.0001, 2.90e-2, 3400.0, 7.60e-4),
-        ["THERMINOL_66"]  = new(true,  252.0,  1005.0, -0.70,  1560.0,  3.30,  0.118, -0.0001, 6.20e-2, 4100.0, 7.10e-4),
         ["THERMINOL_LT"]  = new(true,  134.0,  867.0,  -0.84,  1810.0,  3.10,  0.122, -0.0002, 9.20e-4, 1100.0, 9.80e-4),
         ["DOWTHERM_G"]    = new(true,  246.0,  1105.0, -0.78,  1570.0,  2.90,  0.125, -0.0001, 1.35e-2, 2700.0, 7.20e-4),
-        ["DOWTHERM_J"]    = new(true,  134.0,  867.0,  -0.82,  1830.0,  3.20,  0.127, -0.0002, 8.60e-4, 1100.0, 9.60e-4),
-        ["SYLTHERM_XLT"]  = new(true,  236.0,  852.0,  -0.91,  1760.0,  1.95,  0.110, -0.0002, 1.40e-3, 1300.0, 1.07e-3),
         ["MARLOTHERM_SH"] = new(true,  272.0,  1044.0, -0.69,  1550.0,  3.40,  0.131, -0.0001, 4.10e-2, 3800.0, 6.80e-4),
-        ["PARATHERM_HE"]  = new(true,  380.0,  868.0,  -0.63,  1950.0,  3.50,  0.132, -0.0001, 3.60e-2, 3500.0, 7.30e-4),
         ["FLUORINERT_FC72"]=new(true,  338.0,  1680.0, -2.60,  1050.0,  1.50,  0.057, -0.0001, 6.40e-4, 1100.0, 1.56e-3),
         ["ENGINE_OIL_10W"]= new(true,  340.0,  878.0,  -0.60,  1920.0,  4.00,  0.144, -0.0001, 1.80e-1, 4600.0, 7.00e-4),
         ["ENGINE_OIL_20W"]= new(true,  360.0,  886.0,  -0.60,  1900.0,  4.10,  0.145, -0.0001, 3.20e-1, 5000.0, 7.00e-4),
-        ["LIQUIDSODIUM"]  = new(true,  22.99,  927.0,  -0.23,  1384.0, -0.35,  86.0,  -0.0500, 6.80e-4,  750.0, 2.70e-4),
-        ["MERCURY"]       = new(true,  200.59, 13529.0,-2.45,  139.3,  -0.01,  8.54,   0.0120, 1.52e-3,  380.0, 1.81e-4),
         // Engineering Solids, Building Materials & Insulations
         ["COPPER"]        = new(false, 63.55,  8933.0,  0.0,   385.0,   0.09,  401.0, -0.068,  0.0,     0.0,    5.0e-5),
         ["ALUMINUM"]      = new(false, 26.98,  2702.0,  0.0,   903.0,   0.45,  237.0, -0.025,  0.0,     0.0,    6.9e-5),
@@ -890,30 +913,79 @@ public static class ThermophysicalProperties
         ["ICE"]           = new(false, 18.015, 920.0,  -0.14,  2040.0,  7.00,  2.22,  -0.010,  0.0,     0.0,    1.5e-4)
     };
 
-    private static double EvaluateSolid(string prop, SolidLiquidModel s, Dictionary<string, double> inputs, UnitSystemConfig units)
+    /// <summary>Properties of a solid or an incompressible liquid in SI units.</summary>
+    private readonly record struct CondensedState(double T, double Rho, double Cp, double K, double Mu, double Beta, double H, double S, double MolarMass);
+
+    /// <summary>
+    /// H(298.15 K) - H(0 K) in kJ/mol and S(298.15 K) in J/mol-K of the metallic elements (CODATA Key Values for Thermodynamics, JANAF tables):
+    /// EES counts the energy and entropy of a metal from 0 K.
+    /// </summary>
+    private static readonly Dictionary<string, (double H, double S)> Absolute = new()
     {
-        double tK = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
-        double rho = s.DensityAt(tK);
-        double cp = s.CpAt(tK);
-        double k = s.ConductivityAt(tK);
-        double mu = s.ViscosityAt(tK);
-        return prop switch
-        {
-            "DENSITY" => FromKgPerM3(rho, units, s.MolarMass),
-            "VOLUME" => FromM3PerKg(1.0 / rho, units, s.MolarMass),
-            "CP" or "CV" => FromJPerKgK(cp, units, s.MolarMass),
-            "CONDUCTIVITY" => k,
-            "THERMALDIFFUSIVITY" => k / (rho * cp),
-            "VISCOSITY" => mu,
-            "KINEMATICVISCOSITY" => mu / rho,
-            "PRANDTL" => mu > 0 ? cp * mu / k : 0.0,
-            "VOLEXPCOEF" => s.Beta,
-            "ENTHALPY" or "INTENERGY" => FromJPerKg(s.EnthalpyAt(tK), units, s.MolarMass),
-            "ENTROPY" => FromJPerKgK(s.EntropyAt(tK), units, s.MolarMass),
-            _ => throw new ArgumentException($"Property '{prop}' is not supported for incompressible substance.")
-        };
+        ["COPPER"] = (5.004, 33.15), ["ALUMINUM"] = (4.540, 28.30), ["SILVER"] = (5.745, 42.55), ["LEAD"] = (6.870, 64.80), ["ZINC"] = (5.657, 41.63), ["MAGNESIUM"] = (4.998, 32.67),
+        ["SILICON"] = (3.217, 18.81), ["TITANIUM"] = (4.824, 30.72), ["IRON"] = (4.489, 27.28), ["TUNGSTEN"] = (4.973, 32.64), ["NICKEL"] = (4.787, 29.87)
+    };
+
+    /// <summary>True for solids whose energy and entropy count from 0 K, as in EES.</summary>
+    internal static bool HasAbsoluteEnergy(string name) => Absolute.ContainsKey(CanonicalFluid(name));
+
+    private static double RequiredTemperature(string name, Dictionary<string, double> inputs, UnitSystemConfig units)
+        => inputs.TryGetValue("T", out double t) ? ToKelvin(t, units) : throw new ArgumentException($"The properties of {name} need a temperature (T=...).");
+
+    private static CondensedState StateOf(string name, SolidLiquidModel s, double T)
+    {
+        PropertyNotes.Add($"{name}: approximate data, a value at 25 °C with a linear temperature dependence.");
+        var (h, entropy) = Absolute.TryGetValue(name, out var at25) ? (at25.H * 1e6 / s.MolarMass - s.EnthalpyAt(298.15), at25.S * 1e3 / s.MolarMass - s.EntropyAt(298.15)) : (0, 0);
+        return new(T, s.DensityAt(T), s.CpAt(T), s.ConductivityAt(T), s.ViscosityAt(T), s.Beta, h + s.EnthalpyAt(T), entropy + s.EntropyAt(T), s.MolarMass);
     }
 
+    private static CondensedState StateOf(IncompressibleLibrary.Liquid l, double T, double x)
+    {
+        if (T < l.TMin - 0.01 || T > l.TMax + 0.01) PropertyNotes.Add($"{l.Name}: {T - 273.15:F1} °C is outside the range of the data, {l.TMin - 273.15:F0} to {l.TMax - 273.15:F0} °C.");
+        else if (l.Freezing != null && T < l.FreezingPoint(x)) PropertyNotes.Add($"{l.Name}: {T - 273.15:F1} °C is below the freezing point, {l.FreezingPoint(x) - 273.15:F1} °C.");
+        double Try(Func<double> f) { try { return f(); } catch (NotSupportedException) { return double.NaN; } }
+        return new(T, l.Density(T, x), l.HeatCapacity(T, x), Try(() => l.Conductivity(T, x)), Try(() => l.Viscosity(T, x)), l.Expansion(T, x),
+            l.Integral(T, x, overT: false), l.Integral(T, x, overT: true), l.MolarMass(x));
+    }
+
+    /// <summary>The brine or heat-transfer liquid a name stands for. EES takes the concentration as C, in per cent by mass.</summary>
+    private static IncompressibleLibrary.Liquid? LiquidFor(string name, string canonical, Dictionary<string, double> inputs, out double fraction)
+    {
+        fraction = 0;
+        bool concentration = inputs.TryGetValue("C", out double c);
+        if (!concentration && RealFluidLibrary.TryGet(canonical, out _)) return null;
+        if (!IncompressibleLibrary.TryGet(name, out var liquid, out var named) && !IncompressibleLibrary.TryGet(canonical, out liquid, out named)) return null;
+        if (!liquid.IsSolution) return liquid;
+        if (named == null && !concentration) throw new ArgumentException($"The properties of {liquid.Name} need the concentration in per cent by mass (C=...).");
+        fraction = concentration ? c / 100 : named!.Value;
+        if (fraction < liquid.XMin - 1e-6 || fraction > liquid.XMax + 1e-6)
+            PropertyNotes.Add($"{liquid.Name}: a concentration of {100 * fraction:F1} % is outside the range of the data, {100 * liquid.XMin:F0} to {100 * liquid.XMax:F0} %.");
+        fraction = Math.Clamp(fraction, liquid.XMin, liquid.XMax);
+        return liquid;
+    }
+
+    private static double EvaluateCondensed(string prop, CondensedState s, UnitSystemConfig units)
+    {
+        double Known(double value) => double.IsFinite(value) ? value : throw new NotSupportedException($"{prop} is not known for this liquid.");
+        return prop switch
+        {
+            "DENSITY" => FromKgPerM3(s.Rho, units, s.MolarMass),
+            "VOLUME" => FromM3PerKg(1.0 / s.Rho, units, s.MolarMass),
+            "CP" or "CV" => FromJPerKgK(s.Cp, units, s.MolarMass),
+            "CONDUCTIVITY" => Known(s.K),
+            "THERMALDIFFUSIVITY" => Known(s.K / (s.Rho * s.Cp)),
+            "VISCOSITY" => Known(s.Mu),
+            "KINEMATICVISCOSITY" => Known(s.Mu / s.Rho),
+            "PRANDTL" => Known(s.Cp * s.Mu / s.K),
+            "VOLEXPCOEF" => s.Beta,
+            "ENTHALPY" or "INTENERGY" => FromJPerKg(s.H, units, s.MolarMass),
+            "ENTROPY" => FromJPerKgK(s.S, units, s.MolarMass),
+            "LINEAREXPCOEF" => Known(s.Beta) / 3,
+            "TOTALTHERMALEXP" or "YOUNGSMODULUS" or "POISSONSRATIO" or "ULTIMATESTRESS" or "YIELDSTRESS" or "ELECTRICALRESISTIVITY" =>
+                throw new NotSupportedException($"LSE has no {prop} data. EES keeps it in the tables of its Incompressible library; {UserlibLoader.Hint}"),
+            _ => throw new NotSupportedException($"{prop} is not known for solids and incompressible liquids.")
+        };
+    }
     // =========================================================================
     // Unit Conversions honoring $UnitSystem (SI/Eng + Mass/Molar)
     // =========================================================================
