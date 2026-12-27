@@ -50,6 +50,8 @@ public sealed class LseExecutionResult
     public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
     /// <summary>State of table-based Integral(f, x) calls, carried from one Parametric Table run to the next.</summary>
     internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
+    /// <summary>The executor of this run, to evaluate its equations at other values.</summary>
+    internal StatementExecutor? Executor { get; set; }
     public bool ParseSucceeded { get; set; }
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
@@ -376,6 +378,7 @@ public static class LseEngine
             }
 
             result.Store = store;
+            result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, execAst, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
@@ -573,6 +576,7 @@ public static class LseEngine
 
             result.Store = store;
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
+            result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.ExecAst, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;

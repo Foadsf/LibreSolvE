@@ -545,12 +545,16 @@ public class ExpressionEvaluatorVisitor
                 double v2 = Evaluate(na2.Value);
                 double xVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v1 : v2;
                 double yVal = string.Equals(na1.Name, c1, StringComparison.OrdinalIgnoreCase) ? v2 : v1;
-                return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal);
+                return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal, funcCall.Arguments.Count > 6 ? (int)Evaluate(funcCall.Arguments[6]) : 16);
             }
             return LookupTables.Interpolate2D(tbl, zCol, c1, c2, Evaluate(funcCall.Arguments[4]), Evaluate(funcCall.Arguments[5]));
         }
         if (fnUpper == "LOOKUPCELLEMPTY")
-            return 0.0;
+        {
+            if (funcCall.Arguments.Count != 3) throw new ArgumentException("LookupCellEmpty needs a table, a row and a column.");
+            // Despite its name, EES defines it as 0 for an empty cell and 1 for a cell with a value.
+            return LookupTables.CellHasValue(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2])) ? 1 : 0;
+        }
         if (fnUpper is "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
         {
             string op = fnUpper[..3];
@@ -824,7 +828,7 @@ public class ExpressionEvaluatorVisitor
         return outputs;
     }
 
-    private ExpressionEvaluatorVisitor CreateChildEvaluator(VariableStore localStore)
+    internal ExpressionEvaluatorVisitor CreateChildEvaluator(VariableStore localStore)
     {
         var child = new ExpressionEvaluatorVisitor(localStore, _functionRegistry, _statementExecutor, _warningsAsErrors)
         {

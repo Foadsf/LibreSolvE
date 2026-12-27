@@ -213,7 +213,37 @@ public static class ThermophysicalProperties
             prSt, sigma, beta, muJt);
     }
 
+    /// <summary>A property in the user's units. Transport and derivative properties come from every model in SI and are converted here.</summary>
     public static double Evaluate(
+        string propertyName,
+        string fluidName,
+        Dictionary<string, double> namedInputs,
+        UnitSystemConfig units)
+    {
+        double value = EvaluateCore(propertyName, fluidName, namedInputs, units);
+        return FromSI(propertyName.Trim().ToUpperInvariant(), value, units);
+    }
+
+    private static double FromSI(string property, double value, UnitSystemConfig units)
+    {
+        const double foot = 0.3048, pound = 0.45359237, btu = 1055.05585262;
+        double pressureUnit = ToPa(1, units);
+        if (property == "ISOTHERMALCOMPRESS") return value * pressureUnit;                       // 1/kPa, 1/psia
+        if (property == "JOULETHOMSON") return value * pressureUnit * (units.IsSI ? 1 : 1.8);    // K/kPa, F/psia
+        if (units.IsSI) return value;
+        return property switch
+        {
+            "VISCOSITY" => value * 3600 * foot / pound,                                          // lb_m/ft-hr
+            "CONDUCTIVITY" => value * 3600 * foot / (1.8 * btu),                                 // Btu/hr-ft-F
+            "KINEMATICVISCOSITY" or "THERMALDIFFUSIVITY" => value * 3600 / (foot * foot),        // ft^2/hr
+            "SOUNDSPEED" => value / foot,                                                        // ft/s
+            "SURFACETENSION" => value * foot / 4.4482216152605,                                  // lb_f/ft
+            "VOLEXPCOEF" => value / 1.8,                                                         // 1/F
+            _ => value
+        };
+    }
+
+    private static double EvaluateCore(
         string propertyName,
         string fluidName,
         Dictionary<string, double> namedInputs,
@@ -713,176 +743,39 @@ public static class ThermophysicalProperties
     // =========================================================================
     // 4. Psychrometrics (AirH2O - ASHRAE Hyland-Wexler / Magnus + inverse pairs)
     // =========================================================================
-    private static double EvaluatePsychrometrics(string prop, Dictionary<string, double> rawInputs, UnitSystemConfig units)
+    private static double EvaluatePsychrometrics(string prop, Dictionary<string, double> inputs, UnitSystemConfig units)
     {
-        var inputs = new Dictionary<string, double>(rawInputs, StringComparer.OrdinalIgnoreCase);
-        double P = inputs.TryGetValue("P", out double pIn) ? ToPa(pIn, units) : 101325.0;
-        double pws(double tc) => 610.94 * Math.Exp(17.625 * tc / (tc + 243.04));
-
-        bool hasT = inputs.TryGetValue("T", out double tIn);
-        bool hasH = inputs.TryGetValue("H", out double hIn);
-        bool hasW = inputs.TryGetValue("W", out double wIn);
-        bool hasR = inputs.TryGetValue("R", out double rIn);
-        bool hasD = inputs.TryGetValue("D", out double dIn);
-        bool hasB = inputs.TryGetValue("B", out double bIn);
-        bool hasV = inputs.TryGetValue("V", out double vIn);
-
-        double T_C, w;
-
-        if (hasT && hasW)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            w = wIn;
-        }
-        else if (hasT && hasR)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            double pv = rIn * pws(T_C);
-            w = 0.621945 * pv / Math.Max(1.0, P - pv);
-        }
-        else if (hasT && hasD)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            double pv = pws(ToKelvin(dIn, units) - 273.15);
-            w = 0.621945 * pv / Math.Max(1.0, P - pv);
-        }
-        else if (hasT && hasB)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            double twbC = ToKelvin(bIn, units) - 273.15;
-            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
-            w = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (T_C - twbC)) / (2501.0 + 1.86 * T_C - 4.186 * twbC);
-        }
-        else if (hasT && hasH)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            double hKj = ToJPerKg(hIn, units, 28.97) / 1000.0;
-            w = Math.Max(0.0, (hKj - 1.006 * T_C) / (2501.0 + 1.86 * T_C));
-        }
-        else if (hasT && hasV)
-        {
-            T_C = ToKelvin(tIn, units) - 273.15;
-            double vSi = ToM3PerKg(vIn, units, 28.97);
-            w = Math.Max(0.0, (vSi * P / (287.055 * (T_C + 273.15)) - 1.0) / 1.6078);
-        }
-        else if (hasW && hasH)
-        {
-            w = wIn;
-            double hKj = ToJPerKg(hIn, units, 28.97) / 1000.0;
-            T_C = (hKj - 2501.0 * w) / (1.006 + 1.86 * w);
-        }
-        else if (hasH && hasR)
-        {
-            double hKj = ToJPerKg(hIn, units, 28.97) / 1000.0;
-            T_C = Bisect(-40.0, 120.0, tc =>
+        const double mm = 28.9659;
+        if (!inputs.TryGetValue("P", out double p)) throw new ArgumentException("AirH2O needs the pressure P and two more properties.");
+        var si = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in inputs)
+            si[key] = key.ToUpperInvariant() switch
             {
-                double pv = rIn * pws(tc);
-                double wc = 0.621945 * pv / Math.Max(1.0, P - pv);
-                return (1.006 * tc + wc * (2501.0 + 1.86 * tc)) - hKj;
-            });
-            double pvSol = rIn * pws(T_C);
-            w = 0.621945 * pvSol / Math.Max(1.0, P - pvSol);
-        }
-        else if (hasW && hasR)
-        {
-            w = Math.Max(0.0, wIn);
-            double pv = w * P / (0.621945 + w);
-            double pwsTarget = pv / Math.Max(1e-6, rIn);
-            double a = Math.Log(Math.Max(1e-6, pwsTarget / 610.94));
-            T_C = 243.04 * a / (17.625 - a);
-        }
-        else if (hasR && hasD)
-        {
-            double tdpCIn = ToKelvin(dIn, units) - 273.15;
-            double pv = pws(tdpCIn);
-            w = 0.621945 * pv / Math.Max(1.0, P - pv);
-            double pwsTarget = pv / Math.Max(1e-6, rIn);
-            double a = Math.Log(Math.Max(1e-6, pwsTarget / 610.94));
-            T_C = 243.04 * a / (17.625 - a);
-        }
-        else if (hasW && hasB)
-        {
-            w = Math.Max(0.0, wIn);
-            double twbC = ToKelvin(bIn, units) - 273.15;
-            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
-            T_C = ((2501.0 - 2.326 * twbC) * ws + 1.006 * twbC - w * (2501.0 - 4.186 * twbC)) / (1.006 + 1.86 * w);
-        }
-        else if (hasH && hasB)
-        {
-            double hKj = ToJPerKg(hIn, units, 28.97) / 1000.0;
-            double twbC = ToKelvin(bIn, units) - 273.15;
-            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
-            T_C = Bisect(twbC, 120.0, tc =>
-            {
-                double wc = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (tc - twbC)) / (2501.0 + 1.86 * tc - 4.186 * twbC);
-                return (1.006 * tc + wc * (2501.0 + 1.86 * tc)) - hKj;
-            });
-            w = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (T_C - twbC)) / (2501.0 + 1.86 * T_C - 4.186 * twbC);
-        }
-        else if (hasR && hasB)
-        {
-            double twbC = ToKelvin(bIn, units) - 273.15;
-            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
-            T_C = Bisect(twbC, 120.0, tc =>
-            {
-                double wWet = ((2501.0 - 2.326 * twbC) * ws - 1.006 * (tc - twbC)) / (2501.0 + 1.86 * tc - 4.186 * twbC);
-                double pv = rIn * pws(tc);
-                double wRh = 0.621945 * pv / Math.Max(1.0, P - pv);
-                return wWet - wRh;
-            });
-            double pvSol = rIn * pws(T_C);
-            w = 0.621945 * pvSol / Math.Max(1.0, P - pvSol);
-        }
-        else if (hasD && hasB)
-        {
-            double pv = pws(ToKelvin(dIn, units) - 273.15);
-            w = 0.621945 * pv / Math.Max(1.0, P - pv);
-            double twbC = ToKelvin(bIn, units) - 273.15;
-            double ws = 0.621945 * pws(twbC) / Math.Max(1.0, P - pws(twbC));
-            T_C = ((2501.0 - 2.326 * twbC) * ws + 1.006 * twbC - w * (2501.0 - 4.186 * twbC)) / (1.006 + 1.86 * w);
-        }
-        else
-        {
-            throw new ArgumentException("AirH2O requires P and two independent properties (e.g. T & R, W, D, B, H, V, or W & R, H & R/W/B).");
-        }
-
-        double T_K = T_C + 273.15;
-        double pvAct = w * P / (0.621945 + w);
-        double rh = Math.Clamp(pvAct / pws(T_C), 0.0, 1.0);
-        double alpha = Math.Log(Math.Max(1e-6, pvAct / 610.94));
-        double tdpC = 243.04 * alpha / (17.625 - alpha);
-        double hJkg = (1.006 * T_C + w * (2501.0 + 1.86 * T_C)) * 1000.0;
-        double cpJkgK = (1.006 + 1.86 * w) * 1000.0;
-        double vM3kg = 287.055 * T_K * (1.0 + 1.6078 * w) / P;
-        double pa = Math.Max(1.0, P - pvAct);
-        double sJkgK = 1006.0 * Math.Log(T_K / 273.15) - 287.055 * Math.Log(pa / 101325.0)
-                     + w * (1860.0 * Math.Log(T_K / 273.15) + 9155.0 - 461.52 * Math.Log(Math.Max(1.0, pvAct) / 611.2));
-        double mu = 1.716e-5 * Math.Pow(T_K / 273.15, 1.5) * (273.15 + 110.4) / (T_K + 110.4);
-        double kTh = 0.0241 * Math.Pow(T_K / 273.15, 0.85);
-
-        double twbSolved = Bisect(-40.0, T_C + 0.01, twb =>
-        {
-            double ws = 0.621945 * pws(twb) / Math.Max(1.0, P - pws(twb));
-            double wCalc = ((2501.0 - 2.326 * twb) * ws - 1.006 * (T_C - twb)) / (2501.0 + 1.86 * T_C - 4.186 * twb);
-            return wCalc - w;
-        });
-
+                "T" or "D" or "B" => ToKelvin(value, units),
+                "H" or "U" => ToJPerKg(value, units, mm),
+                "S" => ToJPerKgK(value, units, mm),
+                "V" => ToM3PerKg(value, units, mm),
+                _ => value
+            };
+        var air = new MoistAir(ToPa(p, units), units.IsSI);
+        var st = air.Solve(si);
         return prop switch
         {
-            "HUMRAT" => w,
-            "RELHUM" => rh,
-            "DEWPOINT" => FromKelvin(tdpC + 273.15, units),
-            "WETBULB" => FromKelvin(twbSolved + 273.15, units),
-            "ENTHALPY" => FromJPerKg(hJkg, units, 28.97),
-            "ENTROPY" => FromJPerKgK(sJkgK, units, 28.97),
-            "CP" => FromJPerKgK(cpJkgK, units, 28.97),
-            "VOLUME" => FromM3PerKg(vM3kg, units, 28.97),
-            "DENSITY" => FromKgPerM3((1.0 + w) / vM3kg, units, 28.97),
-            "VISCOSITY" => mu,
-            "CONDUCTIVITY" => kTh,
-            "PRANDTL" => cpJkgK * mu / kTh,
-            "TEMPERATURE" => FromKelvin(T_K, units),
-            "PRESSURE" => FromPa(P, units),
+            "TEMPERATURE" => FromKelvin(st.T, units),
+            "PRESSURE" => FromPa(st.P, units),
+            "HUMRAT" => st.W,
+            "RELHUM" => st.RelativeHumidity,
+            "DEWPOINT" => FromKelvin(air.DewPoint(st), units),
+            "WETBULB" => FromKelvin(air.WetBulb(st), units),
+            "ENTHALPY" => FromJPerKg(st.H, units, mm),
+            "INTENERGY" => FromJPerKg(st.U, units, mm),
+            "ENTROPY" => FromJPerKgK(st.S, units, mm),
+            "CP" => FromJPerKgK(st.Cp, units, mm),
+            "VOLUME" => FromM3PerKg(st.V, units, mm),
+            "DENSITY" => FromKgPerM3(st.Density, units, mm),
+            "VISCOSITY" => MoistAir.TransportOf(st).Viscosity,
+            "CONDUCTIVITY" => MoistAir.TransportOf(st).Conductivity,
+            "PRANDTL" => MoistAir.TransportOf(st) is var (mu, k) ? st.Cp / (1 + st.W) * mu / k : double.NaN,
             _ => throw new ArgumentException($"Unsupported AirH2O property '{prop}'.")
         };
     }

@@ -61,6 +61,7 @@ internal static class VerifyEesCommand
                 string detail = r.Agreement switch
                 {
                     EesAgreement.NotSolved => r.FailureMessage ?? "",
+                    EesAgreement.StaleReference when r.Disagreements.First(d => d.Arithmetic) is var d => $"EES's saved values are not a solution: line {d.Line}, {d.Equation} gives {d.Left:G6} = {d.Right:G6}",
                     EesAgreement.Mismatch => $"{r.Deviations.Count}/{r.Compared} differ, worst {r.Deviations[0].Name}: EES {r.Deviations[0].EesValue:G7}, LSE {r.Deviations[0].LseValue:G7}",
                     _ => $"{r.Compared} variables"
                 };
@@ -72,6 +73,7 @@ internal static class VerifyEesCommand
                         + (t.FirstFailure is { } f ? $"; {f.ReplaceLineEndings(" ")}" : ""));
                 if (!verbose) continue;
                 foreach (var b in r.BoundInputs) Console.WriteLine($"               input {b.Name} = {b.Display} ({b.Source})");
+                foreach (var d in r.Disagreements.Take(12)) Console.WriteLine($"               with EES's values, line {d.Line}: {d.Equation} gives {d.Left:G7} = {d.Right:G7}");
                 foreach (var d in r.Deviations) Console.WriteLine($"               {d.Name,-24} EES {d.EesValue,-14:G8} LSE {d.LseValue,-14:G8} rel {d.RelativeError:E1}");
             }
             int N(EesAgreement a) => results.Count(r => r.Agreement == a);
@@ -79,9 +81,9 @@ internal static class VerifyEesCommand
             Console.WriteLine();
             Console.WriteLine($"{tables.Count} tables: {tables.Sum(t => t.Runs - t.FailedRuns)}/{tables.Sum(t => t.Runs)} runs solved, {tables.Sum(t => t.Compared - t.Deviating)}/{tables.Sum(t => t.Compared)} computed cells match EES.");
             Console.WriteLine($"{results.Length} files at relative tolerance {tol:G2}: {N(EesAgreement.Match)} match EES, {N(EesAgreement.Mismatch)} differ, " +
-                              $"{N(EesAgreement.NoReference)} have no saved EES solution, {N(EesAgreement.NotSolved)} not solved.");
+                              $"{N(EesAgreement.NoReference)} have no saved EES solution, {N(EesAgreement.StaleReference)} hold saved values that are not a solution, {N(EesAgreement.NotSolved)} not solved.");
         }
         Console.Out.Flush();
-        return results.All(r => r.Agreement is EesAgreement.Match or EesAgreement.NoReference) ? 0 : 1;
+        return results.All(r => r.Agreement is EesAgreement.Match or EesAgreement.NoReference or EesAgreement.StaleReference) ? 0 : 1;
     }
 }

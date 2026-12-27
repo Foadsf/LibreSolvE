@@ -20,11 +20,16 @@ public enum EesAgreement
     Mismatch,
     /// <summary>Solved, but the file holds no saved EES solution to compare with.</summary>
     NoReference,
+    /// <summary>Solved, but the values EES saved do not satisfy the file's own arithmetic, so they are not a solution to compare with.</summary>
+    StaleReference,
     /// <summary>LibreSolvE did not solve the file.</summary>
     NotSolved
 }
 
 public sealed record EesVariableDeviation(string Name, double EesValue, double LseValue, double RelativeError);
+
+/// <summary>An equation that EES's saved values do not satisfy when LibreSolvE evaluates it.</summary>
+public sealed record EesEquationDisagreement(int Line, string Equation, double Left, double Right, bool Arithmetic);
 
 /// <summary>LibreSolvE's Solve Table against the cells EES computed.</summary>
 public sealed record EesTableComparison(string Table, int Runs, int FailedRuns, int Compared, int Deviating, EesVariableDeviation? Worst, int WorstRun, string? FirstFailure, double ElapsedMs);
@@ -33,7 +38,12 @@ public sealed class EesComparisonResult
 {
     public List<EesTableComparison> Tables { get; init; } = new();
     public string File { get; init; } = string.Empty;
-    public EesAgreement Agreement { get; init; }
+    public EesAgreement Agreement { get; set; }
+    /// <summary>
+    /// Where the two programs part: with EES's values put in, these equations fail. One that calls a function shows which function
+    /// gives another value than in EES; a purely arithmetic one shows that the saved values are not a solution.
+    /// </summary>
+    public List<EesEquationDisagreement> Disagreements { get; init; } = new();
     public int Compared { get; init; }
     /// <summary>Saved variables LibreSolvE produced no value for. Never silently dropped from the verdict.</summary>
     public List<string> Missing { get; init; } = new();
@@ -63,19 +73,37 @@ public static class EesStoredSolutionComparer
     {
         var doc = EesBinaryCodec.ReadFile(path);
         LseRunOptions Budget() => new() { SolverSettings = new Evaluation.SolverSettings { Cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)).Token } };
-        var result = Compare(Path.GetFileName(path), doc, LseEngine.RunDocument(doc, path, Budget()), relTol);
+        var run = LseEngine.RunDocument(doc, path, Budget());
+        var result = Compare(Path.GetFileName(path), doc, run, relTol);
         foreach (var (name, pattern, set) in Contexts)
         {
             if (result.Agreement is EesAgreement.Match or EesAgreement.NoReference || !Regex.IsMatch(doc.EquationsText, @"^\s*\$(If|IfNot|ElseIf)\b[^\r\n]*\b" + pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline)) continue;
             var options = Budget();
             options.PreprocessContext = new EesPreprocessContext();
             set(options.PreprocessContext);
-            var other = Compare(result.File, doc, LseEngine.RunDocument(doc, path, options), relTol);
+            var otherRun = LseEngine.RunDocument(doc, path, options);
+            var other = Compare(result.File, doc, otherRun, relTol);
             other.SolvedFrom = name;
-            if (other.Agreement != EesAgreement.NotSolved && (result.Agreement == EesAgreement.NotSolved || other.Deviations.Count < result.Deviations.Count)) result = other;
+            if (other.Agreement != EesAgreement.NotSolved && (result.Agreement == EesAgreement.NotSolved || other.Deviations.Count < result.Deviations.Count)) (result, run) = (other, otherRun);
         }
+        if (result.Agreement is EesAgreement.Mismatch or EesAgreement.NotSolved && run.Executor != null) Explain(doc, run, result, relTol);
         foreach (var table in doc.ParametricTables) result.Tables.Add(CompareTable(doc, path, table, relTol, Budget()));
         return result;
+    }
+
+    private static void Explain(EesDocument doc, LseExecutionResult run, EesComparisonResult result, double relTol)
+    {
+        var saved = doc.Variables.Where(v => v.SolveBlock != 0 && !v.IsStringVariable && v.SolvedValue is { } x && double.IsFinite(x) && Math.Abs(x) < 1e50)
+            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().SolvedValue!.Value, StringComparer.OrdinalIgnoreCase);
+        foreach (var (eq, left, right) in run.Executor!.EvaluateAt(saved))
+        {
+            double diff = Math.Abs(left - right), scale = Math.Max(Math.Abs(left), Math.Abs(right));
+            if (diff <= 1e-9 || diff <= relTol * scale) continue;
+            bool arithmetic = !Evaluation.StatementExecutor.UsesExternalFunction(eq);
+            result.Disagreements.Add(new(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", left, right, arithmetic));
+            // Cancellation can leave a few per cent in a difference; a saved solution never misses by more.
+            if (arithmetic && diff > 0.05 * scale && diff > 1e-6 && result.Agreement == EesAgreement.Mismatch) result.Agreement = EesAgreement.StaleReference;
+        }
     }
 
     public static EesTableComparison CompareTable(EesDocument doc, string path, EesParametricTable table, double relTol = DefaultRelativeTolerance, LseRunOptions? options = null)

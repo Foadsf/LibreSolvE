@@ -325,6 +325,46 @@ public class StatementExecutor
         return false;
     }
 
+    /// <summary>Both sides of every equation whose variables all have a given value, leaving out integrals and equations that cannot be evaluated there.</summary>
+    internal List<(EquationNode Equation, double Left, double Right)> EvaluateAt(IReadOnlyDictionary<string, double> values)
+    {
+        var store = _variableStore.Clone();
+        foreach (var (name, value) in values) store.SetVariable(name, value);
+        var evaluator = _evaluator.CreateChildEvaluator(store);
+        var sides = new List<(EquationNode, double, double)>();
+        foreach (var eq in _allExpandedEquations)
+        {
+            if (eq.LeftHandSide is VariableNode lv && IsStringVarName(lv.Name)) continue;
+            if (ContainsCall(eq.LeftHandSide, "INTEGRAL", "RANDOM", "RANDG") || ContainsCall(eq.RightHandSide, "INTEGRAL", "RANDOM", "RANDG")) continue;
+            var vars = CollectVars(eq.LeftHandSide);
+            vars.UnionWith(CollectVars(eq.RightHandSide));
+            if (vars.Any(v => !IsStringVarName(v) && !values.ContainsKey(v) && !_variableStore.Constants.ContainsKey(v) && !VariableStore.IsBuiltInConstant(v))) continue;
+            try { sides.Add((eq, evaluator.Evaluate(eq.LeftHandSide), evaluator.Evaluate(eq.RightHandSide))); }
+            catch (Exception caught) when (caught is not OperationCanceledException) { }
+        }
+        return sides;
+    }
+
+    /// <summary>True when the equation calls a function whose value is a matter of data or correlation, not of arithmetic.</summary>
+    internal static bool UsesExternalFunction(EquationNode eq)
+    {
+        bool found = false;
+        ExpressionNode? Visit(FunctionCallNode f)
+        {
+            if (!Elementary.Contains(f.FunctionName)) found = true;
+            return null;
+        }
+        MapCalls(eq.LeftHandSide, Visit);
+        MapCalls(eq.RightHandSide, Visit);
+        return found;
+    }
+
+    private static readonly HashSet<string> Elementary = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SIN", "COS", "TAN", "ARCSIN", "ARCCOS", "ARCTAN", "SINH", "COSH", "TANH", "EXP", "LN", "LOG10", "SQRT", "ABS", "MIN", "MAX", "SUM", "PRODUCT",
+        "CONVERT", "CONVERTTEMP", "SIGN", "STEP", "IF", "ROUND", "TRUNC", "AVERAGE"
+    };
+
     private void PopulateAllEquationResiduals(SolveReport report)
     {
         report.Residuals.Clear();

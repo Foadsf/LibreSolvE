@@ -20,23 +20,23 @@ public static class EngineeringLibraries
         // --- Fluid Mechanics ---
         reg.RegisterFunction("Moody_f", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
             "Fluid Mechanics", "Moody_f(Re, eps_D)", "Darcy friction factor (laminar 64/Re + exact Colebrook-White)");
-        reg.RegisterFunction("MoodyChart", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
-            "Fluid Mechanics", "MoodyChart(Re, eps_D)", "EES alias for Moody_f Darcy friction factor");
+        reg.RegisterFunction("MoodyChart", 2, 2, args => ChurchillFrictionFactor(args[0], args[1]),
+            "Fluid Mechanics", "MoodyChart(Re, eps_D)", "Darcy friction factor from Churchill's relation, as in EES; smooth from laminar to turbulent flow");
 
         // Crane TP-410 Minor Loss K-factors (EES Fluid Mechanics library parity)
-        reg.RegisterFunction("K_45deg_elbow", 1, 1, args => 16.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+        reg.RegisterFunction("K_45deg_elbow", 1, 1, args => 16.0 * ChurchillFrictionFactor(1e8, args[0]),
             "Fluid Mechanics", "K_45deg_elbow(e_D)", "Minor loss K-factor for 45-degree standard elbow (Crane TP-410)");
-        reg.RegisterFunction("K_90deg_elbow", 1, 1, args => 30.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+        reg.RegisterFunction("K_90deg_elbow", 1, 1, args => 30.0 * ChurchillFrictionFactor(1e8, args[0]),
             "Fluid Mechanics", "K_90deg_elbow(e_D)", "Minor loss K-factor for 90-degree standard elbow (Crane TP-410)");
-        reg.RegisterFunction("K_tee_line", 1, 1, args => 20.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+        reg.RegisterFunction("K_tee_line", 1, 1, args => 20.0 * ChurchillFrictionFactor(1e8, args[0]),
             "Fluid Mechanics", "K_tee_line(e_D)", "Minor loss K-factor for standard tee through-run");
-        reg.RegisterFunction("K_tee_branch", 1, 1, args => 60.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+        reg.RegisterFunction("K_tee_branch", 1, 1, args => 60.0 * ChurchillFrictionFactor(1e8, args[0]),
             "Fluid Mechanics", "K_tee_branch(e_D)", "Minor loss K-factor for standard tee branch flow");
-        reg.RegisterFunction("K_gate_valve", 1, 1, args => 8.0 * MoodyFrictionFactor(1e7, Math.Max(1e-7, args[0])),
+        reg.RegisterFunction("K_gate_valve", 1, 1, args => 8.0 * ChurchillFrictionFactor(1e8, args[0]),
             "Fluid Mechanics", "K_gate_valve(e_D)", "Minor loss K-factor for fully open gate valve");
         reg.RegisterFunction("K_Sharp_Edged_Pipe_Inlet", 1, 1, _ => 0.5,
             "Fluid Mechanics", "K_Sharp_Edged_Pipe_Inlet(D)", "Minor loss K-factor for sharp-edged pipe entrance (0.5)");
-        reg.RegisterFunction("K_ReturnBend", 1, 1, args => Math.Max(0.2, 50.0 * MoodyFrictionFactor(1e7, Math.Max(1e-5, args[0]))),
+        reg.RegisterFunction("K_ReturnBend", 1, 1, args => Math.Max(0.2, 50.0 * ChurchillFrictionFactor(1e8, args[0])),
             "Fluid Mechanics", "K_ReturnBend(e_D)", "Minor loss K-factor for 180-degree return bend");
         reg.RegisterFunction("K_Sharp_Edged_Pipe_Exit", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."),
             "Fluid Mechanics", "K_Sharp_Edged_Pipe_Exit('turbulent')", "Minor loss K-factor for pipe exit (1.0 turbulent, 2.0 laminar)");
@@ -400,6 +400,14 @@ public static class EngineeringLibraries
             "Heat Transfer", "Condensation_Horizontal_Tube('Water', T_sat, T_s, D)", "Nusselt film condensation h on horizontal tube [W/m^2-K]");
         reg.RegisterFunction("HX", 4, 5, _ => throw new NotImplementedException("Dispatched by evaluator."),
             "Heat Transfer", "HX('counterflow', NTU, C1, C2, 'epsilon')", "EES effectiveness-NTU heat exchanger library");
+    }
+
+    /// <summary>Churchill (1977), valid for all Reynolds numbers. EES uses it for MoodyChart and, at Re = 1e8, for its minor-loss library.</summary>
+    public static double ChurchillFrictionFactor(double re, double relRough)
+    {
+        if (re <= 0) throw new ArgumentException("Reynolds number must be positive.");
+        double a = Math.Pow(2.457 * Math.Log(1 / (Math.Pow(7 / re, 0.9) + 0.27 * relRough)), 16), b = Math.Pow(37530 / re, 16);
+        return 8 * Math.Pow(Math.Pow(8 / re, 12) + Math.Pow(a + b, -1.5), 1.0 / 12);
     }
 
     public static double MoodyFrictionFactor(double re, double relRough)

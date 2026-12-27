@@ -330,95 +330,37 @@ public sealed class LookupTableStore
     /// 2D bilinear interpolation on structured 3-column tables (e.g. compressor maps),
     /// with inverse-distance fallback for scattered (x, y, z) data.
     /// </summary>
-    public double Interpolate2D(string tableName, string zCol, string xCol, string yCol, double xVal, double yVal)
+    /// <summary>
+    /// Interpolate2D as in EES: a full second-degree polynomial in x and y, fitted by least squares to the points (16 unless
+    /// told otherwise) nearest to the target in normalized coordinates.
+    /// </summary>
+    public double Interpolate2D(string tableName, string zCol, string xCol, string yCol, double xVal, double yVal, int points = 16)
     {
         if (!TryGetTable(tableName, out var tbl))
             throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
-        int zi = tbl.GetColumnIndex(zCol);
-        int xi = tbl.GetColumnIndex(xCol);
-        int yi = tbl.GetColumnIndex(yCol);
+        int zi = tbl.GetColumnIndex(zCol), xi = tbl.GetColumnIndex(xCol), yi = tbl.GetColumnIndex(yCol);
+        var all = tbl.Rows.Where(r => double.IsFinite(r[xi]) && double.IsFinite(r[yi]) && double.IsFinite(r[zi])).Select(r => (X: r[xi], Y: r[yi], Z: r[zi])).ToList();
+        if (all.Count == 0) throw new InvalidOperationException($"Table '{tableName}' has no complete (x, y, z) points for Interpolate2D.");
+        double Scale(double range) => range > 0 ? range : 1;
+        double sx = Scale(all.Max(p => p.X) - all.Min(p => p.X)), sy = Scale(all.Max(p => p.Y) - all.Min(p => p.Y));
+        var near = all.Select(p => (X: (p.X - xVal) / sx, Y: (p.Y - yVal) / sy, p.Z)).OrderBy(p => p.X * p.X + p.Y * p.Y).Take(Math.Max(6, points)).ToList();
 
-        var pts = new List<(double X, double Y, double Z)>();
-        foreach (var row in tbl.Rows)
+        // With the target as origin, the interpolated value is the constant term.
+        var a = MathNet.Numerics.LinearAlgebra.Matrix<double>.Build.Dense(near.Count, 6, (r, c) => c switch
         {
-            if (xi < row.Length && yi < row.Length && zi < row.Length &&
-                double.IsFinite(row[xi]) && double.IsFinite(row[yi]) && double.IsFinite(row[zi]))
-                pts.Add((row[xi], row[yi], row[zi]));
-        }
-        if (pts.Count == 0)
-            throw new InvalidOperationException($"Table '{tableName}' has no valid (x, y, z) points for Interpolate2D.");
+            0 => 1, 1 => near[r].X, 2 => near[r].Y, 3 => near[r].X * near[r].X, 4 => near[r].Y * near[r].Y, _ => near[r].X * near[r].Y
+        });
+        var z = MathNet.Numerics.LinearAlgebra.Vector<double>.Build.Dense(near.Select(p => p.Z).ToArray());
+        // The pseudo-inverse also covers point sets too regular to fix all six coefficients.
+        return (a.PseudoInverse() * z)[0];
+    }
 
-        // Group into distinct X-slices for exact structured-grid bilinear interpolation
-        var xGroups = pts
-            .GroupBy(p => Math.Round(p.X, 9))
-            .Select(g => (X: g.First().X, Slice: g.OrderBy(p => p.Y).ToList()))
-            .OrderBy(g => g.X)
-            .ToList();
-
-        if (xGroups.Count >= 2 && xGroups.All(g => g.Slice.Count >= 2))
-        {
-            static double Interp1D(List<(double X, double Y, double Z)> slice, double yTarget)
-            {
-                if (yTarget <= slice[0].Y)
-                {
-                    if (slice.Count == 1) return slice[0].Z;
-                    double dy = slice[1].Y - slice[0].Y;
-                    return Math.Abs(dy) > 1e-15 ? slice[0].Z + (yTarget - slice[0].Y) / dy * (slice[1].Z - slice[0].Z) : slice[0].Z;
-                }
-                if (yTarget >= slice[^1].Y)
-                {
-                    int k = slice.Count - 1;
-                    double dy = slice[k].Y - slice[k - 1].Y;
-                    return Math.Abs(dy) > 1e-15 ? slice[k].Z + (yTarget - slice[k].Y) / dy * (slice[k].Z - slice[k - 1].Z) : slice[k].Z;
-                }
-                for (int i = 0; i < slice.Count - 1; i++)
-                {
-                    if (yTarget >= slice[i].Y && yTarget <= slice[i + 1].Y)
-                    {
-                        double dy = slice[i + 1].Y - slice[i].Y;
-                        double t = Math.Abs(dy) > 1e-15 ? (yTarget - slice[i].Y) / dy : 0.0;
-                        return slice[i].Z + t * (slice[i + 1].Z - slice[i].Z);
-                    }
-                }
-                return slice[0].Z;
-            }
-
-            int ix0 = 0, ix1 = 1;
-            if (xVal <= xGroups[0].X) { ix0 = 0; ix1 = 1; }
-            else if (xVal >= xGroups[^1].X) { ix0 = xGroups.Count - 2; ix1 = xGroups.Count - 1; }
-            else
-            {
-                for (int i = 0; i < xGroups.Count - 1; i++)
-                {
-                    if (xVal >= xGroups[i].X && xVal <= xGroups[i + 1].X)
-                    {
-                        ix0 = i; ix1 = i + 1;
-                        break;
-                    }
-                }
-            }
-            double z0 = Interp1D(xGroups[ix0].Slice, yVal);
-            double z1 = Interp1D(xGroups[ix1].Slice, yVal);
-            double dx = xGroups[ix1].X - xGroups[ix0].X;
-            double tx = Math.Abs(dx) > 1e-15 ? (xVal - xGroups[ix0].X) / dx : 0.0;
-            return z0 + tx * (z1 - z0);
-        }
-
-        // Scattered fallback: normalized inverse-distance-squared weighting
-        double xSpan = Math.Max(1e-9, pts.Max(p => p.X) - pts.Min(p => p.X));
-        double ySpan = Math.Max(1e-9, pts.Max(p => p.Y) - pts.Min(p => p.Y));
-        double wSum = 0.0, wzSum = 0.0;
-        foreach (var p in pts)
-        {
-            double dx = (xVal - p.X) / xSpan;
-            double dy = (yVal - p.Y) / ySpan;
-            double d2 = dx * dx + dy * dy;
-            if (d2 < 1e-18) return p.Z;
-            double wt = 1.0 / (d2 * d2);
-            wSum += wt;
-            wzSum += wt * p.Z;
-        }
-        return wzSum / wSum;
+    /// <summary>Whether the cell exists and holds a value.</summary>
+    public bool CellHasValue(string tableName, double row, string column)
+    {
+        if (!TryGetTable(tableName, out var tbl)) throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int r = (int)Math.Round(row) - 1, c = tbl.GetColumnIndex(column);
+        return r >= 0 && r < tbl.Rows.Count && c < tbl.Rows[r].Length && double.IsFinite(tbl.Rows[r][c]);
     }
 }
 

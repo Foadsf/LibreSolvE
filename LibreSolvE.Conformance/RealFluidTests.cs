@@ -210,4 +210,59 @@ public class RealFluidTests(ITestOutputHelper output)
     [InlineData("Density", "T", 5, "P", 100)]
     public void States_outside_the_fluid_range_are_refused(string property, string a, double x, string b, double y)
         => Assert.Throws<ArgumentOutOfRangeException>(() => Property(property, "R134a", Units("SI K kPa kJ mass"), (a, x), (b, y)));
+
+    [Fact]
+    public void Moist_air_matches_EES()
+    {
+        // Supermkt.ees (English units) and errorbars.EES (SI).
+        var eng = Units("Eng F psia mass");
+        Close(0.006470670735443741, Property("HumRat", "AirH2O", eng, ("T", 62), ("R", 0.55), ("P", 14.7)), 1e-6);
+        Close(21.9053891617293, Property("Enthalpy", "AirH2O", eng, ("T", 62), ("R", 0.55), ("P", 14.7)), 3e-4);
+        Close(28.29688202817554, Property("Enthalpy", "AirH2O", eng, ("T", 74), ("R", 0.54), ("P", 14.7)), 3e-4);
+        var si = Units("SI C kPa kJ mass");
+        Close(0.0074980575, Property("HumRat", "AirH2O", si, ("T", 20), ("B", 14), ("P", 101.3)), 1e-3);
+        Close(0.51592177, Property("RelHum", "AirH2O", si, ("T", 20), ("B", 14), ("P", 101.3)), 1e-3);
+    }
+
+    [Fact]
+    public void Moist_air_state_is_recovered_from_every_pair_of_properties()
+    {
+        var u = Units("SI C kPa kJ mass");
+        foreach (var (t, r) in new[] { (25.0, 0.5), (-10.0, 0.8), (60.0, 0.1), (5.0, 0.95) })
+        {
+            double Of(string name) => Property(name, "AirH2O", u, ("T", t), ("R", r), ("P", 101.325));
+            var known = new Dictionary<string, double> { ["T"] = t, ["R"] = r, ["W"] = Of("HumRat"), ["D"] = Of("DewPoint"), ["B"] = Of("WetBulb"), ["H"] = Of("Enthalpy"), ["S"] = Of("Entropy"), ["V"] = Of("Volume") };
+            foreach (var (a, b) in new[] { ("T", "W"), ("T", "D"), ("T", "B"), ("T", "H"), ("T", "V"), ("W", "R"), ("W", "B"), ("W", "H"), ("W", "V"), ("R", "D"), ("R", "B"), ("R", "H"), ("R", "S"), ("D", "B"), ("D", "H") })
+            {
+                double tBack = Property("Temperature", "AirH2O", u, (a, known[a]), (b, known[b]), ("P", 101.325)), rBack = Property("RelHum", "AirH2O", u, (a, known[a]), (b, known[b]), ("P", 101.325));
+                Assert.True(Math.Abs(tBack - t) < 1e-5 && Math.Abs(rBack - r) < 1e-5, $"T={t}, R={r} from {a} and {b}: T={tBack}, R={rBack}");
+            }
+        }
+    }
+
+    [Fact]
+    public void Transport_and_sound_speed_follow_the_unit_system()
+    {
+        var si = Units("SI C kPa kJ mass");
+        var eng = Units("Eng F psia mass");
+        double Ratio(string name) => Property(name, "Air", eng, ("T", 77), ("P", 14.695948775)) / Property(name, "Air", si, ("T", 25), ("P", 101.325));
+        Close(2419.0883, Ratio("Viscosity"), 1e-6);          // lb_m/ft-hr
+        Close(0.57778932, Ratio("Conductivity"), 1e-6);      // Btu/hr-ft-F
+        Close(3.2808399, Ratio("SoundSpeed"), 1e-6);         // ft/s
+        Close(1, Ratio("Prandtl"), 1e-9);
+    }
+
+    [Theory]
+    [InlineData("f = MoodyChart(10000, 0.001)", "f", 0.03269019858359407)]        // moody.ees
+    [InlineData("K = K_45deg_elbow(1e-6)", "K", 0.10409655751902444)]             // DualAxes.EES
+    [InlineData("e = HX('crossflow_both_unmixed', 0.80438977, 72.60162, 125.48388, 'epsilon')", "e", 0.47082447)] // HX_effectiveness.EES
+    public void Library_functions_return_the_values_EES_stored(string source, string name, double expected)
+    {
+        var res = LseEngine.Run(source);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Close(expected, res.Store!.GetVariable(name), 1e-7);
+    }
+
+    private static void Close(double expected, double actual, double relative)
+        => Assert.True(Math.Abs(actual - expected) <= relative * Math.Abs(expected), $"expected {expected:G9}, got {actual:G9}");
 }
