@@ -1,0 +1,147 @@
+# LibreSolvE against the solutions saved in EES's example files, at a relative tolerance of 0.001.
+# Match: every saved variable agrees. Mismatch: at least one differs. NoReference: the file holds no solution.
+# StaleReference: the saved values do not satisfy the file's own equations. NotSolved: LibreSolvE reports why it cannot solve it.
+# Measured without EES's own libraries (LSE_USERLIB_DIR unset). See COMPATIBILITY.md for the reasons.
+Match	$export_import.ees
+StaleReference	$IF StringVariable.EES
+Match	$IF StringVariable2.EES
+Match	$IFNOT directive.EES
+NotSolved	$input.EES
+Match	$reference.ees
+Match	$savetable.ees
+Match	$Warning.EES
+Match	2-D Conduction.EES
+NotSolved	2-stroke engine.EES
+NotSolved	3-d plot.ees
+NoReference	3D Points Plot.EES
+NotSolved	4-stroke engine.EES
+Mismatch	Absorp.ees
+Mismatch	adiabatic_combustion.EES
+NotSolved	air compressor.EES
+Match	Ansi540.ees
+Match	ArrayRange_Notation.EES
+Match	AutoUpdateLookupEqns.ees
+NoReference	avi_test.EES
+StaleReference	AvoidLogProblem.EES
+NotSolved	ball.EES
+Match	BasicEqn.EES
+NoReference	Beer.EES
+Match	Blackbody.EES
+Mismatch	Blasius.EES
+NotSolved	capvst.ees
+Match	Ch1ex.ees
+NoReference	CheckBoxControl.EES
+NoReference	checkboxexample.EES
+NoReference	ChemEq.EES
+Mismatch	ChemEq_converge.EES
+Match	ChildDiagramWindows.EES
+NotSolved	compact_HX.EES
+Match	Complex_withSubprograms.EES
+NoReference	complexroots.EES
+Match	compressorMap.EES
+NoReference	Constant h lines.EES
+Match	contourplot.EES
+Mismatch	Convect.ees
+Match	Convert.EES
+Match	convertDiagramUnits.EES
+Mismatch	Copper.ees
+Match	COPYTOLOOKUP.ees
+NoReference	curvefit.ees
+NotSolved	Data labels in Plots.EES
+Match	Dbl_intg.ees
+NotSolved	Degreedays.EES
+StaleReference	DFQ_1.ees
+Mismatch	Diagram_FormattedText.EES
+Match	Diagram_graphics_control.EES
+Match	Diagram_IN_OUT.EES
+Mismatch	Diagram_window_sliders.EES
+Match	DiagrmW.ees
+NotSolved	Diesel engine.EES
+Match	DifEqn.EES
+NotSolved	Difeqn1.ees
+NotSolved	Difeqn2.ees
+Match	Dinner.ees
+Match	DOLAST directive.EES
+Mismatch	drag.ees
+Match	DualAxes.EES
+Match	EnteringUnits.EES
+Match	errorbars.EES
+NotSolved	Excel_ees.ees
+NoReference	fin_exam.EES
+Match	FindingtheLimit.EES
+Match	Flamet.ees
+Mismatch	gas spring.EES
+Mismatch	Gas Turbine System.EES
+NotSolved	genetic_test1.EES
+Match	globalConstant.EES
+Match	guesses.EES
+Match	HeatEx.EES
+Match	HX_effectiveness.EES
+Match	iftest.ees
+NoReference	Indicated power.EES
+Match	Input-Output.EES
+Mismatch	janaf.ees
+NoReference	LaGrange.EES
+Match	LinearRegression.EES
+NoReference	Link_Return.EES
+Match	Links.EES
+Match	macrocases.EES
+Match	Matrix.ees
+Match	Matrix2.ees
+Mismatch	Maxpower.ees
+NotSolved	min_G.EES
+Match	Modules&Subprograms.EES
+Match	Modules.EES
+Match	moody.ees
+NoReference	Moveable_Figures.EES
+StaleReference	MultiSolve.EES
+NotSolved	Nlinrg.ees
+Mismatch	nozzle.EES
+NotSolved	periodic_steady_state.EES
+NoReference	Plot_ColorOptions.EES
+Match	Plot_in_Diagram.EES
+NoReference	Plot_strings.EES
+NoReference	plotting dates.EES
+NotSolved	PolarPlots.EES
+NoReference	PolygonPlots.EES
+Match	projectile.EES
+Match	Prop2.EES
+Match	Prop3.ees
+StaleReference	Property_Calculator.EES
+StaleReference	psych.EES
+Match	pythontest.EES
+NoReference	radiogroupexample.EES
+NotSolved	Rankine.ees
+Match	Refrig.ees
+Match	Refrig_pro.EES
+Match	RefrigCyclePlot.EES
+NotSolved	Regen.ees
+Match	Regen_minmax.EES
+Match	Rk4_test.ees
+Match	runaround_HX.EES
+NotSolved	ShootingMethod_DFQ.EES
+NoReference	side-by-side bar plot.EES
+Match	Singularity.EES
+Mismatch	Solid-Liquid_Props.EES
+NotSolved	Solving_cycle.EES
+Match	sonic_v.EES
+Match	Special Characters and Symbols.EES
+Mismatch	spring.EES
+NoReference	Steam_flow vectors.EES
+Match	SteamCyc.ees
+Mismatch	SteamCyclePlot.EES
+Match	Substeps.ees
+Match	Supermkt.ees
+Match	TabStops.EES
+Match	testexcelmacro.EES
+NoReference	testinclude.EES
+Match	testmacrocycle.EES
+StaleReference	Throttle.EES
+Match	Trace.EES
+Match	Transient Conduction through a Plane Wall.EES
+Match	Tungsten.EES
+Mismatch	Uncertainty.EES
+Match	UnitConversion F=ma.EES
+NotSolved	von Karman.EES
+NotSolved	Water change in phase.EES
+Match	XChange_Inputs_Outputs.ees

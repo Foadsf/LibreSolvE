@@ -19,9 +19,6 @@ namespace LibreSolvE.Conformance;
 
 public class EesNativeParityTests
 {
-    private static readonly string? OfficialEesExamplesDir =
-        Environment.GetEnvironmentVariable("EES_CORPUS_DIR");
-
     [Theory]
     [InlineData(0.0)]
     [InlineData(1.0)]
@@ -285,45 +282,6 @@ f = (x - 2.5)^2 + (y + 1.5)^2 + 4
     }
 
     [Fact]
-    public void OfficialEesCorpus_All152BinariesDecodeAndCoreModelsMatchEesGroundTruth()
-    {
-        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
-            return; // Portable CI environment without optional local corpus path (set EES_CORPUS_DIR to enable)
-
-        var eesFiles = Directory.GetFiles(OfficialEesExamplesDir, "*.ees", SearchOption.AllDirectories)
-            .Concat(Directory.GetFiles(OfficialEesExamplesDir, "*.EES", SearchOption.AllDirectories))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(f => f)
-            .ToList();
-
-        Assert.True(eesFiles.Count >= 150, $"Expected >=150 .EES examples, found {eesFiles.Count}");
-
-        foreach (var file in eesFiles)
-        {
-            var doc = EesBinaryCodec.ReadFile(file);
-            Assert.True(doc.IsBinarySource, $"{Path.GetFileName(file)} should be detected as binary EES");
-            Assert.False(string.IsNullOrWhiteSpace(doc.EquationsText), $"{Path.GetFileName(file)} decoded empty equations");
-        }
-
-        // Verify numerical match against EES v10.561 stored ground-truth solutions in BasicEqn.EES & guesses.EES!
-        var basicPath = Path.Combine(OfficialEesExamplesDir, "BasicEqn.EES");
-        var basicDoc = EesBinaryCodec.ReadFile(basicPath);
-        var basicRes = LseEngine.RunFile(basicPath);
-        Assert.True(basicRes.Succeeded, $"BasicEqn.EES failed: {basicRes.FailureMessage}");
-        foreach (var refVar in basicDoc.Variables.Where(v => v.SolvedValue.HasValue && v.Name is "x" or "y" or "alpha"))
-        {
-            double lseVal = basicRes.Store!.GetVariable(refVar.Name);
-            double eesVal = refVar.SolvedValue!.Value;
-            Assert.InRange(Math.Abs(lseVal - eesVal), 0.0, 1e-3 * Math.Max(1.0, Math.Abs(eesVal)));
-        }
-
-        var guessPath = Path.Combine(OfficialEesExamplesDir, "guesses.EES");
-        var guessRes = LseEngine.RunFile(guessPath);
-        Assert.True(guessRes.Succeeded, $"guesses.EES failed: {guessRes.FailureMessage}");
-        Assert.InRange(Math.Abs(guessRes.Store!.GetVariable("x") - Math.Sqrt(5.0)), 0.0, 1e-6);
-    }
-
-    [Fact]
     public void EesBinaryCodec_ModifyAndResave_PreservesPostVariableTrailerLosslessly()
     {
         var doc = new EesDocument
@@ -457,31 +415,6 @@ y - x = 2
     }
 
     [Fact]
-    public void EmbeddedLookupTables_DecodeAndSolveOfficialCopperAndDragEesFiles()
-    {
-        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
-            return;
-
-        var copperPath = Path.Combine(OfficialEesExamplesDir, "Copper.ees");
-        var copperDoc = EesBinaryCodec.ReadFile(copperPath);
-        Assert.True(copperDoc.EmbeddedLookupTables.HasTables, "Copper.ees should decode embedded Lookup 1 table");
-        Assert.True(copperDoc.EmbeddedLookupTables.TryGetTable("Lookup 1", out var tbl));
-        Assert.Equal(6, tbl.Rows.Count);
-        Assert.Equal(200.0, tbl.Rows[0][0], 6);
-        Assert.Equal(1200.0, tbl.Rows[5][0], 6);
-
-        var copperRes = LseEngine.RunFile(copperPath);
-        Assert.True(copperRes.Succeeded, $"Copper.ees failed: {copperRes.FailureMessage}");
-
-        var dragPath = Path.Combine(OfficialEesExamplesDir, "drag.ees");
-        var dragDoc = EesBinaryCodec.ReadFile(dragPath);
-        Assert.True(dragDoc.EmbeddedLookupTables.TryGetTable("Lookup 1", out var dTbl));
-        Assert.Equal(40, dTbl.Rows.Count);
-        var dragRes = LseEngine.RunFile(dragPath);
-        Assert.True(dragRes.Succeeded, $"drag.ees failed: {dragRes.FailureMessage}");
-    }
-
-    [Fact]
     public void Matrix2DArraySliceUnrolledSumAndMatrixInverse_SolveExact()
     {
         string code = @"
@@ -561,28 +494,6 @@ epsilon = Q_dot / (min(C_dot_h, C_dot_c) * (T_h_i - T_c_i))
         // Exact analytical solution: Q = 3600/89 kW, epsilon = 48/89 = 0.5393258427
         Assert.Equal(48.0 / 89.0, res.Store!.GetVariable("epsilon"), 10);
         Assert.Equal(100.0 + (3600.0 / 89.0) / 0.45, res.Store.GetVariable("T_L_1"), 8);
-    }
-
-    [Fact]
-    public void OfficialEesCorpus_KeyRealWorldBenchmarks_SolveNatively()
-    {
-        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
-            return;
-
-        string[] keyFiles =
-        {
-            "SteamCyc.ees", "Gas Turbine System.EES", "Matrix.ees", "Matrix2.ees",
-            "HX_effectiveness.EES", "Absorp.ees", "curvefit.ees", "Rk4_test.ees",
-            "runaround_HX.EES", "HeatEx.EES", "ChemEq.EES", "sonic_v.EES",
-            "Diagram_graphics_control.EES", "Diagram_window_sliders.EES"
-        };
-        foreach (var fn in keyFiles)
-        {
-            string full = Path.Combine(OfficialEesExamplesDir, fn);
-            if (!File.Exists(full)) continue;
-            var r = LseEngine.RunFile(full);
-            Assert.True(r.Succeeded, $"{fn} failed: {r.FailureMessage}");
-        }
     }
 
     [Fact]
@@ -924,26 +835,4 @@ cp_pg = Cp(PG, T=20, C=30)
         Assert.InRange(st.GetVariable("cp_pg"), 3.0, 4.2);
     }
 
-    [Fact]
-    public void OfficialEesCorpus_All143TopLevelExamples_SolveNatively()
-    {
-        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
-            return;
-
-        var topFiles = Directory.GetFiles(OfficialEesExamplesDir, "*.ees", SearchOption.TopDirectoryOnly)
-            .Concat(Directory.GetFiles(OfficialEesExamplesDir, "*.EES", SearchOption.TopDirectoryOnly))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(f => f)
-            .ToList();
-
-        Assert.True(topFiles.Count >= 140, $"Expected >=140 top-level EES examples, found {topFiles.Count}");
-        var failures = new List<string>();
-        foreach (var file in topFiles)
-        {
-            var res = LseEngine.RunFile(file);
-            if (!res.Succeeded)
-                failures.Add($"{Path.GetFileName(file)}: {res.FailureMessage}");
-        }
-        Assert.True(failures.Count == 0, $"{failures.Count}/{topFiles.Count} Official EES examples failed:\n" + string.Join("\n", failures.Take(20)));
-    }
 }

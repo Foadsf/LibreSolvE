@@ -706,7 +706,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _activeLookupTables = new LookupTableStore();
         RefreshLookupTableList();
         RefreshParametricTables();
-        VariableInfoRows.Clear();
+        ClearSolution();
         if (ex.FilePath != null && File.Exists(ex.FilePath))
         {
             _filePath = ex.FilePath;
@@ -724,6 +724,22 @@ public partial class MainWindowViewModel : ViewModelBase
         RunFile();
     }
 
+    /// <summary>The solution shown belongs to the model that was open before.</summary>
+    private void ClearSolution()
+    {
+        _lastResult = null;
+        VariableInfoRows.Clear();
+        ParameterSliders.Clear();
+        SolutionVM.UpdateResults(null);
+        BlockRows.Clear();
+        ResidualRows.Clear();
+        UnitIssueRows.Clear();
+        IntegralTableVM.UpdateFromIntegralTable(new Dictionary<string, List<double>>());
+        RemarksText = PiSummaryText = FormattedEquationsText = "";
+        ArraysTableText = "The model is not solved.";
+        RebuildPlots(null, null);
+    }
+
     private async Task NewFileAsync()
     {
         if (!await MayDiscardAsync()) return;
@@ -734,7 +750,7 @@ public partial class MainWindowViewModel : ViewModelBase
         _activeLookupTables = new LookupTableStore();
         RefreshLookupTableList();
         RefreshParametricTables();
-        VariableInfoRows.Clear();
+        ClearSolution();
         WindowTitle = "Untitled - LibreSolvE";
         EquationsVM.EquationText = "";
         MarkSaved();
@@ -1303,7 +1319,7 @@ public partial class MainWindowViewModel : ViewModelBase
             _activeLookupTables.AddTable(tbl);
         RefreshLookupTableList();
         RefreshParametricTables();
-        VariableInfoRows.Clear();
+        ClearSolution();
         if (doc.IsBinarySource)
         {
             _useCustomUnitConfig = true;

@@ -33,6 +33,7 @@
          relative "../../.." path guess. -->
     <None Include="..\examples\**\*.lse" Link="examples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Data\*.gz" />
+    <None Update="Data\*.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="conformance-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
