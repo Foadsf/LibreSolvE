@@ -17,21 +17,17 @@ namespace LibreSolvE.Core.Properties;
 internal static class ExpandedPropertyCatalogs
 {
     public static void PopulateAll(
-        Dictionary<string, ThermophysicalProperties.RealFluidModel> realFluids,
         Dictionary<string, ThermophysicalProperties.SolidLiquidModel> solidData,
         Dictionary<string, string> aliasMap,
         Dictionary<string, string[]> fluidCatalog)
     {
-        var addedRealNames = new List<string>();
         var addedIncompLiquidNames = new List<string>();
         var addedSolidNames = new List<string>();
 
-        LoadCoolPropRealFluids(realFluids, aliasMap, addedRealNames);
         LoadCoolPropIncompressibles(solidData, aliasMap, addedIncompLiquidNames);
         PopulateExtendedSolidsAndLiquids(solidData, aliasMap, addedSolidNames, addedIncompLiquidNames);
 
-        if (addedRealNames.Count > 0)
-            fluidCatalog["Extended Real Fluids (CoolProp / NIST)"] = addedRealNames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
+        fluidCatalog["Real fluids (Helmholtz equations of state)"] = RealFluidLibrary.Names.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
         if (addedIncompLiquidNames.Count > 0)
             fluidCatalog["Extended Incompressible Fluids, Oils & Brines (CoolProp)"] = addedIncompLiquidNames.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
         if (addedSolidNames.Count > 0)
@@ -47,90 +43,6 @@ internal static class ExpandedPropertyCatalogs
 
     private static string NormalizeKey(string raw)
         => raw.Trim().Trim('\'', '"').ToUpperInvariant().Replace("-", "").Replace(" ", "");
-
-    private static void LoadCoolPropRealFluids(
-        Dictionary<string, ThermophysicalProperties.RealFluidModel> realFluids,
-        Dictionary<string, string> aliasMap,
-        List<string> addedDisplayNames)
-    {
-        var asm = Assembly.GetExecutingAssembly();
-        string? resName = asm.GetManifestResourceNames()
-            .FirstOrDefault(n => n.EndsWith("real_fluids_coolprop.tsv.gz", StringComparison.OrdinalIgnoreCase));
-        if (resName == null) return;
-
-        using var raw = asm.GetManifestResourceStream(resName);
-        if (raw == null) return;
-        using var gz = new GZipStream(raw, CompressionMode.Decompress);
-        using var sr = new StreamReader(gz);
-
-        // Skip fluids that are handled by dedicated IAPWS-IF97 / IdealGas keys unless aliased
-        var skipPrimary = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "WATER", "AIR", "N2", "NITROGEN", "O2", "OXYGEN", "H2", "HYDROGEN",
-            "HE", "HELIUM", "AR", "ARGON", "NE", "NEON", "CH4", "METHANE", "CO", "CARBONMONOXIDE"
-        };
-
-        string? line;
-        while ((line = sr.ReadLine()) != null)
-        {
-            if (line.Length == 0 || line[0] == '#') continue;
-            var cols = line.Split('\t');
-            if (cols.Length < 7) continue;
-
-            string displayName = cols[0].Trim();
-            string key = NormalizeKey(displayName);
-            double mm = ParseD(cols[1]);
-            double tc = ParseD(cols[2]);
-            double pc = ParseD(cols[3]);
-            double omega = ParseD(cols[4]);
-            double tt = ParseD(cols[5]);
-            double cpMass = ParseD(cols[6]);
-            string aliasesRaw = cols.Length > 7 ? cols[7] : "";
-
-            if (mm <= 0 || tc <= 1.0 || pc <= 100.0) continue;
-
-            // Register aliases to existing key if already present (preserving hand-tuned Antoine fluids)
-            string targetKey = key;
-            if (aliasMap.TryGetValue(key, out string? existingTarget))
-                targetKey = existingTarget;
-
-            bool alreadyExists = realFluids.ContainsKey(targetKey) || skipPrimary.Contains(targetKey);
-            if (!alreadyExists)
-            {
-                // Estimate Rackett reference liquid density at T_ref = min(298.15, 0.75 * Tc)
-                double tRef = Math.Clamp(Math.Min(298.15, 0.75 * tc), Math.Max(10.0, tt), tc * 0.9);
-                double zra = Math.Clamp(0.29056 - 0.08775 * omega, 0.18, 0.31);
-                double R = 8314.462618 / mm;
-                double vLiqRef = (R * tc / pc) * Math.Pow(zra, 1.0 + Math.Pow(Math.Max(0.05, 1.0 - tRef / tc), 2.0 / 7.0));
-                double rhoLiqRef = Math.Clamp(1.0 / Math.Max(1e-5, vLiqRef), 50.0, 3500.0);
-
-                // Estimate ideal-gas Cp linear slope around 300 K, and transport refs via Chapman-Enskog scaling
-                double cp0 = Math.Max(R * 1.4, cpMass * 0.65);
-                double cp1 = Math.Max(0.0, (cpMass - cp0) / 300.0);
-                double muRef = Math.Clamp(1.05e-5 * Math.Sqrt(mm / 44.0), 4e-6, 3e-5);
-                double kRef = Math.Clamp(muRef * (cpMass + 1.25 * R), 0.006, 0.18);
-
-                // AntA = 0, AntB = 0 signals Lee-Kesler corresponding-states vapor pressure P_sat(Tc, Pc, omega)
-                realFluids[key] = new ThermophysicalProperties.RealFluidModel(
-                    mm, tc, pc, Math.Max(4.0, tt), omega,
-                    0.0, 0.0, 0.0,
-                    cp0, cp1, -cp1 * 2.5e-4, 0.0,
-                    200000.0, 1000.0, rhoLiqRef, tRef,
-                    muRef, kRef);
-                addedDisplayNames.Add(displayName);
-            }
-
-            if (!string.IsNullOrWhiteSpace(aliasesRaw))
-            {
-                foreach (var al in aliasesRaw.Split('|', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string normAl = NormalizeKey(al);
-                    if (normAl.Length > 0 && !aliasMap.ContainsKey(normAl) && normAl != targetKey && !skipPrimary.Contains(normAl))
-                        aliasMap[normAl] = targetKey;
-                }
-            }
-        }
-    }
 
     private static void LoadCoolPropIncompressibles(
         Dictionary<string, ThermophysicalProperties.SolidLiquidModel> solidData,

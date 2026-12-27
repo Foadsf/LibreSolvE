@@ -99,8 +99,8 @@ hf_CO2 = Enthalpy_formation(CO2)
         // Exact textbook stoichiometric CH4-air adiabatic flame temp (no dissociation): ~2328 K
         double tAd = res.Store!.GetVariable("T_ad");
         Assert.InRange(tAd, 2240.0, 2400.0);
-        // Exact JANAF CO2 enthalpy of formation: -393,520 kJ/kmol
-        Assert.InRange(Math.Abs(res.Store.GetVariable("hf_CO2") - (-393520.0)), 0.0, 1.0);
+        // CO2 enthalpy of formation in the NASA Glenn tables that EES documents: -393,510 kJ/kmol
+        Assert.InRange(Math.Abs(res.Store.GetVariable("hf_CO2") - (-393510.0)), 0.0, 1.0);
     }
 
     [Fact]

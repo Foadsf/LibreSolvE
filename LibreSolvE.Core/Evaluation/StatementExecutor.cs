@@ -1469,10 +1469,11 @@ public class StatementExecutor
             {
                 ParseConstantDirective(text);
             }
-            else if (text.StartsWith("$Load", StringComparison.OrdinalIgnoreCase))
+            else if (text.StartsWith("$Reference", StringComparison.OrdinalIgnoreCase))
             {
-                if (text.Contains("NASA", StringComparison.OrdinalIgnoreCase))
-                    _functionRegistry.UnitSystem.NasaMode = true;
+                var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length >= 3)
+                    _functionRegistry.UnitSystem.ReferenceStates[Properties.ThermophysicalProperties.KeyOf(words[1])] = words[2];
             }
         }
     }

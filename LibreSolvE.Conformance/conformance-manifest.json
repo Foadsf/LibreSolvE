@@ -217,7 +217,7 @@
     {
       "file": "038_AdiabaticFlameTemp_CH4_JANAF_Molar.lse",
       "expectSucceed": true,
-      "expectedValues": { "hf_CO2": -393520.0, "hf_H2O": -241820.0, "hf_CH4": -74850.0 }
+      "expectedValues": { "hf_CO2": -393510.0, "hf_H2O": -241826.0, "hf_CH4": -74600.0 }
     },
     {
       "file": "039_ExergyAndOrganicRankineCycle_R245fa.lse",

@@ -109,7 +109,7 @@ public static class ThermophysicalProperties
 
     static ThermophysicalProperties()
     {
-        ExpandedPropertyCatalogs.PopulateAll(RealFluids, SolidData, DynamicAliases, FluidCatalogBacking);
+        ExpandedPropertyCatalogs.PopulateAll(SolidData, DynamicAliases, FluidCatalogBacking);
         FluidCatalog = FluidCatalogBacking;
         SupportedFluids = FluidCatalogBacking
             .Where(kvp => !kvp.Key.StartsWith("NASA Glenn CEA", StringComparison.OrdinalIgnoreCase))
@@ -124,10 +124,8 @@ public static class ThermophysicalProperties
         string fluid = CanonicalFluid(fluidName);
         if (fluid == "AIRH2O") return "psychrometric";
         if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "brine/incompressible" : "incompressible";
-        if (IdealGases.ContainsKey(fluid)) return "ideal";
-        if (fluid == "WATER" || RealFluids.ContainsKey(fluid)) return "real";
-        if (NasaCeaDatabase.TryGetSpecies(fluidName, out _)) return "nasa-cea";
-        return "real";
+        if (RealFluidLibrary.TryGet(fluid, out _)) return "real";
+        return fluid is "NH3H2O" or "LIBRH2O" ? "mixture" : IdealGas.TryGet(fluid, out _) ? "ideal" : throw UnknownFluid(fluidName);
     }
 
     public static string EvaluatePhaseString(
@@ -138,9 +136,8 @@ public static class ThermophysicalProperties
         string fluid = CanonicalFluid(fluidName);
         if (fluid == "AIRH2O") return "moist air";
         if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "incompressible liquid" : "solid";
-        if (IdealGases.ContainsKey(fluid)) return "ideal gas";
-        if (fluid != "WATER" && !RealFluids.ContainsKey(fluid) && NasaCeaDatabase.TryGetSpecies(fluidName, out var nsp))
-            return nsp.Name.Contains('(') ? "condensed phase (NASA CEA)" : "ideal gas (NASA CEA)";
+        if (!RealFluidLibrary.TryGet(fluid, out _) && IdealGas.TryGet(fluid, out var gas))
+            return gas.Name.Contains('(') ? "condensed phase (NASA CEA)" : "ideal gas";
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
         var state = SolveFluidState(fluid, si);
@@ -192,17 +189,17 @@ public static class ThermophysicalProperties
         }
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
-        var st = SolveFluidState(fluid, si);
+        var st = SolveInReference(fluid, si, units);
         double mm = GetMolarMass(fluid);
         double R = 8314.462618 / mm;
         double rhoSt = 1.0 / st.V;
         double z = st.P * st.V / Math.Max(1e-12, R * st.T);
         double gamma = st.Cp / Math.Max(1e-9, st.Cv);
         double prSt = st.Cp * st.Viscosity / Math.Max(1e-12, st.Conductivity);
-        double sigma = SurfaceTensionSI(fluid, st.T);
-        double beta = ComputeVolExpCoefSI(fluid, st);
-        double muJt = (st.T * st.V * beta - st.V) / Math.Max(1e-9, st.Cp);
-        string cat = fluid == "WATER" ? "Water / Steam (IAPWS-IF97)" : (RealFluids.ContainsKey(fluid) ? "Real Fluid (EOS)" : "Ideal / JANAF Gas");
+        bool isReal = RealFluidLibrary.TryGet(fluid, out var real);
+        double sigma = isReal && real.HasSurfaceTension ? real.SurfaceTension(st.T) : 0;
+        var (beta, _, muJt) = Derivatives(fluid, st);
+        string cat = fluid == "WATER" ? "Water / Steam (IAPWS-95)" : isReal ? "Real fluid (Helmholtz equation of state)" : "Ideal gas (NASA Glenn)";
 
         return new PropertySnapshot(
             fluidName, cat, ClassifyPhase(fluid, st),
@@ -228,46 +225,6 @@ public static class ThermophysicalProperties
 
         string rawFluidTrim = (fluidName ?? "").Trim().Trim('\'', '"');
         string fluid = CanonicalFluid(rawFluidTrim);
-
-        // EES Chemical Equilibrium & Combustion Parity (JANAF / NASA):
-        // In EES, chemical formulas (CO2, H2O, CO, NO, N2, O2, H2, CH4, NO2, SO2, etc.) evaluated with
-        // single-property T (no P/x) OR in molar basis without quality x use NASA Glenn CEA reference
-        // states (including standard enthalpy of formation Hf298), while Water/Steam/CarbonDioxide/R744
-        // remain real fluids.
-        bool isExplicitRealName = rawFluidTrim.Equals("Water", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("Steam", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.StartsWith("Steam_", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("CarbonDioxide", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("R744", StringComparison.OrdinalIgnoreCase)
-            || rawFluidTrim.Equals("AirH2O", StringComparison.OrdinalIgnoreCase);
-        bool hasQualityArg = namedInputs.ContainsKey("x") || namedInputs.ContainsKey("X");
-        bool isOnlyTArg = namedInputs.Count == 1 && (namedInputs.ContainsKey("T") || namedInputs.ContainsKey("t"));
-        bool isTAndPOnly = !hasQualityArg && (namedInputs.ContainsKey("T") || namedInputs.ContainsKey("t"))
-            && (namedInputs.Count == 1 || (namedInputs.Count == 2 && (namedInputs.ContainsKey("P") || namedInputs.ContainsKey("p"))));
-        if (!isExplicitRealName && !SolidData.ContainsKey(fluid)
-            && prop is "ENTHALPY" or "ENTROPY" or "CP" or "CV" or "INTENERGY" or "GIBBS" or "GIBBSFREEENERGY"
-            && (isOnlyTArg || (units.MassBasis.Equals("molar", StringComparison.OrdinalIgnoreCase) && isTAndPOnly))
-            && NasaCeaDatabase.TryGetSpecies(rawFluidTrim, out var nasaSp))
-        {
-            double tInNasa = namedInputs.TryGetValue("T", out double tn) ? tn : namedInputs["t"];
-            double? pInNasa = namedInputs.TryGetValue("P", out double pn) ? pn : (namedInputs.TryGetValue("p", out double pn2) ? pn2 : null);
-            if (NasaCeaDatabase.TryEvaluate(nasaSp.Name, tInNasa, pInNasa, units, out double cpN, out double hN, out double sN, out double mmN))
-            {
-                double tK = ToKelvin(tInNasa, units);
-                double rSpecJkgK = 8314.462618 / mmN;
-                double rInUnits = FromJPerKgK(rSpecJkgK, units, mmN);
-                return prop switch
-                {
-                    "CP" => cpN,
-                    "CV" => Math.Max(1e-6, cpN - rInUnits),
-                    "ENTHALPY" => hN,
-                    "INTENERGY" => hN - FromJPerKg(rSpecJkgK * tK, units, mmN),
-                    "ENTROPY" => sN,
-                    "GIBBS" or "GIBBSFREEENERGY" => hN - tK * sN,
-                    _ => hN
-                };
-            }
-        }
 
         // EES Aqueous Glycol / Brine Concentration Support: e.g. Density(EG, T=323 [K], C=20 [%])
         if (rawFluidTrim.Equals("EG", StringComparison.OrdinalIgnoreCase)
@@ -301,12 +258,12 @@ public static class ThermophysicalProperties
         if (prop == "MOLARMASS") return mm;
         if (prop == "T_CRIT") return FromKelvin(GetTCrit(fluid), units);
         if (prop == "P_CRIT") return FromPa(GetPCrit(fluid), units);
-        if (prop == "V_CRIT") return FromM3PerKg(GetVCrit(fluid), units, mm);
+        if (prop == "V_CRIT") return FromM3PerKg(1 / (Constants(fluid).RhoC * Constants(fluid).MolarMass), units, mm);
         if (prop == "T_TRIPLE") return FromKelvin(GetTTriple(fluid), units);
-        if (prop == "P_TRIPLE") return FromPa(GetPTriple(fluid), units);
-        if (prop is "T_NBP" or "NORMALBOILINGPT") return FromKelvin(SaturationT(fluid, 101325.0), units);
+        if (prop == "P_TRIPLE") return FromPa(Constants(fluid).PTriple, units);
+        if (prop is "T_NBP" or "NORMALBOILINGPT") return FromKelvin(Constants(fluid).SaturationTemperature(101325), units);
         if (prop == "FREEZINGPT") return FromKelvin(GetTTriple(fluid), units);
-        if (prop == "ACENTRICFACTOR") return GetAcentricFactor(fluid);
+        if (prop == "ACENTRICFACTOR") return Constants(fluid).Acentric;
         if (prop == "ENTHALPY_FUSION") return FromJPerKg(GetEnthalpyFusionSI(fluid), units, mm);
         if (prop == "ENTHALPY_FORMATION") return FromJPerKg(GetEnthalpyFormationSI(fluid), units, mm);
         if (prop == "HIGHERHEATINGVALUE") return FromJPerKg(GetHeatingValueSI(fluid, higher: true), units, mm);
@@ -321,13 +278,6 @@ public static class ThermophysicalProperties
             return BinaryMixtures.EvaluateNh3H2O(prop, namedInputs, units);
         if (fluid == "LIBRH2O" || fluid == "LIBR")
             return BinaryMixtures.EvaluateLiBrH2O(prop, namedInputs, units);
-
-        // NASA / JANAF mode ($Load NASA): use absolute formation enthalpy & standard-state Gibbs energy
-        if (units.NasaMode && prop is "ENTHALPY" or "ENTROPY" or "CP" or "GIBBSFREEENERGY" or "INTENERGY" &&
-            TryMapNasaSpecies(fluid, out string nasaKey))
-        {
-            return EvaluateNasaProperty(prop, nasaKey, namedInputs, units);
-        }
 
         // Psychrometrics
         if (fluid == "AIRH2O")
@@ -353,10 +303,7 @@ public static class ThermophysicalProperties
         if (prop == "ENTHALPY_VAPORIZATION")
         {
             double t = si.TryGetValue("T", out double tv) ? tv : SaturationT(fluid, si["P"]);
-            double pSat = SaturationP(fluid, t);
-            var stL = ComputeFluidStateTPX(fluid, t, pSat, 0.0);
-            var stV = ComputeFluidStateTPX(fluid, t, pSat, 1.0);
-            return FromJPerKg(stV.H - stL.H, units, mm);
+            return FromJPerKg(Constants(fluid).FromTX(t, 1).H - Constants(fluid).FromTX(t, 0).H, units, mm);
         }
         if (prop == "SURFACETENSION")
         {
@@ -375,13 +322,13 @@ public static class ThermophysicalProperties
             var stateInputs = new Dictionary<string, double>(si, StringComparer.OrdinalIgnoreCase);
             stateInputs.Remove("T_0"); stateInputs.Remove("T0"); stateInputs.Remove("P_0"); stateInputs.Remove("P0");
             var stEx = SolveFluidState(fluid, stateInputs);
-            var stDead = ComputeFluidStateTPX(fluid, t0, p0, null);
+            var stDead = SolveFluidState(fluid, new() { ["T"] = t0, ["P"] = p0 });
             double exSI = (stEx.H - stDead.H) - t0 * (stEx.S - stDead.S);
             return FromJPerKg(exSI, units, mm);
         }
 
         // Solve thermodynamic state in SI
-        FluidState state = SolveFluidState(fluid, si);
+        FluidState state = SolveInReference(fluid, si, units);
         double R = 8314.462618 / mm;
         double rho = 1.0 / state.V;
 
@@ -405,9 +352,9 @@ public static class ThermophysicalProperties
             "CONDUCTIVITY" => state.Conductivity,
             "THERMALDIFFUSIVITY" => state.Conductivity / Math.Max(1e-12, rho * state.Cp),
             "PRANDTL" => state.Cp * state.Viscosity / Math.Max(1e-12, state.Conductivity),
-            "VOLEXPCOEF" => ComputeVolExpCoefSI(fluid, state),
-            "ISOTHERMALCOMPRESS" => ComputeIsothermalCompressSI(fluid, state),
-            "JOULETHOMSON" => (state.T * state.V * ComputeVolExpCoefSI(fluid, state) - state.V) / Math.Max(1e-9, state.Cp),
+            "VOLEXPCOEF" => Derivatives(fluid, state).Beta,
+            "ISOTHERMALCOMPRESS" => Derivatives(fluid, state).Kappa,
+            "JOULETHOMSON" => Derivatives(fluid, state).JouleThomson,
             "GIBBSFREEENERGY" or "GIBBS" => FromJPerKg(state.H - state.T * state.S, units, mm),
             "HELMHOLTZFREEENERGY" => FromJPerKg(state.U - state.T * state.S, units, mm),
             "FUGACITY" => FromPa(ComputeFugacitySI(fluid, state), units),
@@ -420,6 +367,23 @@ public static class ThermophysicalProperties
         double T, double P, double V, double H, double U, double S,
         double Cp, double Cv, double Quality, double SoundSpeed,
         double Viscosity, double Conductivity);
+
+    /// <summary>
+    /// Solves for the state with h, u and s counted from the reference state that a $Reference directive selected for the fluid,
+    /// or from its default.
+    /// </summary>
+    private static FluidState SolveInReference(string fluid, Dictionary<string, double> si, UnitSystemConfig units)
+    {
+        if (!units.ReferenceStates.TryGetValue(fluid, out string? id) || !RealFluidLibrary.TryGet(fluid, out var real)
+            || RealFluidLibrary.Reference(real, id) is not { } reference)
+            return SolveFluidState(fluid, si);
+        var (dh, ds) = real.ShiftFromDefault(reference);
+        var shifted = new Dictionary<string, double>(si, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, shift) in new[] { ("H", dh), ("U", dh), ("S", ds) })
+            if (shifted.TryGetValue(key, out double value)) shifted[key] = value - shift;
+        var st = SolveFluidState(fluid, shifted);
+        return st with { H = st.H + dh, U = st.U + dh, S = st.S + ds };
+    }
 
     private static Dictionary<string, double> ConvertInputsToSI(
         string fluid, Dictionary<string, double> namedInputs, UnitSystemConfig units)
@@ -446,7 +410,7 @@ public static class ThermophysicalProperties
 
     private static string ClassifyPhase(string fluid, FluidState st)
     {
-        if (IdealGases.ContainsKey(fluid)) return "ideal gas";
+        if (!RealFluidLibrary.TryGet(fluid, out _)) return "ideal gas";
         if (st.Quality >= 0.0 && st.Quality <= 1.0) return $"saturated (x={st.Quality:F3})";
         double tc = GetTCrit(fluid), pc = GetPCrit(fluid);
         if (st.T >= tc && st.P >= pc) return "supercritical";
@@ -456,63 +420,13 @@ public static class ThermophysicalProperties
     private static string CanonicalFluid(string name)
     {
         string n = name.Trim().Trim('\'', '"').ToUpperInvariant().Replace("-", "").Replace(" ", "");
+        if (n.EndsWith("_IG", StringComparison.Ordinal)) return n[..^3] is "WATER" or "STEAM" ? "H2O" : n[..^3];
+        if (RealFluidLibrary.Key(n) is { } real) return real;
         return n switch
         {
-            "STEAM" or "STEAM_IAPWS" or "STEAM_NBS" or "WATER" or "H2O" => "WATER",
-            "H2O_IG" or "WATER_IG" or "STEAM_IG" => "H2O_IG",
-            "AIR" or "AIR_HA" => "AIR",
-            "AIRH2O" or "MOISTAIR" => "AIRH2O",
-            // Refrigerants
-            "R134A" => "R134A",
-            "R410A" => "R410A",
-            "R22" => "R22",
-            "R32" => "R32",
-            "R1234YF" => "R1234YF",
-            "R1234ZE" or "R1234ZEE" => "R1234ZE",
-            "R404A" => "R404A",
-            "R407C" => "R407C",
-            "R125" => "R125",
-            "R143A" => "R143A",
-            "R152A" => "R152A",
-            "R123" => "R123",
-            "R245FA" => "R245FA",
-            "R11" => "R11",
-            "R12" => "R12",
-            "R717" or "AMMONIA" or "NH3" => "AMMONIA",
-            "CO2" or "CARBONDIOXIDE" or "R744" => "CO2",
-            "CO2_IG" => "CO2_IG",
-            // Hydrocarbons & organics
-            "R290" or "PROPANE" => "PROPANE",
-            "C3H8" => "C3H8",
-            "BUTANE" or "NBUTANE" or "R600" => "BUTANE",
-            "C4H10" => "C4H10",
-            "ISOBUTANE" or "R600A" => "ISOBUTANE",
-            "PENTANE" or "NPENTANE" or "R601" => "PENTANE",
-            "ISOPENTANE" or "R601A" => "ISOPENTANE",
-            "PROPYLENE" or "R1270" or "PROPENE" => "PROPYLENE",
-            "ETHANE" or "R170" => "ETHANE",
-            "C2H6" => "C2H6",
-            "ETHYLENE" or "R1150" => "ETHYLENE",
-            "METHANOL" or "CH3OH" => "METHANOL",
-            "ETHANOL" or "C2H5OH" => "ETHANOL",
-            "TOLUENE" => "TOLUENE",
-            "HEXANE" or "NHEXANE" => "HEXANE",
-            "HEPTANE" or "NHEPTANE" => "HEPTANE",
-            "OCTANE" or "NOCTANE" => "OCTANE",
-            "C8H18" => "C8H18",
-            // Ideal & JANAF gases
-            "N2" or "NITROGEN" => "N2",
-            "O2" or "OXYGEN" => "O2",
-            "H2" or "HYDROGEN" => "H2",
-            "HE" or "HELIUM" => "HE",
-            "AR" or "ARGON" => "AR",
-            "NE" or "NEON" => "NE",
-            "CH4" or "METHANE" or "R50" => "CH4",
-            "CO" or "CARBONMONOXIDE" => "CO",
-            "NO" => "NO",
-            "NO2" => "NO2",
-            "SO2" => "SO2",
-            "H2S" => "H2S",
+            "MOISTAIR" => "AIRH2O",
+            "AMMONIAWATER" => "NH3H2O",
+            "LIBR" => "LIBRH2O",
             // Incompressible liquids & brines
             "WATER_LIQ" or "LIQUIDWATER" => "WATER_LIQ",
             "ENGINEOIL" or "OIL" => "ENGINEOIL",
@@ -564,31 +478,8 @@ public static class ThermophysicalProperties
             "POLYURETHANE" => "POLYURETHANE",
             "PTFE" or "TEFLON" => "PTFE",
             "ICE" => "ICE",
-            _ => DynamicAliases.TryGetValue(n, out string? mapped) ? mapped : (NasaCeaDatabase.TryGetSpecies(name, out var nsp) ? nsp.Name : n)
+            _ => DynamicAliases.TryGetValue(n, out string? mapped) ? mapped : n
         };
-    }
-
-    private static bool IsNasaOnlySpecies(string fluid)
-        => fluid != "WATER" && !RealFluids.ContainsKey(fluid) && !IdealGases.ContainsKey(fluid) && !SolidData.ContainsKey(fluid)
-           && NasaCeaDatabase.TryGetSpecies(fluid, out _);
-
-    private static FluidState ComputeNasaGasState(string fluid, double T, double P)
-    {
-        NasaCeaDatabase.TryGetSpecies(fluid, out var sp);
-        double mm = sp.MolarMass > 0 ? sp.MolarMass : 28.97;
-        double R = 8314.462618 / mm;
-        var (cpMol, hMol, s0Mol) = NasaCeaDatabase.EvaluateMolarSI(sp, T);
-        double cp = (cpMol * 1000.0) / mm;
-        double cv = Math.Max(1.0, cp - R);
-        double h = (hMol * 1000.0) / mm;
-        double u = h - R * T;
-        double s = (s0Mol * 1000.0) / mm - R * Math.Log(Math.Max(1.0, P) / 100000.0);
-        double v = R * T / Math.Max(1.0, P);
-        double gamma = cp / cv;
-        double w = Math.Sqrt(Math.Max(10.0, gamma * R * T));
-        double mu = 1.75e-5 * Math.Sqrt(mm / 28.97) * Math.Pow(Math.Max(50.0, T) / 300.0, 0.72);
-        double kTh = mu * (cp + 1.25 * R);
-        return new FluidState(T, P, v, h, u, s, cp, cv, 100.0, w, mu, kTh);
     }
 
     // =========================================================================
@@ -597,180 +488,57 @@ public static class ThermophysicalProperties
 
     private static FluidState SolveFluidState(string fluid, Dictionary<string, double> si)
     {
-        bool hasT = si.TryGetValue("T", out double T);
-        bool hasP = si.TryGetValue("P", out double P);
-        bool hasX = si.TryGetValue("X", out double X);
-        bool hasH = si.TryGetValue("H", out double H);
-        bool hasU = si.TryGetValue("U", out double U);
-        bool hasS = si.TryGetValue("S", out double S);
-        bool hasV = si.TryGetValue("V", out double V);
-        if (!hasV && (si.TryGetValue("D", out double D) || si.TryGetValue("RHO", out D))) { hasV = true; V = 1.0 / D; }
-
-        // 1-property ideal gas calls (e.g. Enthalpy(Air, T=600), Temperature(Air, h=500), Temperature(Air, u=400))
-        bool isIdealOrNasa = IdealGases.ContainsKey(fluid) || IsNasaOnlySpecies(fluid);
-        if (hasT && !hasP && !hasX && !hasH && !hasU && !hasS && !hasV)
-            return ComputeFluidStateTPX(fluid, T, 101325.0, null);
-        if (hasH && !hasT && !hasP && !hasX && !hasU && !hasS && !hasV && isIdealOrNasa)
-            return ComputeFluidStateTPX(fluid, Bisect(100.0, 5000.0, t => ComputeFluidStateTPX(fluid, t, 101325.0, null).H - H), 101325.0, null);
-        if (hasU && !hasT && !hasP && !hasX && !hasH && !hasS && !hasV && isIdealOrNasa)
-            return ComputeFluidStateTPX(fluid, Bisect(100.0, 5000.0, t => ComputeFluidStateTPX(fluid, t, 101325.0, null).U - U), 101325.0, null);
-
-        // Direct pairs: (T, P), (T, x), (P, x)
-        if (hasT && hasP) return ComputeFluidStateTPX(fluid, T, P, null);
-        if (hasT && hasX) return ComputeFluidStateTPX(fluid, T, SaturationP(fluid, T), X);
-        if (hasP && hasX) return ComputeFluidStateTPX(fluid, SaturationT(fluid, P), P, X);
-
-        // Fixed-P inverse pairs: (P, h), (P, s), (P, v), (P, u)
-        if (hasP && hasH) return SolveFromPAndTarget(fluid, P, H, st => st.H);
-        if (hasP && hasS) return SolveFromPAndTarget(fluid, P, S, st => st.S);
-        if (hasP && hasV) return SolveFromPAndTarget(fluid, P, V, st => st.V);
-        if (hasP && hasU) return SolveFromPAndTarget(fluid, P, U, st => st.U);
-
-        // Fixed-T inverse pairs: (T, v), (T, s), (T, h), (T, u)
-        if (hasT && hasV) return SolveFromTAndTarget(fluid, T, V, st => st.V, decreasingWithP: true);
-        if (hasT && hasS) return SolveFromTAndTarget(fluid, T, S, st => st.S, decreasingWithP: true);
-        if (hasT && hasH) return SolveFromTAndTarget(fluid, T, H, st => st.H, decreasingWithP: true);
-        if (hasT && hasU) return SolveFromTAndTarget(fluid, T, U, st => st.U, decreasingWithP: true);
-
-        // Saturation-quality inverse pairs: (v, x), (h, x), (s, x)
-        if (hasV && hasX)
+        if (!RealFluidLibrary.TryGet(fluid, out var real))
         {
-            double tSol = Bisect(GetTTriple(fluid) + 0.5, GetTCrit(fluid) - 0.5, t => ComputeFluidStateTPX(fluid, t, SaturationP(fluid, t), X).V - V);
-            return ComputeFluidStateTPX(fluid, tSol, SaturationP(fluid, tSol), X);
+            if (IdealGas.TryGet(fluid, out var gas)) return gas.Solve(si);
+            throw UnknownFluid(fluid);
         }
-        if (hasH && hasX)
-        {
-            double tSol = Bisect(GetTTriple(fluid) + 0.5, GetTCrit(fluid) - 0.5, t => ComputeFluidStateTPX(fluid, t, SaturationP(fluid, t), X).H - H);
-            return ComputeFluidStateTPX(fluid, tSol, SaturationP(fluid, tSol), X);
-        }
-        if (hasS && hasX)
-        {
-            double tSol = Bisect(GetTTriple(fluid) + 0.5, GetTCrit(fluid) - 0.5, t => ComputeFluidStateTPX(fluid, t, SaturationP(fluid, t), X).S - S);
-            return ComputeFluidStateTPX(fluid, tSol, SaturationP(fluid, tSol), X);
-        }
+        double? Get(string k) => si.TryGetValue(k, out double value) ? value : null;
+        double? t = Get("T"), p = Get("P"), x = Get("X"), h = Get("H"), u = Get("U"), s = Get("S"), v = Get("V");
+        if (v == null && (Get("D") ?? Get("RHO")) is { } density) v = 1 / density;
+        const RealFluid.Coordinate H = RealFluid.Coordinate.H, S = RealFluid.Coordinate.S, U = RealFluid.Coordinate.U, V = RealFluid.Coordinate.V;
 
-        // Two-property non-(T,P) inverse pairs: (h, s), (v, u), (v, h), (v, s)
-        if (hasH && hasS)
+        if (t != null && p != null) return real.FromTP(t.Value, p.Value);
+        if (t != null && x != null) return real.FromTX(t.Value, x.Value);
+        if (p != null && x != null) return real.FromPX(p.Value, x.Value);
+        if (p != null)
         {
-            if (IdealGases.ContainsKey(fluid))
-            {
-                double tSol = Bisect(100.0, 5000.0, t => ComputeIdealGasState(fluid, t, 101325.0).H - H);
-                return SolveFromTAndTarget(fluid, tSol, S, st => st.S, decreasingWithP: true);
-            }
-            double pSol = Bisect(500.0, 4e7, p => SolveFromPAndTarget(fluid, p, S, st => st.S).H - H);
-            return SolveFromPAndTarget(fluid, pSol, S, st => st.S);
+            if (h != null) return real.FromP(p.Value, H, h.Value);
+            if (s != null) return real.FromP(p.Value, S, s.Value);
+            if (v != null) return real.FromP(p.Value, V, v.Value);
+            if (u != null) return real.FromP(p.Value, U, u.Value);
         }
-        if (hasV && hasU)
+        if (t != null)
         {
-            if (IdealGases.ContainsKey(fluid))
-            {
-                double tSol = Bisect(100.0, 5000.0, t => ComputeIdealGasState(fluid, t, 101325.0).U - U);
-                double R = 8314.462618 / IdealGases[fluid].MolarMass;
-                return ComputeIdealGasState(fluid, tSol, R * tSol / V);
-            }
-            double tSol2 = Bisect(GetTTriple(fluid) + 1.0, 1800.0, t => SolveFromTAndTarget(fluid, t, V, st => st.V, true).U - U);
-            return SolveFromTAndTarget(fluid, tSol2, V, st => st.V, true);
+            if (v != null) return real.FromT(t.Value, V, v.Value);
+            if (s != null) return real.FromT(t.Value, S, s.Value);
+            if (h != null) return real.FromT(t.Value, H, h.Value);
+            if (u != null) return real.FromT(t.Value, U, u.Value);
         }
-        if (hasV && hasH)
+        if (x != null)
         {
-            double tSol = Bisect(GetTTriple(fluid) + 1.0, 1800.0, t => SolveFromTAndTarget(fluid, t, V, st => st.V, true).H - H);
-            return SolveFromTAndTarget(fluid, tSol, V, st => st.V, true);
+            if (v != null) return real.FromX(x.Value, V, v.Value);
+            if (h != null) return real.FromX(x.Value, H, h.Value);
+            if (s != null) return real.FromX(x.Value, S, s.Value);
+            if (u != null) return real.FromX(x.Value, U, u.Value);
         }
-        if (hasV && hasS)
+        if (v != null)
         {
-            double tSol = Bisect(GetTTriple(fluid) + 1.0, 1800.0, t => SolveFromTAndTarget(fluid, t, V, st => st.V, true).S - S);
-            return SolveFromTAndTarget(fluid, tSol, V, st => st.V, true);
+            if (u != null) return real.FromV(v.Value, U, u.Value);
+            if (h != null) return real.FromV(v.Value, H, h.Value);
+            if (s != null) return real.FromV(v.Value, S, s.Value);
         }
-
-        throw new ArgumentException($"Unsupported property input combination for fluid '{fluid}': [{string.Join(", ", si.Keys)}].");
+        if (s != null)
+        {
+            if (h != null) return real.FromS(s.Value, H, h.Value);
+            if (u != null) return real.FromS(s.Value, U, u.Value);
+        }
+        if (h != null && u != null) return real.FromHU(h.Value, u.Value);
+        throw new ArgumentException($"{real.Name}: [{string.Join(", ", si.Keys)}] is not a pair of independent properties.");
     }
 
-    private static FluidState SolveFromTAndTarget(
-        string fluid, double T, double target, Func<FluidState, double> selector, bool decreasingWithP)
-    {
-        if (IdealGases.ContainsKey(fluid) || IsNasaOnlySpecies(fluid))
-        {
-            double R = 8314.462618 / GetMolarMass(fluid);
-            // Exact closed-form for ideal gas (T, v) or (T, s)
-            var refSt = ComputeFluidStateTPX(fluid, T, 101325.0, null);
-            if (Math.Abs(selector(refSt) - refSt.V) < 1e-12)
-                return ComputeFluidStateTPX(fluid, T, R * T / Math.Max(1e-12, target), null);
-            if (Math.Abs(selector(refSt) - refSt.S) < 1e-12)
-                return ComputeFluidStateTPX(fluid, T, 101325.0 * Math.Exp((refSt.S - target) / R), null);
-            double pSol = Bisect(100.0, 5e7, p => selector(ComputeFluidStateTPX(fluid, T, p, null)) - target);
-            return ComputeFluidStateTPX(fluid, T, pSol, null);
-        }
-
-        double tCrit = GetTCrit(fluid);
-        if (T < tCrit)
-        {
-            double pSat = SaturationP(fluid, T);
-            var stL = ComputeFluidStateTPX(fluid, T, pSat, 0.0);
-            var stV = ComputeFluidStateTPX(fluid, T, pSat, 1.0);
-            double vL = selector(stL), vV = selector(stV);
-            if (target >= Math.Min(vL, vV) && target <= Math.Max(vL, vV))
-            {
-                double x = Math.Abs(vV - vL) < 1e-12 ? 0.5 : (target - vL) / (vV - vL);
-                return ComputeFluidStateTPX(fluid, T, pSat, Math.Clamp(x, 0.0, 1.0));
-            }
-            bool inLiquid = decreasingWithP ? target < vL : target > vL;
-            if (inLiquid)
-            {
-                double pSol = Bisect(pSat * 1.0001, 8e7, p => selector(ComputeFluidStateTPX(fluid, T, p, null)) - target);
-                return ComputeFluidStateTPX(fluid, T, pSol, null);
-            }
-            else
-            {
-                double pSol = Bisect(10.0, pSat * 0.9999, p => selector(ComputeFluidStateTPX(fluid, T, p, null)) - target);
-                return ComputeFluidStateTPX(fluid, T, pSol, null);
-            }
-        }
-        else
-        {
-            double pSol = Bisect(100.0, 8e7, p => selector(ComputeFluidStateTPX(fluid, T, p, null)) - target);
-            return ComputeFluidStateTPX(fluid, T, pSol, null);
-        }
-    }
-
-    private static FluidState SolveFromPAndTarget(string fluid, double P, double target, Func<FluidState, double> selector)
-    {
-        if (IdealGases.ContainsKey(fluid))
-        {
-            double tSolved = Bisect(80.0, 5000.0, t => selector(ComputeIdealGasState(fluid, t, P)) - target);
-            return ComputeIdealGasState(fluid, tSolved, P);
-        }
-
-        double pCrit = GetPCrit(fluid);
-        if (P < pCrit)
-        {
-            double tSat = SaturationT(fluid, P);
-            var stL = ComputeFluidStateTPX(fluid, tSat, P, 0.0);
-            var stV = ComputeFluidStateTPX(fluid, tSat, P, 1.0);
-            double vL = selector(stL);
-            double vV = selector(stV);
-            if (target >= Math.Min(vL, vV) && target <= Math.Max(vL, vV))
-            {
-                double x = Math.Abs(vV - vL) < 1e-12 ? 0.5 : (target - vL) / (vV - vL);
-                return ComputeFluidStateTPX(fluid, tSat, P, Math.Clamp(x, 0.0, 1.0));
-            }
-            if (target < vL)
-            {
-                double tMin = GetTTriple(fluid) + 0.5;
-                double tSolved = Bisect(tMin, tSat - 1e-4, t => selector(ComputeFluidStateTPX(fluid, t, P, null)) - target);
-                return ComputeFluidStateTPX(fluid, tSolved, P, null);
-            }
-            else
-            {
-                double tSolved = Bisect(tSat + 1e-4, 2200.0, t => selector(ComputeFluidStateTPX(fluid, t, P, null)) - target);
-                return ComputeFluidStateTPX(fluid, tSolved, P, null);
-            }
-        }
-        else
-        {
-            double tSolved = Bisect(GetTTriple(fluid) + 1.0, 2200.0, t => selector(ComputeFluidStateTPX(fluid, t, P, null)) - target);
-            return ComputeFluidStateTPX(fluid, tSolved, P, null);
-        }
-    }
+    private static ArgumentException UnknownFluid(string fluid)
+        => new($"Unknown fluid '{fluid}'. Use `lse info fluids` or `lse info nasa` to list supported substances.");
 
     private static double Bisect(double a, double b, Func<double, double> f)
     {
@@ -819,86 +587,38 @@ public static class ThermophysicalProperties
         return 0.5 * (lo + hi);
     }
 
-    internal static FluidState ComputeFluidStateTPX(string fluid, double T, double P, double? quality)
-    {
-        if (fluid == "WATER") return Iapws97.ComputeState(T, P, quality);
-        if (RealFluids.TryGetValue(fluid, out var rf)) return ComputeRealFluidState(rf, T, P, quality);
-        if (IdealGases.ContainsKey(fluid)) return ComputeIdealGasState(fluid, T, P);
-        if (NasaCeaDatabase.TryGetSpecies(fluid, out _)) return ComputeNasaGasState(fluid, T, P);
-        throw new ArgumentException($"Unknown fluid '{fluid}'. Use `lse info fluids` or `lse info nasa` to list supported substances.");
-    }
-
     internal static double SaturationP(string fluid, double T)
-    {
-        if (fluid == "WATER") return Iapws97.Psat(T);
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.SaturationP(T);
-        throw new ArgumentException($"Fluid '{fluid}' does not have a vapor-liquid saturation dome.");
-    }
+        => RealFluidLibrary.TryGet(fluid, out var f) ? f.Saturate(T).PVapor : throw NoDome(fluid);
 
     internal static double SaturationT(string fluid, double P)
-    {
-        if (fluid == "WATER") return Iapws97.Tsat(P);
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.SaturationT(P);
-        throw new ArgumentException($"Fluid '{fluid}' does not have a vapor-liquid saturation dome.");
-    }
+        => RealFluidLibrary.TryGet(fluid, out var f) ? f.SaturationTemperature(P) : throw NoDome(fluid);
+
+    private static ArgumentException NoDome(string fluid) => new($"'{fluid}' has no vapor-liquid saturation curve.");
 
     internal static double GetMolarMass(string fluid)
     {
-        if (fluid == "WATER" || fluid == "H2O_IG" || fluid == "WATER_LIQ" || fluid == "ICE") return 18.015268;
-        if (fluid == "NH3H2O" || fluid == "AMMONIAWATER") return 17.52;
-        if (fluid == "LIBRH2O" || fluid == "LIBR") return 50.0;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.MolarMass;
-        if (IdealGases.TryGetValue(fluid, out var ig)) return ig.MolarMass;
-        if (SolidData.TryGetValue(fluid, out var s)) return s.MolarMass;
-        if (NasaCeaDatabase.TryGetSpecies(fluid, out var nsp) && nsp.MolarMass > 0) return nsp.MolarMass;
-        return 28.97;
+        if (fluid is "WATER_LIQ" or "ICE") fluid = "WATER";
+        if (fluid is "NH3H2O" or "AMMONIAWATER") return 17.52;
+        if (fluid is "LIBRH2O" or "LIBR") return 50.0;
+        if (RealFluidLibrary.TryGet(fluid, out var real)) return real.MolarMass * 1000;
+        if (SolidData.TryGetValue(fluid, out var solid)) return solid.MolarMass;
+        return IdealGas.TryGet(fluid == "AIRH2O" ? "AIR" : fluid, out var gas) ? gas.MolarMass : throw UnknownFluid(fluid);
     }
 
-    internal static double GetTCrit(string fluid)
+    /// <summary>The real fluid that defines critical and triple-point constants for a fluid or an ideal-gas formula.</summary>
+    private static RealFluid Constants(string fluid)
     {
-        if (fluid == "WATER") return 647.096;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.Tc;
-        if (IdealGases.TryGetValue(fluid, out var ig)) return ig.Tc;
-        return 132.53;
+        if (RealFluidLibrary.TryGet(fluid, out var real)) return real;
+        if (IdealGas.TryGet(fluid, out var gas) && gas.RealCounterpart != null) return gas.RealCounterpart;
+        throw new ArgumentException($"No critical or triple-point data for '{fluid}'.");
     }
 
-    internal static double GetPCrit(string fluid)
-    {
-        if (fluid == "WATER") return 22.064e6;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.Pc;
-        if (IdealGases.TryGetValue(fluid, out var ig)) return ig.Pc;
-        return 3.786e6;
-    }
+    internal static double GetTCrit(string fluid) => Constants(fluid).Tc;
+    internal static double GetPCrit(string fluid) => Constants(fluid).Pc;
+    internal static double GetTTriple(string fluid) => Constants(fluid).TTriple;
 
-    private static double GetVCrit(string fluid)
-    {
-        if (fluid == "WATER") return 1.0 / 322.0;
-        double mm = GetMolarMass(fluid);
-        double R = 8314.462618 / mm;
-        double zc = 0.2905 - 0.085 * GetAcentricFactor(fluid);
-        return zc * R * GetTCrit(fluid) / GetPCrit(fluid);
-    }
-
-    internal static double GetTTriple(string fluid)
-    {
-        if (fluid == "WATER") return 273.16;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.Tt;
-        return 70.0;
-    }
-
-    private static double GetPTriple(string fluid)
-    {
-        if (fluid == "WATER") return 611.657;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.SaturationP(rf.Tt);
-        return 100.0;
-    }
-
-    private static double GetAcentricFactor(string fluid)
-    {
-        if (fluid == "WATER") return 0.3443;
-        if (RealFluids.TryGetValue(fluid, out var rf)) return rf.Omega;
-        return 0.035;
-    }
+    /// <summary>The internal key of a fluid name, as the other members here expect it.</summary>
+    internal static string KeyOf(string fluidName) => CanonicalFluid(fluidName);
 
     private static double GetEnthalpyFusionSI(string fluid) => fluid switch
     {
@@ -913,31 +633,20 @@ public static class ThermophysicalProperties
         _ => 100000.0
     };
 
-    // Exact JANAF standard enthalpy of formation h_f^0 at 298.15 K (J/kg)
+    /// <summary>Standard enthalpy of formation at 298.15 K (J/kg); water is the liquid, H2O the gas.</summary>
     private static double GetEnthalpyFormationSI(string fluid)
     {
-        // Standard molar h_f^0 (J/kmol) divided by molar mass (kg/kmol)
-        double molarJPerKmol = fluid switch
-        {
-            "WATER" or "WATER_LIQ" => -285830000.0, // liquid H2O
-            "H2O_IG" => -241820000.0,               // gas H2O
-            "CO2" or "CO2_IG" => -393520000.0,
-            "CO" => -110530000.0,
-            "CH4" => -74850000.0,
-            "C2H6" or "ETHANE" => -84680000.0,
-            "C3H8" or "PROPANE" => -103850000.0,
-            "C4H10" or "BUTANE" => -126150000.0,
-            "C8H18" or "OCTANE" => -208450000.0,
-            "METHANOL" => -200670000.0,
-            "ETHANOL" => -235310000.0,
-            "AMMONIA" => -46190000.0,
-            "NO" => 90290000.0,
-            "NO2" => 33100000.0,
-            "SO2" => -296840000.0,
-            "H2S" => -20600000.0,
-            _ => NasaCeaDatabase.TryGetSpecies(fluid, out var nsp) ? nsp.Hf298JPerMol * 1000.0 : 0.0
-        };
-        return molarJPerKmol / GetMolarMass(fluid);
+        if (fluid is "WATER" or "WATER_LIQ") return -285830000.0 / GetMolarMass("WATER");
+        var gas = FormationGas(fluid);
+        return gas.At(298.15, 101325).H;
+    }
+
+    /// <summary>The ideal gas of a fluid with the enthalpy of formation included.</summary>
+    private static IdealGas FormationGas(string fluid)
+    {
+        string name = RealFluidLibrary.FormulaOf(fluid) ?? fluid;
+        return name != "AIR" && IdealGas.TryGet(name, out var gas) ? gas
+            : throw new ArgumentException($"The JANAF/NASA tables have no species for '{fluid}'.");
     }
 
     // Standard Higher & Lower Heating Values (J/kg) for common fuels (Cengel & Boles Table A-27)
@@ -956,631 +665,45 @@ public static class ThermophysicalProperties
         _ => throw new ArgumentException($"Heating value not defined for non-fuel '{fluid}'.")
     };
 
-    private static bool TryMapNasaSpecies(string fluid, out string igKey)
-    {
-        igKey = fluid switch
-        {
-            "WATER" or "H2O" => "H2O_IG",
-            "CO2" => "CO2_IG",
-            "PROPANE" => "C3H8",
-            "BUTANE" => "C4H10",
-            "ETHANE" => "C2H6",
-            "OCTANE" => "C8H18",
-            _ => fluid
-        };
-        return IdealGases.ContainsKey(igKey);
-    }
-
     /// <summary>
-    /// Evaluates F-Chart's external NASA library procedure: CALL nasa(S$, T : cp, h, s)
-    /// returning molar or mass cp, total enthalpy (including h_f^0 at 298.15 K), and standard-state entropy at 1 bar.
+    /// F-Chart's external procedure CALL NASA(S$, T : cp, h, s): heat capacity, enthalpy including the heat of formation,
+    /// and the standard-state entropy at 1 bar.
     /// </summary>
-    public static (double Cp, double H, double S) EvaluateNasaTuple(string species, double T_input, UnitSystemConfig units)
+    public static (double Cp, double H, double S) EvaluateNasaTuple(string species, double temperature, UnitSystemConfig units)
     {
-        string fluid = CanonicalFluid(species);
-        if (!TryMapNasaSpecies(fluid, out string igKey))
-            throw new ArgumentException($"NASA/JANAF species '{species}' is not available.");
-        double T = ToKelvin(T_input, units);
-        var st = ComputeIdealGasState(igKey, T, 100000.0);
-        double mm = GetMolarMass(igKey);
-        double hSensible = st.H - ComputeIdealGasState(igKey, 298.15, 100000.0).H;
-        double hTotal = GetEnthalpyFormationSI(igKey) + hSensible;
-        return (FromJPerKgK(st.Cp, units, mm), FromJPerKg(hTotal, units, mm), FromJPerKgK(st.S, units, mm));
-    }
-
-    private static double EvaluateNasaProperty(string prop, string igKey, Dictionary<string, double> inputs, UnitSystemConfig units)
-    {
-        double T = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
-        double P = inputs.TryGetValue("P", out double pIn) ? ToPa(pIn, units) : 100000.0;
-        var st = ComputeIdealGasState(igKey, T, P);
-        double mm = GetMolarMass(igKey);
-        double R = 8314.462618 / mm;
-        double hSensible = st.H - ComputeIdealGasState(igKey, 298.15, 100000.0).H;
-        double hTotal = GetEnthalpyFormationSI(igKey) + hSensible;
-        // Standard-state reference pressure 1 bar (100,000 Pa) per JANAF/NASA
-        double sBar = st.S + R * Math.Log(101325.0 / 100000.0);
-        return prop switch
-        {
-            "ENTHALPY" => FromJPerKg(hTotal, units, mm),
-            "INTENERGY" => FromJPerKg(hTotal - R * T, units, mm),
-            "ENTROPY" => FromJPerKgK(sBar, units, mm),
-            "CP" => FromJPerKgK(st.Cp, units, mm),
-            "GIBBSFREEENERGY" => FromJPerKg(hTotal - T * sBar, units, mm),
-            _ => FromJPerKg(hTotal, units, mm)
-        };
+        var gas = FormationGas(CanonicalFluid(species));
+        var state = gas.At(ToKelvin(temperature, units), 1e5);
+        return (FromJPerKgK(state.Cp, units, gas.MolarMass), FromJPerKg(state.H, units, gas.MolarMass), FromJPerKgK(state.S, units, gas.MolarMass));
     }
 
     private static double EvaluateJanaf(string prop, string fluid, Dictionary<string, double> inputs, UnitSystemConfig units)
     {
-        // Map Water/CO2/Propane/Butane/Octane to their ideal-gas JANAF polynomial models
-        string igKey = fluid switch
-        {
-            "WATER" => "H2O_IG",
-            "CO2" => "CO2_IG",
-            "PROPANE" => "C3H8",
-            "BUTANE" => "C4H10",
-            "ETHANE" => "C2H6",
-            "OCTANE" => "C8H18",
-            _ => fluid
-        };
-        if (!IdealGases.ContainsKey(igKey))
-        {
-            double tInNasa = inputs.TryGetValue("T", out double tn) ? tn : FromKelvin(298.15, units);
-            double? pInNasa = inputs.TryGetValue("P", out double pn) ? pn : null;
-            if (NasaCeaDatabase.TryEvaluate(fluid, tInNasa, pInNasa, units, out _, out double hNasa, out double sNasa, out _))
-                return prop == "ENTHALPY_JANAF" ? hNasa : sNasa;
-            throw new ArgumentException($"JANAF/NASA ideal-gas table not available for '{fluid}'.");
-        }
-
-        double T = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
-        double P = inputs.TryGetValue("P", out double pIn) ? ToPa(pIn, units) : 101325.0;
-        var st = ComputeIdealGasState(igKey, T, P);
-        double mm = GetMolarMass(igKey);
-        if (prop == "ENTHALPY_JANAF")
-        {
-            double hSensible = st.H - ComputeIdealGasState(igKey, 298.15, 101325.0).H;
-            double hTotal = GetEnthalpyFormationSI(igKey) + hSensible;
-            return FromJPerKg(hTotal, units, mm);
-        }
-        return FromJPerKgK(st.S, units, mm);
+        var gas = FormationGas(fluid);
+        double t = inputs.TryGetValue("T", out double tIn) ? ToKelvin(tIn, units) : 298.15;
+        var state = gas.At(t, inputs.TryGetValue("P", out double p) ? ToPa(p, units) : 101325);
+        return prop == "ENTHALPY_JANAF" ? FromJPerKg(state.H, units, gas.MolarMass) : FromJPerKgK(state.S, units, gas.MolarMass);
     }
 
-    // Surface tension (N/m): IAPWS-95 for Water, Brock-Bird corresponding-states for real fluids
     private static double SurfaceTensionSI(string fluid, double T)
+        => RealFluidLibrary.TryGet(fluid, out var f) && f.HasSurfaceTension ? f.SurfaceTension(T)
+            : throw new ArgumentException($"No surface tension data for '{fluid}'.");
+
+    /// <summary>Volumetric expansion coefficient, isothermal compressibility and Joule-Thomson coefficient (SI).</summary>
+    private static (double Beta, double Kappa, double JouleThomson) Derivatives(string fluid, in FluidState st)
     {
-        double tc = GetTCrit(fluid);
-        if (T >= tc) return 0.0;
-        double tau = Math.Clamp(1.0 - T / tc, 0.0, 1.0);
-        if (fluid == "WATER")
-            return 0.2358 * Math.Pow(tau, 1.256) * (1.0 - 0.625 * tau);
-        if (RealFluids.TryGetValue(fluid, out var rf))
+        double beta = 1 / st.T, kappa = 1 / st.P;
+        if (RealFluidLibrary.TryGet(fluid, out var real))
         {
-            double pcBar = rf.Pc / 1e5;
-            double tbr = rf.SaturationT(101325.0) / rf.Tc;
-            double alphaC = 0.9076 * (1.0 + tbr * Math.Log(pcBar / 1.01325) / Math.Max(0.05, 1.0 - tbr));
-            double q = 0.1196 * (1.0 + tbr * Math.Log(pcBar / 1.01325) / Math.Max(0.05, 1.0 - tbr)) - 0.279;
-            double sigmaMilli = Math.Pow(pcBar, 2.0 / 3.0) * Math.Pow(rf.Tc, 1.0 / 3.0) * Math.Max(0.05, q) * Math.Pow(tau, 11.0 / 9.0);
-            _ = alphaC;
-            return Math.Max(0.0, sigmaMilli * 1e-3);
+            if (st.Quality is >= 0 and <= 1) return (double.NaN, double.NaN, double.NaN);       // unbounded in the two-phase region
+            var q = real.At(st.T, 1 / (st.V * real.MolarMass));
+            beta = q.DpDt / (q.Rho * q.DpDrho);
+            kappa = 1 / (q.Rho * q.DpDrho);
         }
-        return 0.0;
+        return (beta, kappa, (st.T * st.V * beta - st.V) / st.Cp);
     }
 
-    private static double ComputeVolExpCoefSI(string fluid, FluidState st)
-    {
-        if (IdealGases.ContainsKey(fluid)) return 1.0 / st.T;
-        if (st.Quality >= 0.0 && st.Quality <= 1.0) return 1.0 / st.T;
-        double dT = Math.Max(0.05, 1e-4 * st.T);
-        var sP = ComputeFluidStateTPX(fluid, st.T + dT, st.P, null);
-        var sM = ComputeFluidStateTPX(fluid, Math.Max(GetTTriple(fluid) + 0.1, st.T - dT), st.P, null);
-        return (sP.V - sM.V) / (st.V * (sP.T - sM.T));
-    }
-
-    private static double ComputeIsothermalCompressSI(string fluid, FluidState st)
-    {
-        if (IdealGases.ContainsKey(fluid)) return 1.0 / Math.Max(1.0, st.P);
-        double dP = Math.Max(50.0, 1e-4 * st.P);
-        var sP = ComputeFluidStateTPX(fluid, st.T, st.P + dP, null);
-        var sM = ComputeFluidStateTPX(fluid, st.T, Math.Max(10.0, st.P - dP), null);
-        return -(sP.V - sM.V) / (st.V * (sP.P - sM.P));
-    }
-
-    private static double ComputeFugacitySI(string fluid, FluidState st)
-    {
-        if (IdealGases.ContainsKey(fluid)) return st.P;
-        double mm = GetMolarMass(fluid);
-        double R = 8314.462618 / mm;
-        // Reference low-pressure ideal gas at same T
-        double pRef = 100.0;
-        var stRef = ComputeFluidStateTPX(fluid, st.T, pRef, null);
-        double dg = (st.H - st.T * st.S) - (stRef.H - st.T * stRef.S);
-        return pRef * Math.Exp(Math.Clamp(dg / (R * st.T), -50.0, 50.0));
-    }
-
-    // =========================================================================
-    // 1. IAPWS-IF97 Water / Steam (Regions 1, 2, 4 + smooth supercritical bridge)
-    // =========================================================================
-    private static class Iapws97
-    {
-        private const double R = 461.526; // J/(kg*K)
-        private const double Tc = 647.096;
-        private const double Pc = 22.064e6;
-
-        private static readonly double[] N4 =
-        {
-            0, 0.11670521452767e4, -0.72421316703206e6, -0.17073846940092e2,
-            0.12020824702470e5, -0.32325550322333e7, 0.14915108613530e2,
-            -0.48232657361591e4, 0.40511340542057e6, -0.23855557567849,
-            0.65017534844798e3
-        };
-
-        public static double Psat(double T)
-        {
-            T = Math.Clamp(T, 273.15, Tc);
-            double th = T + N4[9] / (T - N4[10]);
-            double A = th * th + N4[1] * th + N4[2];
-            double B = N4[3] * th * th + N4[4] * th + N4[5];
-            double C = N4[6] * th * th + N4[7] * th + N4[8];
-            double x = 2.0 * C / (-B + Math.Sqrt(B * B - 4.0 * A * C));
-            return x * x * x * x * 1e6;
-        }
-
-        public static double Tsat(double P)
-        {
-            P = Math.Clamp(P, 611.213, Pc);
-            double beta = Math.Pow(P / 1e6, 0.25);
-            double E = beta * beta + N4[3] * beta + N4[6];
-            double F = N4[1] * beta * beta + N4[4] * beta + N4[7];
-            double G = N4[2] * beta * beta + N4[5] * beta + N4[8];
-            double D = 2.0 * G / (-F - Math.Sqrt(F * F - 4.0 * E * G));
-            return 0.5 * (N4[10] + D - Math.Sqrt((N4[10] + D) * (N4[10] + D) - 4.0 * (N4[9] + N4[10] * D)));
-        }
-
-        private static readonly int[] I1 = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 8, 8, 21, 23, 29, 30, 31, 32 };
-        private static readonly int[] J1 = { -2, -1, 0, 1, 2, 3, 4, 5, -9, -7, -1, 0, 1, 3, -3, 0, 1, 3, 17, -4, 0, 6, -5, -2, 10, -8, -11, -6, -29, -31, -38, -39, -40, -41 };
-        private static readonly double[] N1 =
-        {
-            0.14632971213167, -0.84548187169114, -0.37563603672040e1, 0.33855169168385e1,
-            -0.95791963387872, 0.15772038513228, -0.16616417199501e-1, 0.81214629983568e-3,
-            0.28319080123804e-3, -0.60706301565874e-3, -0.18990068218419e-1, -0.32529748770505e-1,
-            -0.21841717175414e-1, -0.52838357969930e-4, -0.47184321073267e-3, -0.30001780793026e-3,
-            0.47661393906987e-4, -0.44141845330846e-5, -0.72694996297594e-15, -0.31679644845054e-4,
-            -0.28270797985312e-5, -0.85205128120103e-9, -0.22425281908000e-5, -0.65171222895601e-6,
-            -0.14341729937924e-12, -0.40516996860117e-6, -0.12734301741641e-8, -0.17424871230634e-9,
-            -0.68762131295531e-18, 0.14478307828521e-19, 0.26335781662795e-22, -0.11947622640071e-22,
-            0.18228094581404e-23, -0.93537087292458e-25
-        };
-
-        private static readonly int[] J0 = { 0, 1, -5, -4, -3, -2, -1, 2, 3 };
-        private static readonly double[] N0 =
-        {
-            -0.96927686500217e1, 0.10086655968018e2, -0.56087911283020e-2, 0.71452738081455e-1,
-            -0.40710498223928, 0.14240819171444e1, -0.43839511319450e1, -0.28408632460772,
-            0.21268463753307e-1
-        };
-
-        private static readonly int[] I2 =
-        {
-            1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 5, 6, 6, 6, 7, 7, 7,
-            8, 8, 9, 10, 10, 10, 16, 16, 18, 20, 20, 20, 21, 22, 23, 24, 24, 24
-        };
-        private static readonly int[] J2 =
-        {
-            0, 1, 2, 3, 6, 1, 2, 4, 7, 36, 0, 1, 3, 6, 35, 1, 2, 3, 7, 3, 16, 35, 0, 11, 25,
-            8, 36, 13, 4, 10, 14, 29, 50, 57, 20, 35, 48, 21, 53, 39, 26, 40, 58
-        };
-        private static readonly double[] N2 =
-        {
-            -0.17731742473213e-2, -0.17834862292358e-1, -0.45996013696365e-1, -0.57581259083432e-1,
-            -0.50325278727930e-1, -0.33032641670203e-4, -0.18948987516315e-3, -0.39392777243355e-2,
-            -0.43797295650573e-1, -0.26674547914087e-4, 0.20481737692309e-7, 0.43870667284435e-6,
-            -0.32277677238570e-4, -0.15033924542148e-2, -0.40668253562649e-1, -0.78847309559367e-9,
-            0.12790717852285e-7, 0.48225372718507e-6, 0.22922076337661e-5, -0.16714766451061e-10,
-            -0.21171472321355e-2, -0.23895741934104e2, -0.59059564324270e-17, -0.12621808899101e-5,
-            -0.38946842435739e-1, 0.11256211360459e-10, -0.82311340897998e1, 0.19809712802088e-7,
-            0.10406965210174e-18, -0.10234747095929e-12, -0.10018179379511e-8, -0.80882908646985e-10,
-            0.10693031879409, -0.33662250574171, 0.89185845355421e-24, 0.30629316876232e-12,
-            -0.42002467698208e-5, -0.59056029685639e-25, 0.37826947613457e-5, -0.12768608934681e-14,
-            0.73087610595061e-28, 0.55414715350778e-16, -0.94369707241210e-6
-        };
-
-        private static FluidState Region1(double T, double P)
-        {
-            double pi = P / 16.53e6;
-            double tau = 1386.0 / T;
-            double a = 7.1 - pi;
-            double b = tau - 1.222;
-
-            double g = 0, gPi = 0, gPiPi = 0, gTau = 0, gTauTau = 0, gPiTau = 0;
-            for (int k = 0; k < N1.Length; k++)
-            {
-                int i = I1[k], j = J1[k];
-                double n = N1[k];
-                double ap = Math.Pow(a, i);
-                double bp = Math.Pow(b, j);
-                g += n * ap * bp;
-                if (i != 0)
-                {
-                    gPi += -n * i * Math.Pow(a, i - 1) * bp;
-                    gPiPi += n * i * (i - 1) * Math.Pow(a, i - 2) * bp;
-                    if (j != 0) gPiTau += -n * i * Math.Pow(a, i - 1) * j * Math.Pow(b, j - 1);
-                }
-                if (j != 0)
-                {
-                    gTau += n * ap * j * Math.Pow(b, j - 1);
-                    gTauTau += n * ap * j * (j - 1) * Math.Pow(b, j - 2);
-                }
-            }
-
-            double v = pi * gPi * R * T / P;
-            double h = tau * gTau * R * T;
-            double u = (tau * gTau - pi * gPi) * R * T;
-            double s = (tau * gTau - g) * R;
-            double cp = -tau * tau * gTauTau * R;
-            double numCv = gPi - tau * gPiTau;
-            double cv = (-tau * tau * gTauTau + numCv * numCv / gPiPi) * R;
-            double w2 = R * T * gPi * gPi / ((gPi - tau * gPiTau) * (gPi - tau * gPiTau) / (tau * tau * gTauTau) - gPiPi);
-            double w = w2 > 0 ? Math.Sqrt(w2) : 1480.0;
-            double mu = WaterViscosity(T, 1.0 / v);
-            double kTh = WaterConductivity(T, 1.0 / v);
-            return new FluidState(T, P, v, h, u, s, cp, cv, -100.0, w, mu, kTh);
-        }
-
-        private static FluidState Region2(double T, double P)
-        {
-            double pi = P / 1e6;
-            double tau = 540.0 / T;
-
-            double g0 = Math.Log(pi);
-            double g0Pi = 1.0 / pi;
-            double g0Tau = 0, g0TauTau = 0;
-            for (int k = 0; k < N0.Length; k++)
-            {
-                int j = J0[k];
-                double n = N0[k];
-                g0 += n * Math.Pow(tau, j);
-                if (j != 0)
-                {
-                    g0Tau += n * j * Math.Pow(tau, j - 1);
-                    g0TauTau += n * j * (j - 1) * Math.Pow(tau, j - 2);
-                }
-            }
-
-            double gr = 0, grPi = 0, grPiPi = 0, grTau = 0, grTauTau = 0, grPiTau = 0;
-            double tm = tau - 0.5;
-            for (int k = 0; k < N2.Length; k++)
-            {
-                int i = I2[k], j = J2[k];
-                double n = N2[k];
-                double pp = Math.Pow(pi, i);
-                double tp = Math.Pow(tm, j);
-                gr += n * pp * tp;
-                grPi += n * i * Math.Pow(pi, i - 1) * tp;
-                grPiPi += n * i * (i - 1) * Math.Pow(pi, i - 2) * tp;
-                if (j != 0)
-                {
-                    grTau += n * pp * j * Math.Pow(tm, j - 1);
-                    grTauTau += n * pp * j * (j - 1) * Math.Pow(tm, j - 2);
-                    grPiTau += n * i * Math.Pow(pi, i - 1) * j * Math.Pow(tm, j - 1);
-                }
-            }
-
-            double v = pi * (g0Pi + grPi) * R * T / P;
-            double h = tau * (g0Tau + grTau) * R * T;
-            double u = (tau * (g0Tau + grTau) - pi * (g0Pi + grPi)) * R * T;
-            double s = (tau * (g0Tau + grTau) - (g0 + gr)) * R;
-            double cp = -tau * tau * (g0TauTau + grTauTau) * R;
-            double d1 = 1.0 + pi * grPi - tau * pi * grPiTau;
-            double d2 = 1.0 - pi * pi * grPiPi;
-            double cv = (-tau * tau * (g0TauTau + grTauTau) - d1 * d1 / d2) * R;
-            double numW = 1.0 + 2.0 * pi * grPi + pi * pi * grPi * grPi;
-            double denW = d2 + d1 * d1 / (tau * tau * (g0TauTau + grTauTau));
-            double w2 = R * T * numW / denW;
-            double w = w2 > 0 ? Math.Sqrt(w2) : 450.0;
-            double mu = WaterViscosity(T, 1.0 / v);
-            double kTh = WaterConductivity(T, 1.0 / v);
-            return new FluidState(T, P, v, h, u, s, cp, cv, 100.0, w, mu, kTh);
-        }
-
-        public static FluidState ComputeState(double T, double P, double? quality)
-        {
-            if (quality.HasValue)
-            {
-                double x = Math.Clamp(quality.Value, 0.0, 1.0);
-                double pSat = Psat(T);
-                double tSafe = Math.Min(T, 623.15);
-                var l = Region1(tSafe, pSat);
-                var v = Region2(tSafe, pSat);
-                return new FluidState(
-                    T, pSat,
-                    l.V + x * (v.V - l.V),
-                    l.H + x * (v.H - l.H),
-                    l.U + x * (v.U - l.U),
-                    l.S + x * (v.S - l.S),
-                    l.Cp + x * (v.Cp - l.Cp),
-                    l.Cv + x * (v.Cv - l.Cv),
-                    x,
-                    l.SoundSpeed + x * (v.SoundSpeed - l.SoundSpeed),
-                    l.Viscosity + x * (v.Viscosity - l.Viscosity),
-                    l.Conductivity + x * (v.Conductivity - l.Conductivity));
-            }
-
-            if (P < Pc)
-            {
-                double tSat = Tsat(P);
-                if (T <= tSat) return Region1(T, P);
-                return Region2(T, P);
-            }
-            return T < 623.15 ? Region1(T, P) : Region2(T, P);
-        }
-
-        private static double WaterViscosity(double T, double rho)
-        {
-            if (rho > 300.0)
-                return 2.414e-5 * Math.Pow(10.0, 247.8 / Math.Max(40.0, T - 140.0));
-            return (8.04e-6 + 4.07e-8 * (T - 273.15)) * (1.0 + 0.0005 * rho);
-        }
-
-        private static double WaterConductivity(double T, double rho)
-        {
-            if (rho > 300.0)
-            {
-                double tr = T / 298.15;
-                return 0.6065 * (-1.48445 + 4.12292 * tr - 1.63866 * tr * tr);
-            }
-            return 0.0176 + 5.87e-5 * (T - 273.15) + 1.04e-7 * (T - 273.15) * (T - 273.15);
-        }
-    }
-
-    // =========================================================================
-    // 2. Real Fluids, Refrigerants, HFOs, ORC Fluids & Hydrocarbons (137+ fluids)
-    // =========================================================================
-    internal sealed record RealFluidModel(
-        double MolarMass, double Tc, double Pc, double Tt, double Omega,
-        double AntA, double AntB, double AntC,
-        double Cp0, double Cp1, double Cp2, double Cp3,
-        double HRefOffset, double SRefOffset, double RhoLiqRef, double TRef,
-        double MuGasRef, double KGasRef)
-    {
-        public double R => 8314.462618 / MolarMass;
-
-        public double SaturationP(double T)
-        {
-            T = Math.Clamp(T, Math.Max(4.0, Tt), Tc);
-            if (AntB > 0.0)
-                return Math.Exp(AntA - AntB / (T + AntC));
-            // Lee-Kesler (1975) corresponding-states vapor pressure correlation
-            double tr = Math.Clamp(T / Tc, 0.25, 1.0);
-            double lnTr = Math.Log(tr);
-            double tr6 = Math.Pow(tr, 6);
-            double f0 = 5.92714 - 6.09648 / tr - 1.28862 * lnTr + 0.169347 * tr6;
-            double f1 = 15.2518 - 15.6875 / tr - 13.4721 * lnTr + 0.43577 * tr6;
-            return Math.Clamp(Pc * Math.Exp(f0 + Omega * f1), 1.0, Pc);
-        }
-
-        public double SaturationT(double P)
-        {
-            P = Math.Clamp(P, 10.0, Pc);
-            if (AntB > 0.0)
-                return AntB / (AntA - Math.Log(P)) - AntC;
-            double lo = Math.Max(4.0, Tt);
-            double hi = Tc;
-            for (int i = 0; i < 60; i++)
-            {
-                double mid = 0.5 * (lo + hi);
-                if (SaturationP(mid) < P) lo = mid; else hi = mid;
-            }
-            return 0.5 * (lo + hi);
-        }
-    }
-
-    internal static readonly Dictionary<string, RealFluidModel> RealFluids = new(StringComparer.OrdinalIgnoreCase)
-    {
-        // HFC / HCFC / HFO Refrigerants & Blends
-        ["R134A"]     = new(102.032, 374.21, 4.05928e6, 169.85, 0.32684, 21.2518, 2116.85, -33.90, 258.0, 2.38, -0.00145, 3.1e-7, 195000.0, 995.0, 1294.8, 273.15, 1.18e-5, 0.0135),
-        ["R410A"]     = new(72.585,  344.494, 4.9012e6, 118.0,  0.296,   21.3510, 1952.40, -27.50, 280.0, 2.35, -0.00130, 2.8e-7, 200000.0, 1000.0, 1170.0, 273.15, 1.25e-5, 0.0145),
-        ["R22"]       = new(86.468,  369.295, 4.9900e6, 115.73, 0.2208,  21.0280, 1951.20, -31.80, 235.0, 1.85, -0.00120, 2.6e-7, 200000.0, 1000.0, 1281.0, 273.15, 1.26e-5, 0.0110),
-        ["R32"]       = new(52.024,  351.255, 5.7820e6, 136.34, 0.2769,  21.6300, 1978.00, -25.00, 310.0, 2.10, -0.00110, 2.0e-7, 200000.0, 1000.0, 1055.0, 273.15, 1.28e-5, 0.0140),
-        ["R1234YF"]   = new(114.042, 367.85,  3.3822e6, 120.0,  0.276,   20.9900, 2046.00, -35.00, 250.0, 2.45, -0.00140, 2.9e-7, 200000.0, 1000.0, 1176.0, 273.15, 1.15e-5, 0.0138),
-        ["R1234ZE"]   = new(114.042, 382.51,  3.6349e6, 168.6,  0.313,   21.1800, 2195.00, -33.50, 245.0, 2.40, -0.00135, 2.8e-7, 200000.0, 1000.0, 1240.0, 273.15, 1.19e-5, 0.0136),
-        ["R404A"]     = new(97.604,  345.20,  3.7289e6, 170.0,  0.274,   21.1100, 1945.00, -29.00, 240.0, 2.30, -0.00130, 2.7e-7, 200000.0, 1000.0, 1150.0, 273.15, 1.21e-5, 0.0141),
-        ["R407C"]     = new(86.204,  359.35,  4.6298e6, 170.0,  0.255,   21.2500, 2010.00, -30.50, 265.0, 2.25, -0.00125, 2.5e-7, 200000.0, 1000.0, 1236.0, 273.15, 1.22e-5, 0.0135),
-        ["R125"]      = new(120.021, 339.17,  3.6177e6, 172.52, 0.3052,  21.0400, 1898.00, -30.00, 220.0, 2.15, -0.00120, 2.5e-7, 200000.0, 1000.0, 1320.0, 273.15, 1.28e-5, 0.0139),
-        ["R143A"]     = new(84.041,  345.86,  3.7610e6, 161.34, 0.2615,  21.0200, 1920.00, -28.00, 250.0, 2.60, -0.00140, 2.9e-7, 200000.0, 1000.0, 1020.0, 273.15, 1.14e-5, 0.0142),
-        ["R152A"]     = new(66.051,  386.41,  4.5168e6, 154.56, 0.2752,  21.3000, 2178.00, -30.50, 290.0, 2.90, -0.00150, 3.0e-7, 200000.0, 1000.0, 959.0,  273.15, 1.03e-5, 0.0145),
-        ["R123"]      = new(152.931, 456.83,  3.6618e6, 166.0,  0.2819,  21.1400, 2595.00, -38.50, 210.0, 1.85, -0.00105, 2.0e-7, 200000.0, 1000.0, 1525.0, 273.15, 1.08e-5, 0.0098),
-        ["R245FA"]    = new(134.048, 427.16,  3.6510e6, 171.05, 0.3776,  21.4800, 2505.00, -40.50, 235.0, 2.40, -0.00130, 2.6e-7, 200000.0, 1000.0, 1403.0, 273.15, 1.05e-5, 0.0125),
-        ["R11"]       = new(137.368, 471.11,  4.4076e6, 162.68, 0.1888,  20.8900, 2498.00, -37.20, 240.0, 1.40, -0.00090, 1.8e-7, 200000.0, 1000.0, 1534.0, 273.15, 1.09e-5, 0.0085),
-        ["R12"]       = new(120.914, 385.12,  4.1361e6, 116.1,  0.1795,  20.6800, 1985.00, -32.80, 255.0, 1.55, -0.00095, 1.9e-7, 200000.0, 1000.0, 1396.0, 273.15, 1.24e-5, 0.0098),
-        // Natural Refrigerants & Industrial Fluids
-        ["AMMONIA"]   = new(17.0305, 405.40,  11.333e6, 195.50, 0.2560,  22.1700, 2363.24, -22.62, 1595.0, 1.65, 0.00050, -2.0e-7, 200000.0, 1000.0, 638.6, 273.15, 1.00e-5, 0.0247),
-        ["CO2"]       = new(44.0095, 304.128, 7.3773e6, 216.59, 0.22394, 22.5898, 2002.00, -2.50,  515.0, 1.35, -0.00072, 1.4e-7, 200000.0, 1000.0, 927.4, 273.15, 1.49e-5, 0.0166),
-        ["PROPANE"]   = new(44.0956, 369.89,  4.2512e6, 85.53,  0.1521,  20.6650, 1872.46, -25.16, 260.0, 5.25, -0.00180, 2.0e-7, 200000.0, 1000.0, 528.6, 273.15, 8.20e-6, 0.0180),
-        ["BUTANE"]    = new(58.1222, 425.125, 3.7960e6, 134.90, 0.2010,  20.7200, 2154.90, -34.42, 245.0, 5.10, -0.00170, 1.9e-7, 200000.0, 1000.0, 601.1, 273.15, 7.50e-6, 0.0160),
-        ["ISOBUTANE"] = new(58.1222, 407.81,  3.6290e6, 113.73, 0.1840,  20.6200, 2032.73, -33.15, 240.0, 5.05, -0.00165, 1.9e-7, 200000.0, 1000.0, 581.0, 273.15, 7.60e-6, 0.0163),
-        ["PENTANE"]   = new(72.1488, 469.70,  3.3700e6, 143.47, 0.2510,  20.7680, 2477.07, -39.94, 230.0, 5.00, -0.00160, 1.8e-7, 200000.0, 1000.0, 645.0, 273.15, 6.90e-6, 0.0148),
-        ["ISOPENTANE"]= new(72.1488, 460.35,  3.3780e6, 112.65, 0.2274,  20.6920, 2348.67, -40.05, 235.0, 4.95, -0.00160, 1.8e-7, 200000.0, 1000.0, 639.0, 273.15, 7.10e-6, 0.0150),
-        ["PROPYLENE"] = new(42.0797, 364.21,  4.5550e6, 87.95,  0.1460,  20.6900, 1807.53, -26.15, 280.0, 4.45, -0.00150, 1.7e-7, 200000.0, 1000.0, 545.0, 273.15, 8.60e-6, 0.0176),
-        ["ETHANE"]    = new(30.0690, 305.32,  4.8722e6, 90.37,  0.0995,  20.6970, 1511.42, -17.16, 360.0, 5.05, -0.00160, 1.8e-7, 200000.0, 1000.0, 400.0, 273.15, 9.30e-6, 0.0213),
-        ["ETHYLENE"]  = new(28.0532, 282.35,  5.0418e6, 103.99, 0.0866,  20.5700, 1347.01, -18.15, 340.0, 4.25, -0.00140, 1.6e-7, 200000.0, 1000.0, 380.0, 273.15, 1.03e-5, 0.0205),
-        // Alcohols & Aromatics (ORC / Rankine / Chemical Process)
-        ["METHANOL"]  = new(32.042,  512.60,  8.1035e6, 175.61, 0.5625,  23.4830, 3626.55, -34.29, 660.0, 2.30, -0.00050, 1.0e-7, 200000.0, 1000.0, 810.0, 273.15, 9.80e-6, 0.0155),
-        ["ETHANOL"]   = new(46.068,  514.71,  6.2680e6, 159.00, 0.6436,  23.5800, 3673.81, -46.70, 420.0, 3.60, -0.00100, 1.5e-7, 200000.0, 1000.0, 806.0, 273.15, 8.90e-6, 0.0148),
-        ["TOLUENE"]   = new(92.138,  591.75,  4.1263e6, 178.00, 0.2657,  20.9060, 3096.52, -53.67, 160.0, 3.55, -0.00110, 1.6e-7, 200000.0, 1000.0, 885.0, 273.15, 7.10e-6, 0.0140),
-        ["HEXANE"]    = new(86.175,  507.82,  3.0340e6, 177.83, 0.3013,  20.7290, 2697.55, -48.78, 220.0, 4.90, -0.00155, 1.7e-7, 200000.0, 1000.0, 677.0, 273.15, 6.50e-6, 0.0140),
-        ["HEPTANE"]   = new(100.202, 540.13,  2.7360e6, 182.55, 0.3490,  20.7600, 2911.32, -56.51, 215.0, 4.85, -0.00150, 1.7e-7, 200000.0, 1000.0, 700.0, 273.15, 6.00e-6, 0.0135),
-        ["OCTANE"]    = new(114.229, 569.32,  2.4970e6, 216.37, 0.3996,  20.8020, 3120.29, -63.63, 210.0, 4.80, -0.00150, 1.6e-7, 200000.0, 1000.0, 718.0, 273.15, 5.70e-6, 0.0132)
-    };
-
-    private static FluidState ComputeRealFluidState(RealFluidModel rf, double T, double P, double? quality)
-    {
-        double pSat = T < rf.Tc ? rf.SaturationP(T) : rf.Pc;
-        bool isLiquid = quality.HasValue ? quality.Value <= 0.0 : (T < rf.Tc && P > pSat);
-
-        double a0 = 0.457235529 * rf.R * rf.R * rf.Tc * rf.Tc / rf.Pc;
-        double b = 0.0777960739 * rf.R * rf.Tc / rf.Pc;
-        double kappa = 0.37464 + 1.54226 * rf.Omega - 0.26992 * rf.Omega * rf.Omega;
-        double tr = T / rf.Tc;
-        double sqrtTr = Math.Sqrt(tr);
-        double alpha = Math.Pow(1.0 + kappa * (1.0 - sqrtTr), 2);
-        double a = a0 * alpha;
-        double daDt = -a0 * kappa * (1.0 + kappa * (1.0 - sqrtTr)) / Math.Sqrt(T * rf.Tc);
-
-        double hIg = IntegrateCp(rf, rf.TRef, T);
-        double sIg = IntegrateCpOverT(rf, rf.TRef, T);
-        double cpIg = rf.Cp0 + rf.Cp1 * T + rf.Cp2 * T * T + rf.Cp3 * T * T * T;
-
-        FluidState EvalPhase(double pUse, bool pickLiquid)
-        {
-            double A = a * pUse / (rf.R * rf.R * T * T);
-            double B = b * pUse / (rf.R * T);
-            double z = SolveCubicPR(A, B, pickLiquid);
-            double v = Math.Max(b * 1.001, z * rf.R * T / pUse);
-            if (pickLiquid)
-            {
-                double vRackett = (1.0 / rf.RhoLiqRef) * Math.Pow(0.29056 - 0.08775 * rf.Omega,
-                    Math.Pow(Math.Max(0.01, 1.0 - tr), 2.0 / 7.0) - Math.Pow(Math.Max(0.01, 1.0 - rf.TRef / rf.Tc), 2.0 / 7.0));
-                v = vRackett;
-            }
-            double sq2 = Math.Sqrt(2.0);
-            double logTerm = Math.Log(Math.Max(1e-12, (z + (1.0 + sq2) * B) / Math.Max(1e-12, z + (1.0 - sq2) * B)));
-            double hDep = rf.R * T * (z - 1.0) + (T * daDt - a) / (2.0 * sq2 * b) * logTerm;
-            double sDep = rf.R * Math.Log(Math.Max(1e-12, z - B)) + daDt / (2.0 * sq2 * b) * logTerm;
-
-            double h = rf.HRefOffset + 200000.0 + hIg + hDep;
-            double s = rf.SRefOffset + 730.0 + sIg - rf.R * Math.Log(pUse / 101325.0) + sDep;
-            double u = h - pUse * v;
-            double cp = Math.Max(rf.R * 1.1, cpIg + (pickLiquid ? 0.35 * cpIg : 0.08 * cpIg));
-            double cv = Math.Max(rf.R * 0.5, cp - rf.R);
-            double w = Math.Sqrt(Math.Max(100.0, (cp / cv) * rf.R * T * z));
-            double mu = rf.MuGasRef * Math.Pow(T / 300.0, 0.75) * (pickLiquid ? 18.0 : 1.0);
-            double kTh = rf.KGasRef * Math.Pow(T / 300.0, 0.8) * (pickLiquid ? 6.5 : 1.0);
-            return new FluidState(T, pUse, v, h, u, s, cp, cv, pickLiquid ? -100.0 : 100.0, w, mu, kTh);
-        }
-
-        if (quality.HasValue)
-        {
-            double x = Math.Clamp(quality.Value, 0.0, 1.0);
-            var l = EvalPhase(pSat, true);
-            var v = EvalPhase(pSat, false);
-            return new FluidState(
-                T, pSat,
-                l.V + x * (v.V - l.V),
-                l.H + x * (v.H - l.H),
-                l.U + x * (v.U - l.U),
-                l.S + x * (v.S - l.S),
-                l.Cp + x * (v.Cp - l.Cp),
-                l.Cv + x * (v.Cv - l.Cv),
-                x,
-                l.SoundSpeed + x * (v.SoundSpeed - l.SoundSpeed),
-                l.Viscosity + x * (v.Viscosity - l.Viscosity),
-                l.Conductivity + x * (v.Conductivity - l.Conductivity));
-        }
-
-        return EvalPhase(P, isLiquid);
-    }
-
-    private static double IntegrateCp(RealFluidModel rf, double t0, double t1)
-        => rf.Cp0 * (t1 - t0)
-         + rf.Cp1 / 2.0 * (t1 * t1 - t0 * t0)
-         + rf.Cp2 / 3.0 * (t1 * t1 * t1 - t0 * t0 * t0)
-         + rf.Cp3 / 4.0 * (Math.Pow(t1, 4) - Math.Pow(t0, 4));
-
-    private static double IntegrateCpOverT(RealFluidModel rf, double t0, double t1)
-        => rf.Cp0 * Math.Log(t1 / t0)
-         + rf.Cp1 * (t1 - t0)
-         + rf.Cp2 / 2.0 * (t1 * t1 - t0 * t0)
-         + rf.Cp3 / 3.0 * (t1 * t1 * t1 - t0 * t0 * t0);
-
-    private static double SolveCubicPR(double A, double B, bool smallestRoot)
-    {
-        double c2 = -(1.0 - B);
-        double c1 = A - 3.0 * B * B - 2.0 * B;
-        double c0 = -(A * B - B * B - B * B * B);
-
-        double p = c1 - c2 * c2 / 3.0;
-        double q = 2.0 * c2 * c2 * c2 / 27.0 - c2 * c1 / 3.0 + c0;
-        double disc = q * q / 4.0 + p * p * p / 27.0;
-
-        var roots = new List<double>();
-        if (disc > 0)
-        {
-            double s = Math.Sqrt(disc);
-            roots.Add(Math.Cbrt(-q / 2.0 + s) + Math.Cbrt(-q / 2.0 - s) - c2 / 3.0);
-        }
-        else
-        {
-            double r = Math.Sqrt(Math.Max(1e-18, -p * p * p / 27.0));
-            double phi = Math.Acos(Math.Clamp(-q / (2.0 * r), -1.0, 1.0));
-            double m = 2.0 * Math.Cbrt(r);
-            roots.Add(m * Math.Cos(phi / 3.0) - c2 / 3.0);
-            roots.Add(m * Math.Cos((phi + 2.0 * Math.PI) / 3.0) - c2 / 3.0);
-            roots.Add(m * Math.Cos((phi + 4.0 * Math.PI) / 3.0) - c2 / 3.0);
-        }
-
-        var valid = roots.Where(z => z > B * 1.0001).OrderBy(z => z).ToList();
-        if (valid.Count == 0) return Math.Max(B * 1.05, 0.9);
-        return smallestRoot ? valid[0] : valid[^1];
-    }
-
-    // =========================================================================
-    // 3. Ideal & Combustion JANAF Gases (19 gases, SI: J/kg, J/(kg*K))
-    // =========================================================================
-    private sealed record IdealGasModel(
-        double MolarMass, double Tc, double Pc,
-        double A0, double A1, double A2, double A3,
-        double H298, double S298, double Mu0, double SuthC, double K0);
-
-    private static readonly Dictionary<string, IdealGasModel> IdealGases = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["AIR"]    = new(28.97,   132.53, 3.786e6, 1048.4, -0.3837, 9.454e-4, -5.490e-7, 298615.0,  5695.0, 1.846e-5, 110.4, 0.0262),
-        ["N2"]     = new(28.0134, 126.19, 3.396e6, 1030.0, -0.1050, 4.100e-4, -1.650e-7, 309200.0,  6839.0, 1.781e-5, 111.0, 0.0258),
-        ["O2"]     = new(31.9988, 154.58, 5.043e6, 868.0,   0.1950, 1.250e-4, -9.000e-8, 271400.0,  6411.0, 2.064e-5, 127.0, 0.0265),
-        ["H2"]     = new(2.01588, 33.145, 1.296e6, 14180.0, 0.6500, 3.500e-4, -1.200e-7, 4208000.0, 64790.0, 8.92e-6, 72.0,  0.1815),
-        ["HE"]     = new(4.0026,  5.195,  0.228e6, 5193.2,  0.0,    0.0,       0.0,      1548300.0, 31510.0, 1.99e-5, 79.4,  0.1553),
-        ["AR"]     = new(39.948,  150.69, 4.863e6, 520.33,  0.0,    0.0,       0.0,      155136.0,  3876.0, 2.27e-5,  144.0, 0.0177),
-        ["NE"]     = new(20.1797, 44.49,  2.679e6, 1030.1,  0.0,    0.0,       0.0,      307100.0,  7250.0, 3.18e-5,  61.0,  0.0493),
-        ["CH4"]    = new(16.0425, 190.56, 4.599e6, 1200.0,  3.3500, 6.200e-4, -4.800e-7, 622000.0,  11600.0, 1.11e-5, 169.0, 0.0341),
-        ["C2H6"]   = new(30.0690, 305.32, 4.872e6, 360.0,   5.0500, -1.60e-3,  1.800e-7, 398000.0,  7630.0, 9.30e-6,  210.0, 0.0213),
-        ["C3H8"]   = new(44.0956, 369.89, 4.251e6, 260.0,   5.2500, -1.80e-3,  2.000e-7, 333000.0,  6120.0, 8.20e-6,  240.0, 0.0180),
-        ["C4H10"]  = new(58.1222, 425.13, 3.796e6, 245.0,   5.1000, -1.70e-3,  1.900e-7, 334000.0,  5335.0, 7.50e-6,  260.0, 0.0160),
-        ["C8H18"]  = new(114.229, 569.32, 2.497e6, 210.0,   4.8000, -1.50e-3,  1.600e-7, 340000.0,  4085.0, 5.70e-6,  290.0, 0.0132),
-        ["CO"]     = new(28.0101, 132.86, 3.494e6, 1025.0, -0.0500, 3.900e-4, -1.600e-7, 309500.0,  7057.0, 1.78e-5,  118.0, 0.0250),
-        ["CO2_IG"] = new(44.0095, 304.13, 7.377e6, 565.0,   1.0800, -4.40e-4,  6.500e-8, 212800.0,  4858.0, 1.49e-5,  240.0, 0.0166),
-        ["H2O_IG"] = new(18.0153, 647.10, 22.06e6, 1790.0,  0.1070, 5.860e-4, -2.000e-7, 549700.0,  10480.0, 9.87e-6, 650.0, 0.0186),
-        ["NO"]     = new(30.0061, 180.0,  6.480e6, 978.0,  -0.0200, 3.600e-4, -1.500e-7, 306000.0,  7022.0, 1.92e-5,  128.0, 0.0259),
-        ["NO2"]    = new(46.0055, 431.0,  10.13e6, 600.0,   0.8500, -4.00e-4,  6.000e-8, 221000.0,  5216.0, 1.55e-5,  220.0, 0.0190),
-        ["SO2"]    = new(64.0638, 430.64, 7.884e6, 480.0,   0.5600, -2.70e-4,  4.000e-8, 165000.0,  3875.0, 1.29e-5,  306.0, 0.0096),
-        ["H2S"]    = new(34.0809, 373.10, 9.000e6, 930.0,   0.2600, 1.500e-4, -7.000e-8, 292000.0,  6035.0, 1.26e-5,  331.0, 0.0147)
-    };
-
-    private static FluidState ComputeIdealGasState(string fluid, double T, double P)
-    {
-        var g = IdealGases[fluid];
-        double R = 8314.462618 / g.MolarMass;
-        double tClamped = Math.Clamp(T, 50.0, 6000.0);
-        double cp = Math.Max(R * 1.15, g.A0 + g.A1 * tClamped + g.A2 * tClamped * tClamped + g.A3 * tClamped * tClamped * tClamped);
-        double cv = Math.Max(R * 0.5, cp - R);
-        double t0 = 298.15;
-        double h = g.H298
-            + g.A0 * (T - t0)
-            + g.A1 / 2.0 * (T * T - t0 * t0)
-            + g.A2 / 3.0 * (T * T * T - t0 * t0 * t0)
-            + g.A3 / 4.0 * (Math.Pow(T, 4) - Math.Pow(t0, 4));
-        double u = h - R * T;
-        double s = g.S298
-            + g.A0 * Math.Log(T / t0)
-            + g.A1 * (T - t0)
-            + g.A2 / 2.0 * (T * T - t0 * t0)
-            + g.A3 / 3.0 * (T * T * T - t0 * t0 * t0)
-            - R * Math.Log(Math.Max(1.0, P) / 101325.0);
-        double v = R * T / Math.Max(1.0, P);
-        double gamma = cp / cv;
-        double w = Math.Sqrt(gamma * R * T);
-        double mu = g.Mu0 * Math.Pow(T / 300.0, 1.5) * (300.0 + g.SuthC) / (T + g.SuthC);
-        double kTh = g.K0 * Math.Pow(T / 300.0, 0.85);
-        return new FluidState(T, P, v, h, u, s, cp, cv, 100.0, w, mu, kTh);
-    }
+    private static double ComputeFugacitySI(string fluid, in FluidState st)
+        => RealFluidLibrary.TryGet(fluid, out var real) ? real.Fugacity(st.T, 1 / (st.V * real.MolarMass), st.P) : st.P;
 
     // =========================================================================
     // 4. Psychrometrics (AirH2O - ASHRAE Hyland-Wexler / Magnus + inverse pairs)
@@ -1766,33 +889,9 @@ public static class ThermophysicalProperties
     public static bool IsIdealGasFluid(string fluid)
     {
         if (string.IsNullOrWhiteSpace(fluid)) return false;
-        string raw = fluid.Trim();
-        // EES convention: chemical-formula names & 'Air' are ideal gases; 'Steam'/'Water'/'R134a'/spelled-out real fluids are real fluids
-        if (raw.Equals("Air", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("N2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("O2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("CO2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("CO", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("H2O", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("H2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("CH4", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("NO", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("NO2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("SO2", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("Ar", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("He", StringComparison.OrdinalIgnoreCase) ||
-            raw.Equals("Ne", StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        string key = CanonicalFluid(raw);
-        if (key.Equals("WATER", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("STEAM", StringComparison.OrdinalIgnoreCase) ||
-            key.Equals("AIRH2O", StringComparison.OrdinalIgnoreCase) ||
-            RealFluids.ContainsKey(key) ||
-            SolidData.ContainsKey(key))
-            return false;
-        if (IdealGases.ContainsKey(key)) return true;
-        return NasaCeaDatabase.TryGetSpecies(raw, out _) || NasaCeaDatabase.TryGetSpecies(key, out _);
+        string key = CanonicalFluid(fluid);
+        return key is not ("AIRH2O" or "NH3H2O" or "LIBRH2O") && !RealFluidLibrary.TryGet(key, out _) && !SolidData.ContainsKey(key)
+            && IdealGas.TryGet(key, out _);
     }
 
     // =========================================================================

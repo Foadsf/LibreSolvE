@@ -30,7 +30,8 @@ public sealed record NasaSpecies(
 /// </summary>
 public static class NasaCeaDatabase
 {
-    private const double RUniversal = 8.31446261815324; // J/(mol*K)
+    /// <summary>The gas constant the NASA-9 coefficients were fitted with (McBride 2002); it reproduces the tabulated Hf298.</summary>
+    private const double RUniversal = 8.314510;     // J/(mol*K)
     private const double PStd = 100000.0; // 1 bar standard pressure in NASA CEA
 
     private static readonly Lazy<Dictionary<string, NasaSpecies>> LazySpecies = new(LoadEmbeddedDatabase);

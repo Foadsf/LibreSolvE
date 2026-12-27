@@ -33,7 +33,6 @@ public sealed class EesPreprocessResult
     public string ExpandedSource { get; set; } = string.Empty;
     public string? DoLastSource { get; set; }
     public string? MacroAfterSource { get; set; }
-    public Dictionary<string, string> ReferenceStates { get; } = new(StringComparer.OrdinalIgnoreCase);
     public bool ComplexModeRequested { get; set; }
     public bool CheckUnitsEnabled { get; set; } = true;
     public bool WarningsEnabled { get; set; } = true;
@@ -55,8 +54,6 @@ public static class EesPreprocessor
         new(@"UnitSystem\s*\(\s*'([^']+)'\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex StringCompareRegex =
         new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*(=|<>)\s*'([^']*)'\s*$", RegexOptions.Compiled);
-    private static readonly Regex ReferenceRegex =
-        new(@"^\s*\$Reference\s+([A-Za-z0-9_\-\+]+)\s+([A-Za-z0-9_\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static EesPreprocessResult Process(string sourceText, EesPreprocessContext? ctx = null)
     {
@@ -85,12 +82,6 @@ public static class EesPreprocessor
                 result.CheckUnitsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
             else if (trimmed.StartsWith("$Warnings", StringComparison.OrdinalIgnoreCase))
                 result.WarningsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
-            else if (trimmed.StartsWith("$Reference", StringComparison.OrdinalIgnoreCase))
-            {
-                var rm = ReferenceRegex.Match(trimmed);
-                if (rm.Success)
-                    result.ReferenceStates[rm.Groups[1].Value] = rm.Groups[2].Value;
-            }
             else
             {
                 var sm = StringAssignRegex.Match(trimmed);
@@ -205,6 +196,17 @@ public static class EesPreprocessor
             {
                 outLines.Add("{ skipped }");
                 continue;
+            }
+
+            // $Reference may name its fluid through a string variable: $REFERENCE R$ IIR
+            if (trimmed.StartsWith("$Reference", StringComparison.OrdinalIgnoreCase))
+            {
+                var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                if (words.Length >= 3 && stringVars.TryGetValue(words[1], out string? fluid))
+                {
+                    outLines.Add($"$Reference {fluid} {words[2]}");
+                    continue;
+                }
             }
 
             if (inDoLast)
