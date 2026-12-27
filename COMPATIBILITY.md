@@ -56,6 +56,11 @@ Two equations on one line need a separator between them: `;`, a comment or a new
   the canonical assignment operator (`=` also permitted inside functions/procedures
   per `EES-manual.pdf` Ch. 5 p. 144).
 
+- `SUBPROGRAM` and `MODULE` bodies are equations like those of the main program: loops, arrays,
+  integrals, texts and further calls work in them. A `$UnitSystem` that differs from the main
+  program's is an error there; `FUNCTION` and `PROCEDURE` may have their own.
+- The limits of `DUPLICATE` must be known before solving, as in EES. `$DoLast` is the way around it.
+
 ---
 
 ## 4. Rule: Inline Units `[unit]` vs Array Subscripts `X[i]`

@@ -24,7 +24,7 @@ namespace LibreSolvE.Core.Evaluation;
 ///   6. Solves simultaneous algebraic equations via TarjanBlockSolver (SCC + Newton-LM)
 ///   7. Generates comment-channel {$PLOT ...} figures & UnitCheckReport
 /// </summary>
-public class StatementExecutor
+public partial class StatementExecutor
 {
     private readonly VariableStore _variableStore;
     private readonly FunctionRegistry _functionRegistry;
@@ -164,6 +164,7 @@ public class StatementExecutor
         // 4. Expand DUPLICATE loops & flatten array accesses into concrete equations
         var flatStatements = new List<StatementNode>();
         ExpandStatements(fileNode.Statements, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), flatStatements);
+        flatStatements = InlineSubprograms(flatStatements);
 
         // 5. Attach inline NumberNode units (`T = 50 [C]`) to VariableStore
         foreach (var stmt in flatStatements)
@@ -246,8 +247,8 @@ public class StatementExecutor
                 _variableStore.SetUnit(kvp.Key, kvp.Value);
         }
 
-        // 8. Expand SUBPROGRAM / MODULE calls into equations, and evaluate direct PROCEDURE calls where inputs are known
-        ExpandSubprogramAndProcedureCalls();
+        // 8. Expand PROCEDURE calls into one equation per output
+        ExpandProcedureCalls();
 
         var afterIntegration = SetAsideIntegralValues();
 
@@ -329,6 +330,22 @@ public class StatementExecutor
 
         return LastSolveReport.Converged && RejectUnsatisfiedEquations(LastSolveReport) && !HasErrors;
     }
+
+    /// <summary>Sets the texts whose inputs are known by now; other equations may need them, as a fluid name for example.</summary>
+    private bool EvaluateReadyTexts()
+        => _deferredStringAssignments.RemoveAll(e =>
+        {
+            if (e.LeftHandSide is not VariableNode target || !CollectVars(e.RightHandSide).All(v => _variableStore.IsExplicitlySet(v) || _variableStore.IsSolvedSet(v))) return false;
+            try
+            {
+                _evaluator.ResetEvaluationDependencyFlag();
+                string text = _evaluator.EvaluateString(e.RightHandSide);
+                if (_evaluator.DidEvaluationUseNonExplicitVariable()) return false;
+                _variableStore.SetStringVariable(target.Name, text);
+                return true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return false; }
+        }) > 0;
 
     /// <summary>Evaluates text equations that had to wait for a number or for another text, such as Phase$(Water, T=T_2, P=P_2).</summary>
     private void EvaluateDeferredTexts()
@@ -504,6 +521,8 @@ public class StatementExecutor
                 {
                     var startNode = SubstituteExpression(dup.Start, loopEnv);
                     var endNode = SubstituteExpression(dup.End, loopEnv);
+                    if (CollectVars(startNode).Concat(CollectVars(endNode)).FirstOrDefault(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)) is { } open)
+                        throw new InvalidOperationException($"Line {dup.Line}: the limits of DUPLICATE {dup.IndexVar} must be known before solving, and {open} is not.");
                     int s = (int)Math.Round(_evaluator.Evaluate(startNode));
                     int e = (int)Math.Round(_evaluator.Evaluate(endNode));
                     if (e - s > 50_000)
@@ -666,69 +685,22 @@ public class StatementExecutor
         }
     }
 
-    private void ExpandSubprogramAndProcedureCalls()
+    private void ExpandProcedureCalls()
     {
         int callSeq = 0;
         foreach (var call in _callStatements)
         {
             callSeq++;
-            if (_subprograms.TryGetValue(call.TargetName, out var sub))
-            {
-                // Inline SUBPROGRAM / MODULE equations with mangled local variable names
-                string prefix = $"__sub{callSeq}_{sub.Name}_";
-                var rename = new Dictionary<string, ExpressionNode>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < Math.Min(sub.Inputs.Count, call.Inputs.Count); i++)
-                    rename[sub.Inputs[i]] = call.Inputs[i];
-                for (int i = 0; i < Math.Min(sub.Outputs.Count, call.Outputs.Count); i++)
-                    rename[sub.Outputs[i]] = call.Outputs[i];
-
-                bool subComplex = sub.Body.OfType<DirectiveNode>()
-                    .Any(d => d.Text.TrimStart().StartsWith("$Complex", StringComparison.OrdinalIgnoreCase)
-                           && !d.Text.Contains("Off", StringComparison.OrdinalIgnoreCase));
-
-                foreach (var stmt in sub.Body)
-                {
-                    if (stmt is EquationNode subEq)
-                    {
-                        if (subComplex && TrySplitComplexSubprogramEquation(subEq, rename, call.Line, out var splitEqs))
-                        {
-                            foreach (var se in splitEqs)
-                            {
-                                _algebraicEquations.Add(se);
-                                _allExpandedEquations.Add(se);
-                            }
-                            continue;
-                        }
-                        var l = RenameForSubprogram(subEq.LeftHandSide, rename, prefix);
-                        var r = RenameForSubprogram(subEq.RightHandSide, rename, prefix);
-                        var eq = new EquationNode(l, r) { Line = call.Line };
-                        _algebraicEquations.Add(eq);
-                        _allExpandedEquations.Add(eq);
-                    }
-                    else if (stmt is CallStatementNode innerCall && _evaluator.UserProcedures.TryGetValue(innerCall.TargetName, out var innerProc))
-                    {
-                        var mappedIns = innerCall.Inputs.Select(a => RenameForSubprogram(a, rename, prefix)).ToList();
-                        var mappedOuts = innerCall.Outputs.Select(a => RenameForSubprogram(a, rename, prefix)).ToList();
-                        for (int k = 0; k < Math.Min(innerProc.Outputs.Count, mappedOuts.Count); k++)
-                        {
-                            string synthFn = $"__proc_{innerProc.Name}_{callSeq}_in_{k}";
-                            _evaluator.SyntheticProcCalls[synthFn] = (innerProc, k);
-                            var eq = new EquationNode(mappedOuts[k], new FunctionCallNode(synthFn, mappedIns) { Line = call.Line }) { Line = call.Line };
-                            _algebraicEquations.Add(eq);
-                            _allExpandedEquations.Add(eq);
-                        }
-                    }
-                }
-            }
-            else if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
+            if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
             {
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
-                    // Skip string outputs (e.g. Stroke$ in Call Diesel/Otto/TwoStroke) from numeric algebraic equations;
-                    // CollectVars ignores $ variables so emitting a numeric equation for them would steal 1 DOF!
-                    if (proc.Outputs[k].EndsWith("$", StringComparison.Ordinal) ||
-                        (call.Outputs[k] is VariableNode outVarNode && IsStringVarName(outVarNode.Name)))
+                    // A text output is no numeric equation; it is evaluated as soon as the inputs are known.
+                    if (proc.Outputs[k].EndsWith('$') || (call.Outputs[k] is VariableNode outVarNode && IsStringVarName(outVarNode.Name)))
                     {
+                        string textCall = $"__proc_{proc.Name}_{callSeq}_{k}$";
+                        _evaluator.SyntheticProcCalls[textCall] = (proc, k);
+                        if (call.Outputs[k] is VariableNode) _deferredStringAssignments.Add(new EquationNode(call.Outputs[k], new FunctionCallNode(textCall, call.Inputs) { Line = call.Line }) { Line = call.Line });
                         continue;
                     }
                     if (call.Outputs[k] is ArrayRangeNode outRange)
@@ -1202,21 +1174,6 @@ public class StatementExecutor
         return matched == m;
     }
 
-    private ExpressionNode RenameForSubprogram(ExpressionNode node, Dictionary<string, ExpressionNode> map, string prefix)
-    {
-        return node switch
-        {
-            VariableNode v when map.TryGetValue(v.Name, out var mapped) => mapped,
-            VariableNode v when VariableStore.IsBuiltInConstant(v.Name) => v,
-            VariableNode v => new VariableNode(prefix + v.Name) { Line = v.Line },
-            UnaryOperationNode u => new UnaryOperationNode(u.Operator, RenameForSubprogram(u.Operand, map, prefix)) { Line = u.Line },
-            BinaryOperationNode b => new BinaryOperationNode(RenameForSubprogram(b.Left, map, prefix), b.Operator, RenameForSubprogram(b.Right, map, prefix)) { Line = b.Line },
-            NamedArgNode na => new NamedArgNode(na.Name, RenameForSubprogram(na.Value, map, prefix)) { Line = na.Line },
-            FunctionCallNode fn => new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(a => RenameForSubprogram(a, map, prefix)).ToList()) { Line = fn.Line },
-            _ => node
-        };
-    }
-
     private void RunDirectEvaluationPass(List<EquationNode> equations)
     {
         // Identify variables that appear on LHS of MORE than one equation (over-constrained / coupled -> leave to solver)
@@ -1238,7 +1195,7 @@ public class StatementExecutor
         bool progress = true;
         while (progress)
         {
-            progress = false;
+            progress = EvaluateReadyTexts();
             for (int i = equations.Count - 1; i >= 0; i--)
             {
                 var eq = equations[i];

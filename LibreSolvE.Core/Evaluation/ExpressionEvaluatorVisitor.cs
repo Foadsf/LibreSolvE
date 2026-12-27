@@ -143,6 +143,10 @@ public partial class ExpressionEvaluatorVisitor
                 string n = fn.FunctionName.ToUpperInvariant();
                 if (n.EndsWith('$') && UserFunctions.TryGetValue(fn.FunctionName, out var textFunction))
                     return ExecuteUserFunctionToStore(textFunction, fn.Arguments).GetStringVariable(textFunction.Name);
+                if (SyntheticProcCalls.TryGetValue(fn.FunctionName, out var output))
+                    return ExecuteUserProcedureToStore(output.Proc, fn.Arguments) is var results && results.HasStringVariable(output.Proc.Outputs[output.OutputIndex])
+                        ? results.GetStringVariable(output.Proc.Outputs[output.OutputIndex])
+                        : throw new InvalidOperationException($"{output.Proc.Name} does not set {output.Proc.Outputs[output.OutputIndex]}.");
                 if (n is "LOOKUP$" or "TABLEVALUE$")
                 {
                     if (fn.Arguments.Count is not (2 or 3)) throw new ArgumentException($"{fn.FunctionName} needs a table, a row and a column.");

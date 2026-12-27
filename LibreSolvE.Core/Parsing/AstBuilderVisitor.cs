@@ -68,6 +68,10 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     private static List<string> ExtractParamNames(EesParser.ParamListContext? list)
         => list?.paramDecl().Select(p => p.name.Text).ToList() ?? new List<string>();
 
+    /// <summary>With the indices of arrays, as in X[1..N].</summary>
+    private static List<string> ExtractParameters(EesParser.ParamListContext? list)
+        => list?.paramDecl().Select(p => p.GetText()).ToList() ?? new List<string>();
+
     public override AstNode VisitFunctionDef([NotNull] EesParser.FunctionDefContext context)
     {
         string name = context.name.Text;
@@ -89,8 +93,8 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     {
         string kind = context.kind.Text.ToUpperInvariant();
         string name = context.name.Text;
-        var inputs = ExtractParamNames(context.inputs);
-        var outputs = ExtractParamNames(context.outputs);
+        var inputs = ExtractParameters(context.inputs);
+        var outputs = ExtractParameters(context.outputs);
         var body = context.statement().Select(s => (StatementNode)Visit(s)).ToList();
         return WithLine(new SubprogramDefNode(kind, name, inputs, outputs, body), context);
     }
