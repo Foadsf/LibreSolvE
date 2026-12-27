@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Analysis;
@@ -24,8 +25,12 @@ public enum EesAgreement
 
 public sealed record EesVariableDeviation(string Name, double EesValue, double LseValue, double RelativeError);
 
+/// <summary>LibreSolvE's Solve Table against the cells EES computed.</summary>
+public sealed record EesTableComparison(string Table, int Runs, int FailedRuns, int Compared, int Deviating, EesVariableDeviation? Worst, int WorstRun, string? FirstFailure, double ElapsedMs);
+
 public sealed class EesComparisonResult
 {
+    public List<EesTableComparison> Tables { get; init; } = new();
     public string File { get; init; } = string.Empty;
     public EesAgreement Agreement { get; init; }
     public int Compared { get; init; }
@@ -41,11 +46,39 @@ public static class EesStoredSolutionComparer
 {
     public const double DefaultRelativeTolerance = 1e-3;
 
-    public static EesComparisonResult CompareFile(string path, double relTol = DefaultRelativeTolerance)
+    public static EesComparisonResult CompareFile(string path, double relTol = DefaultRelativeTolerance, double timeoutSeconds = 30)
     {
         var doc = EesBinaryCodec.ReadFile(path);
-        var res = LseEngine.RunFile(path);
-        return Compare(Path.GetFileName(path), doc, res, relTol);
+        LseRunOptions Budget() => new() { SolverSettings = new Evaluation.SolverSettings { Cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)).Token } };
+        var res = LseEngine.RunDocument(doc, path, Budget());
+        var result = Compare(Path.GetFileName(path), doc, res, relTol);
+        foreach (var table in doc.ParametricTables) result.Tables.Add(CompareTable(doc, path, table, relTol, Budget()));
+        return result;
+    }
+
+    public static EesTableComparison CompareTable(EesDocument doc, string path, EesParametricTable table, double relTol = DefaultRelativeTolerance, LseRunOptions? options = null)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var solved = ParametricTableSolver.Solve(doc, path, table, options);
+        int compared = 0, deviating = 0, worstRun = 0;
+        EesVariableDeviation? worst = null;
+        for (int r = 0; r < table.Rows.Count; r++)
+        {
+            if (solved.Failures.ContainsKey(r)) continue;
+            for (int c = 0; c < table.Columns.Count; c++)
+            {
+                double ees = table.Rows[r][c];
+                if (table.IsInput[r][c] || !double.IsFinite(ees) || !solved.Rows[r].TryGetValue(table.Columns[c], out double lse)) continue;
+                compared++;
+                double err = RelativeError(ees, lse);
+                if (err <= relTol) continue;
+                deviating++;
+                if (worst != null && worst.RelativeError >= err) continue;
+                worst = new EesVariableDeviation(table.Columns[c], ees, lse, err);
+                worstRun = r + 1;
+            }
+        }
+        return new EesTableComparison(table.Name, table.Rows.Count, solved.Failures.Count, compared, deviating, worst, worstRun, solved.Failures.Values.FirstOrDefault(), sw.Elapsed.TotalMilliseconds);
     }
 
     public static EesComparisonResult Compare(string name, EesDocument doc, LseExecutionResult res, double relTol = DefaultRelativeTolerance)
@@ -68,6 +101,7 @@ public static class EesStoredSolutionComparer
         foreach (var v in doc.Variables)
         {
             if (string.IsNullOrWhiteSpace(v.Name) || v.IsStringVariable || !v.SolvedValue.HasValue) continue;
+            if (v.SolveBlock == 0) continue; // Left over from an earlier version of the equations, not part of the saved solution
             if (bound.Contains(v.Name)) continue;
             double ees = v.SolvedValue.Value;
             if (!double.IsFinite(ees) || Math.Abs(ees) > 1e50) continue;

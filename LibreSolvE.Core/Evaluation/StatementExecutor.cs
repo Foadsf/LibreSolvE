@@ -93,7 +93,7 @@ public class StatementExecutor
         _variableStore = variableStore ?? throw new ArgumentNullException(nameof(variableStore));
         _functionRegistry = functionRegistry ?? throw new ArgumentNullException(nameof(functionRegistry));
         _solverSettings = solverSettings ?? new SolverSettings();
-        _evaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false);
+        _evaluator = new ExpressionEvaluatorVisitor(_variableStore, _functionRegistry, this, false) { Cancellation = solverSettings.Cancellation };
         _plottingService.PlotCreated += (_, pd) => _createdPlots.Add(pd);
     }
 
@@ -240,7 +240,9 @@ public class StatementExecutor
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
         {
-            SeedBinaryEesFreeOdeInputs();
+            // An undefined coefficient must stop the run here: the integrator would read its guess value.
+            if (!CloseOpenSystem(includeIntegrals: true)) return;
+            SolveStandaloneEquationsBeforeOde();
             ExecuteCoupledOdeIntegration();
             // Re-run direct evaluation pass for post-ODE derived quantities (e.g., theta_small_angle_deg)
             RunDirectEvaluationPass(_algebraicEquations);
@@ -254,76 +256,18 @@ public class StatementExecutor
     {
         if (HasErrors) return false;
 
-        // Collect remaining unsolved equations & unknowns
-        // Remove already-satisfied 0-unknown constant equations (e.g. Eta_t = 1 seeded before lhsCount check)
-        // so TarjanBlockSolver receives a clean square system instead of falling into overdetermined LM.
+        if (LastSolveReport is { Underspecified: true }) return false;
+        if (!CloseOpenSystem(includeIntegrals: false)) return false;
+
+        // Constant definitions that already hold are left out so the solver sees a square system.
         var activeEqs = new List<EquationNode>(_algebraicEquations.Count);
         var unknowns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var eq in _algebraicEquations)
         {
-            var eqUnknowns = new List<string>();
-            foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
-            {
-                if (!_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v))
-                {
-                    unknowns.Add(v);
-                    eqUnknowns.Add(v);
-                }
-            }
-            if (eqUnknowns.Count == 0)
-            {
-                try
-                {
-                    double l = _evaluator.Evaluate(eq.LeftHandSide);
-                    double r = _evaluator.Evaluate(eq.RightHandSide);
-                    double scale = Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
-                    if (double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * scale)
-                        continue; // Already satisfied constant definition
-                }
-                catch { }
-            }
+            var open = OpenVariables(eq);
+            if (open.Count == 0 && IsSatisfied(eq)) continue;
+            unknowns.UnionWith(open);
             activeEqs.Add(eq);
-        }
-
-        // Canonical EES Binary Input Binding:
-        // Native binary .EES files frequently store independent Diagram Window inputs, Parametric Table
-        // independent columns, or Min/Max decision variables outside the Equations window.
-        // When a binary .EES model has degrees of freedom (dof = unknowns - equations > 0), bind ONLY the
-        // exact `dof` independent inputs (never skipping or faking dependent outputs), then solve every
-        // equation from scratch via Tarjan SCC + Hybrid Newton.
-        if (SourceEesDocument != null && SourceEesDocument.IsBinarySource && activeEqs.Count < unknowns.Count)
-        {
-            BindBinaryEesIndependentInputs(activeEqs, unknowns);
-            RunDirectEvaluationPass(activeEqs);
-            // Rebuild activeEqs & unknowns cleanly after binding the dof inputs
-            unknowns.Clear();
-            var rebuilt = new List<EquationNode>(activeEqs.Count);
-            foreach (var eq in activeEqs)
-            {
-                var eqUnks = new List<string>();
-                foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
-                {
-                    if (!_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v))
-                    {
-                        unknowns.Add(v);
-                        eqUnks.Add(v);
-                    }
-                }
-                if (eqUnks.Count == 0)
-                {
-                    try
-                    {
-                        double l = _evaluator.Evaluate(eq.LeftHandSide);
-                        double r = _evaluator.Evaluate(eq.RightHandSide);
-                        double scale = Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
-                        if (double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * scale)
-                            continue;
-                    }
-                    catch { }
-                }
-                rebuilt.Add(eq);
-            }
-            activeEqs = rebuilt;
         }
 
         // Also re-check if any equations remain (for consistency verification)
@@ -331,7 +275,7 @@ public class StatementExecutor
         {
             LastSolveReport = new SolveReport { Converged = true, TotalEquations = _allExpandedEquations.Count, TotalUnknowns = 0 };
             PopulateAllEquationResiduals(LastSolveReport);
-            return true;
+            return RejectUnsatisfiedEquations(LastSolveReport);
         }
 
         var solver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
@@ -351,7 +295,21 @@ public class StatementExecutor
             }
         }
 
-        return LastSolveReport.Converged && !HasErrors;
+        return LastSolveReport.Converged && RejectUnsatisfiedEquations(LastSolveReport) && !HasErrors;
+    }
+
+    /// <summary>Relative residual above which an equation counts as not satisfied, whatever the solver reported.</summary>
+    private const double UnsatisfiedResidual = 1e-4;
+
+    /// <summary>A solution that does not satisfy the user's equations is never reported as solved.</summary>
+    private bool RejectUnsatisfiedEquations(SolveReport report)
+    {
+        var bad = report.Residuals.Where(r => !(r.RelativeResidual <= UnsatisfiedResidual)).OrderByDescending(r => r.RelativeResidual).Take(3).ToList();
+        if (bad.Count == 0) return true;
+        report.Converged = false;
+        report.DiagnosticsMessage = "The solution does not satisfy: " + string.Join("; ", bad.Select(r => $"line {r.Line}: {r.Equation} (relative residual {r.RelativeResidual:G3})"));
+        _executionErrors.Add(report.DiagnosticsMessage);
+        return false;
     }
 
     private void PopulateAllEquationResiduals(SolveReport report)
@@ -366,6 +324,8 @@ public class StatementExecutor
         foreach (var eq in _allExpandedEquations)
         {
             if (eq.LeftHandSide is VariableNode lv && IsStringVarName(lv.Name)) continue;
+            // Integral() is held by the integrator, and Random() differs on every evaluation.
+            if (ContainsCall(eq.LeftHandSide, "INTEGRAL", "RANDOM", "RANDG") || ContainsCall(eq.RightHandSide, "INTEGRAL", "RANDOM", "RANDG")) continue;
             try
             {
                 double lhs = _evaluator.Evaluate(eq.LeftHandSide);
@@ -886,297 +846,160 @@ public class StatementExecutor
         }
     }
 
-    private void SeedBinaryEesFreeOdeInputs()
+    /// <summary>Solves equations with one unknown that do not involve the ODE states, e.g. c_p = c_v + R with c_p and R known.</summary>
+    private void SolveStandaloneEquationsBeforeOde()
     {
-        if (SourceEesDocument == null || !SourceEesDocument.IsBinarySource) return;
-        var varInfoMap = SourceEesDocument.Variables
-            .Where(v => !string.IsNullOrWhiteSpace(v.Name))
-            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-
-        // Identify all variables that appear as LHS of an algebraic equation or as an ODE state/indep var
-        var definedVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var eq in _algebraicEquations)
-            if (eq.LeftHandSide is VariableNode lv) definedVars.Add(lv.Name);
+        var odeVars = new HashSet<string>(_integralSpecs.Select(sp => sp.DepVar), StringComparer.OrdinalIgnoreCase);
         foreach (var sp in _integralSpecs)
-        {
-            definedVars.Add(sp.DepVar);
-            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode iv)
-                definedVars.Add(iv.Name);
-        }
+            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode iv) odeVars.Add(iv.Name);
 
-        // Collect every variable referenced in Integral limits/offsets vs algebraic equations
-        var integralArgVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sp in _integralSpecs)
+        bool progress = true;
+        while (progress)
         {
-            if (sp.InitOffset != null)
+            progress = false;
+            foreach (var eq in _algebraicEquations.ToList())
             {
-                var ov = CollectVars(sp.InitOffset);
-                integralArgVars.UnionWith(ov);
-                referenced.UnionWith(ov);
-            }
-            for (int i = 0; i < sp.IntegralCall.Arguments.Count; i++)
-            {
-                if (i != 1)
-                {
-                    var av = CollectVars(sp.IntegralCall.Arguments[i]);
-                    if (i >= 2) integralArgVars.UnionWith(av);
-                    referenced.UnionWith(av);
-                }
+                var open = OpenVariables(eq);
+                if (open.Count != 1 || CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Any(odeVars.Contains)) continue;
+                if (!new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings).Solve(new[] { eq }, open.ToList(), CollectVars).Converged) continue;
+                progress = true;
+                RunDirectEvaluationPass(_algebraicEquations);
             }
         }
+    }
+
+    private bool IsKnown(string v) => _variableStore.IsExplicitlySet(v) || _variableStore.IsSolvedSet(v);
+
+    private HashSet<string> OpenVariables(EquationNode eq)
+    {
+        var vars = CollectVars(eq.LeftHandSide);
+        vars.UnionWith(CollectVars(eq.RightHandSide));
+        vars.RemoveWhere(IsKnown);
+        return vars;
+    }
+
+    private bool IsSatisfied(EquationNode eq)
+    {
+        try
+        {
+            double l = _evaluator.Evaluate(eq.LeftHandSide), r = _evaluator.Evaluate(eq.RightHandSide);
+            return double.IsFinite(l) && double.IsFinite(r) && Math.Abs(l - r) <= 1e-8 * Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
+        }
+        catch { return false; }
+    }
+
+    private static readonly (string Name, double Value)[] RuntimeCounters = { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) };
+
+    /// <summary>Set while solving a Parametric Table: the table, not the last saved run, then supplies the table inputs.</summary>
+    public bool InTableRun { get; set; }
+
+    private string? ExternalInputSource(IO.EesVariableInfo v) => v.SolveBlock switch
+    {
+        IO.EesVariableInfo.BlockConstant => "Diagram window input saved in the .EES file",
+        IO.EesVariableInfo.BlockTable when !InTableRun => "Parametric Table input of the last run saved in the .EES file",
+        IO.EesVariableInfo.BlockMacro or IO.EesVariableInfo.BlockImport => "set by a macro or import, saved in the .EES file",
+        _ => null
+    };
+
+    /// <summary>
+    /// Supplies the inputs that live outside the Equations window and fails when variables stay undefined.
+    /// In a native .EES file those are the variables EES recorded as "not solved by any block" (see
+    /// <see cref="IO.EesVariableInfo.SolveBlock"/>). They are listed in <see cref="BoundInputs"/>.
+    /// Guesses, bounds and saved results of computed variables are never used as inputs.
+    /// </summary>
+    private bool CloseOpenSystem(bool includeIntegrals)
+    {
+        var eqs = new List<HashSet<string>>();
         foreach (var eq in _algebraicEquations)
         {
-            referenced.UnionWith(CollectVars(eq.LeftHandSide));
-            referenced.UnionWith(CollectVars(eq.RightHandSide));
+            var open = OpenVariables(eq);
+            if (open.Count > 0) eqs.Add(open);
         }
-
-        // Seed EES runtime context counters if referenced in ODE equations (e.g. Beer.EES Loop#, PixelsPerInch#)
-        foreach (var (rtName, rtVal) in new[] { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) })
+        if (includeIntegrals)
         {
-            if (referenced.Contains(rtName) && !_variableStore.IsExplicitlySet(rtName) && !_variableStore.IsSolvedSet(rtName))
-                _variableStore.SetVariable(rtName, rtVal);
-        }
-
-        // Helper: would seeding `cand` leave any algebraic equation with 0 unknowns (overconstraining an equation like `c_p = c_v + R`)?
-        bool WouldOverconstrainAnyEquation(string cand)
-        {
-            foreach (var eq in _algebraicEquations)
+            // Each Integral() defines its state; the integration variable is defined by the limits.
+            var indVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var spec in _integralSpecs)
             {
-                var eqVars = CollectVars(eq.LeftHandSide);
-                eqVars.UnionWith(CollectVars(eq.RightHandSide));
-                if (!eqVars.Contains(cand)) continue;
-                int otherUnks = 0;
-                foreach (var ov in eqVars)
+                var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { spec.DepVar };
+                if (spec.InitOffset != null) vars.UnionWith(CollectVars(spec.InitOffset));
+                for (int i = 0; i < spec.IntegralCall.Arguments.Count; i++)
                 {
-                    if (string.Equals(ov, cand, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!_variableStore.IsExplicitlySet(ov) && !_variableStore.IsSolvedSet(ov))
-                        otherUnks++;
+                    if (i == 1 && spec.IntegralCall.Arguments[i] is VariableNode iv) indVars.Add(iv.Name);
+                    else vars.UnionWith(CollectVars(spec.IntegralCall.Arguments[i]));
                 }
-                if (otherUnks == 0) return true;
+                vars.RemoveWhere(v => IsKnown(v) && !string.Equals(v, spec.DepVar, StringComparison.OrdinalIgnoreCase));
+                eqs.Add(vars);
             }
+            foreach (var e in eqs) e.ExceptWith(indVars);
+            eqs.RemoveAll(e => e.Count == 0);
+        }
+        var unknowns = new HashSet<string>(eqs.SelectMany(e => e), StringComparer.OrdinalIgnoreCase);
+        if (unknowns.Count <= eqs.Count) return true;
+
+        var candidates = RuntimeCounters.Where(c => unknowns.Contains(c.Name)).Select(c => new InputBinding(c.Name, c.Value, "EES run counter")).ToList();
+        if (SourceEesDocument is { IsBinarySource: true })
+            candidates.AddRange(SourceEesDocument.Variables
+                .Where(v => ExternalInputSource(v) != null && !v.IsStringVariable && unknowns.Contains(v.Name) && v.SolvedValue is { } x && double.IsFinite(x) && Math.Abs(x) < 1e50)
+                .Select(v => new InputBinding(v.Name, v.SolvedValue!.Value, ExternalInputSource(v)!)));
+
+        var bound = new List<InputBinding>();
+        foreach (var c in candidates.DistinctBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (unknowns.Count <= eqs.Count) break;
+            unknowns.Remove(c.Name);
+            if (HasFullEquationMatching(eqs, unknowns)) bound.Add(c);
+            else unknowns.Add(c.Name);
+        }
+
+        if (unknowns.Count > eqs.Count)
+        {
+            var free = FreeVariables(eqs, unknowns);
+            LastSolveReport = new SolveReport
+            {
+                Converged = false,
+                Underspecified = true,
+                TotalEquations = eqs.Count,
+                TotalUnknowns = unknowns.Count,
+                DiagnosticsMessage = $"Underspecified: {eqs.Count} equations for {unknowns.Count} variables. Define {unknowns.Count - eqs.Count} more of: {string.Join(", ", free.Take(12))}{(free.Count > 12 ? ", ..." : "")}."
+            };
+            LastSolveReport.FreeVariables.AddRange(free);
             return false;
         }
 
-        // Seed true free ODE inputs:
-        //  - Integral limit/offset parameters (e.g. von Karman.EES f`_0, g`_0; gas spring.EES L_o, Time_final)
-        //  - Binary VarRec IsFixedInput (blk == 0xFFFF) variables that do not overconstrain any algebraic equation
-        //    (e.g. spring.EES P_1, K, k_fric; gas spring.EES V_o_liters, k_friction -- while leaving c_v, P, T, acc free!)
-        bool hasBinaryVarRecords = varInfoMap.Count > 0;
-        foreach (var v in referenced)
-        {
-            if (definedVars.Contains(v) || _variableStore.IsExplicitlySet(v) || _variableStore.IsSolvedSet(v)) continue;
-            bool isLimitOrOffset = integralArgVars.Contains(v);
-            if (!isLimitOrOffset)
-            {
-                if (hasBinaryVarRecords && (!varInfoMap.TryGetValue(v, out var vi) || !vi.IsFixedInput || vi.IsStringVariable))
-                    continue;
-                if (WouldOverconstrainAnyEquation(v))
-                    continue;
-            }
-            if (TryGetBinaryInputValue(v, varInfoMap, out double val))
-            {
-                _variableStore.SetVariable(v, val);
-                _boundInputs.Add(new InputBinding(v, val, "ODE:SAVED/GUESS/BOUNDS"));
-            }
-        }
-        // Re-run direct evaluation pass so newly seeded inputs resolve constants (e.g. V_o, P_static, c_p, k, Step)
-        RunDirectEvaluationPass(_algebraicEquations);
-
-        // Solve any pure pre-ODE 1-unknown non-ODE equations (like `c_p = c_v + R` in gas spring.EES where c_p and R are known!)
-        var stateAndInd = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sp in _integralSpecs)
-        {
-            stateAndInd.Add(sp.DepVar);
-            if (sp.IntegralCall.Arguments.Count >= 2 && sp.IntegralCall.Arguments[1] is VariableNode ivn)
-                stateAndInd.Add(ivn.Name);
-        }
-        bool solvedPre = true;
-        while (solvedPre)
-        {
-            solvedPre = false;
-            foreach (var eq in _algebraicEquations.ToList())
-            {
-                var eqVars = CollectVars(eq.LeftHandSide);
-                eqVars.UnionWith(CollectVars(eq.RightHandSide));
-                if (eqVars.Any(v => stateAndInd.Contains(v))) continue;
-                var unks = eqVars.Where(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)).ToList();
-                if (unks.Count == 1)
-                {
-                    var preSolver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
-                    var rep = preSolver.Solve(new[] { eq }, unks, CollectVars);
-                    if (rep.Converged)
-                    {
-                        solvedPre = true;
-                        RunDirectEvaluationPass(_algebraicEquations);
-                    }
-                }
-            }
-        }
+        foreach (var b in bound) _variableStore.SetVariable(b.Name, b.Value);
+        _boundInputs.AddRange(bound);
+        if (bound.Count > 0) RunDirectEvaluationPass(_algebraicEquations);
+        return true;
     }
 
-    private void BindBinaryEesIndependentInputs(List<EquationNode> activeEqs, HashSet<string> unknowns)
+    /// <summary>The variables of the under-determined part: everything reachable from an unmatched variable by alternating paths.</summary>
+    private static List<string> FreeVariables(List<HashSet<string>> eqs, HashSet<string> unknowns)
     {
-        int dof = unknowns.Count - activeEqs.Count;
-        if (dof <= 0 || SourceEesDocument == null) return;
-
-        var varInfoMap = SourceEesDocument.Variables
-            .Where(v => !string.IsNullOrWhiteSpace(v.Name))
-            .GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-
-        // Precompute equation -> unknowns incidence map for exact structural-rank (Kuhn bipartite matching) checks
-        var eqVarSets = new List<HashSet<string>>(activeEqs.Count);
-        var varDegree = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var eq in activeEqs)
+        var varToEq = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        bool Augment(int e, HashSet<string> seen)
         {
-            var vs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var v in CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)))
+            foreach (var v in eqs[e])
             {
-                if (unknowns.Contains(v))
-                {
-                    vs.Add(v);
-                    varDegree[v] = varDegree.TryGetValue(v, out int d) ? d + 1 : 1;
-                }
+                if (!unknowns.Contains(v) || !seen.Add(v)) continue;
+                if (!varToEq.TryGetValue(v, out int other) || Augment(other, seen)) { varToEq[v] = e; return true; }
             }
-            eqVarSets.Add(vs);
+            return false;
         }
+        for (int e = 0; e < eqs.Count; e++) Augment(e, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var eqToVar = varToEq.ToDictionary(kv => kv.Value, kv => kv.Key);
 
-        var remainingUnknowns = new HashSet<string>(unknowns, StringComparer.OrdinalIgnoreCase);
-        bool CanBindPreservingFullRank(string candidate)
+        var free = new HashSet<string>(unknowns.Where(v => !varToEq.ContainsKey(v)), StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>(free);
+        while (queue.Count > 0)
         {
-            if (!remainingUnknowns.Contains(candidate)) return false;
-            remainingUnknowns.Remove(candidate);
-            bool ok = HasFullEquationMatching(eqVarSets, remainingUnknowns);
-            if (!ok) remainingUnknowns.Add(candidate);
-            return ok;
+            string v = queue.Dequeue();
+            for (int e = 0; e < eqs.Count; e++)
+                if (eqs[e].Contains(v) && eqToVar.TryGetValue(e, out var w) && free.Add(w)) queue.Enqueue(w);
         }
-
-        // Built-in EES runtime context counters
-        foreach (var (rtName, rtVal) in new[] { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) })
-        {
-            if (dof > 0 && remainingUnknowns.Contains(rtName) && !_variableStore.IsExplicitlySet(rtName))
-            {
-                if (CanBindPreservingFullRank(rtName))
-                {
-                    _variableStore.SetVariable(rtName, rtVal);
-                    _boundInputs.Add(new InputBinding(rtName, rtVal, "runtime counter"));
-                    dof--;
-                }
-            }
-        }
-        if (dof <= 0) return;
-
-        // Track variables that appear as a simple LHS assignment (less likely to be independent inputs)
-        var lhsVars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var eq in activeEqs)
-            if (eq.LeftHandSide is VariableNode lv) lhsVars.Add(lv.Name);
-
-        // Track Parametric Table columns (first finite row value + whether column is a uniformly spaced sweep input!)
-        var paramColVals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        var uniformSweepCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pt in SourceEesDocument.EmbeddedParametricTables.GetAllTables())
-        {
-            if (pt.Rows.Count == 0) continue;
-            for (int c = 0; c < pt.Columns.Count; c++)
-            {
-                string col = pt.Columns[c];
-                if (col.EndsWith("$", StringComparison.Ordinal)) continue;
-                var finiteVals = new List<double>();
-                for (int r = 0; r < pt.Rows.Count; r++)
-                {
-                    if (c < pt.Rows[r].Length && double.IsFinite(pt.Rows[r][c]))
-                        finiteVals.Add(pt.Rows[r][c]);
-                }
-                if (finiteVals.Count == 0) continue;
-                if (!paramColVals.ContainsKey(col))
-                    paramColVals[col] = finiteVals[0];
-                // Detect uniform arithmetic progression (e.g. T_amb = -15, -10, -5, 0, 5, 10, 15 or theta = 0, 2, 4, ...)
-                if (finiteVals.Count >= 3)
-                {
-                    double step0 = finiteVals[1] - finiteVals[0];
-                    if (Math.Abs(step0) > 1e-12)
-                    {
-                        bool uniform = true;
-                        for (int k = 2; k < Math.Min(finiteVals.Count, 12); k++)
-                        {
-                            double stepK = finiteVals[k] - finiteVals[k - 1];
-                            if (Math.Abs(stepK - step0) > 1e-4 * Math.Max(1.0, Math.Abs(step0)))
-                            {
-                                uniform = false;
-                                break;
-                            }
-                        }
-                        if (uniform) uniformSweepCols.Add(col);
-                    }
-                }
-            }
-        }
-
-        // Priority ordering:
-        // 0: Binary EES IsFixedInput (VarRec+72==0xFFFF) AND !isLhs
-        // 1: Binary EES IsFixedInput (VarRec+72==0xFFFF) (e.g. Diagram inputs like CompressionRatio, CutoffRatio)
-        // 2: !isLhs AND Parametric Table uniform sweep input column (e.g. T_amb in capvst.ees)
-        // 3: !isLhs AND Parametric Table column
-        // 4: !isLhs AND has explicit finite bounds or saved VarInfo value
-        // 5: !isLhs
-        // 6: Parametric Table uniform sweep column (even if on LHS)
-        // 7: Parametric Table column / bounded / saved VarInfo
-        var ordered = remainingUnknowns
-            .Where(u => !_variableStore.IsExplicitlySet(u) && !_variableStore.IsSolvedSet(u))
-            .OrderBy(u =>
-            {
-                bool isLhs = lhsVars.Contains(u);
-                bool inParam = paramColVals.ContainsKey(u);
-                bool isUniform = uniformSweepCols.Contains(u);
-                bool hasVi = varInfoMap.TryGetValue(u, out var vi);
-                bool isFixed = hasVi && vi!.IsFixedInput && !vi.IsStringVariable;
-                bool hasBounds = hasVi && (vi!.LowerBound.HasValue || vi.UpperBound.HasValue);
-                if (isFixed && !isLhs) return 0;
-                if (isFixed) return 1;
-                if (!isLhs && isUniform) return 2;
-                if (!isLhs && inParam) return 3;
-                if (!isLhs && hasBounds) return 4;
-                if (!isLhs) return 5;
-                if (isUniform) return 6;
-                if (inParam) return 7;
-                if (hasBounds) return 8;
-                return 9;
-            })
-            .ThenBy(u => varDegree.TryGetValue(u, out int deg) ? deg : 999)
-            .ThenBy(u => u, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        foreach (var u in ordered)
-        {
-            if (dof <= 0) break;
-            double? chosenVal = null;
-            string chosenSrc = "?";
-            if (varInfoMap.TryGetValue(u, out var viFixed) && viFixed.IsFixedInput && !viFixed.IsStringVariable)
-            {
-                if (viFixed.SolvedValue.HasValue && double.IsFinite(viFixed.SolvedValue.Value) && Math.Abs(viFixed.SolvedValue.Value) < 1e50)
-                    { chosenVal = viFixed.SolvedValue.Value; chosenSrc = "diagram input"; }
-                else if (viFixed.HasNonDefaultGuess && double.IsFinite(viFixed.GuessValue) && Math.Abs(viFixed.GuessValue) < 1e50)
-                    { chosenVal = viFixed.GuessValue; chosenSrc = "diagram input (guess)"; }
-            }
-            if (!chosenVal.HasValue && uniformSweepCols.Contains(u) && paramColVals.TryGetValue(u, out double uVal))
-                { chosenVal = uVal; chosenSrc = "parametric table row 1 (uniform column)"; }
-            if (!chosenVal.HasValue && TryGetBinaryInputValue(u, varInfoMap, out double bVal))
-                { chosenVal = bVal; chosenSrc = "SAVED/GUESS/BOUNDS"; }
-            if (!chosenVal.HasValue && paramColVals.TryGetValue(u, out double pVal))
-                { chosenVal = pVal; chosenSrc = "parametric table row 1"; }
-            if (!chosenVal.HasValue && !lhsVars.Contains(u))
-                { chosenVal = 1.0; chosenSrc = "INVENTED 1.0"; }
-
-            if (chosenVal.HasValue && CanBindPreservingFullRank(u))
-            {
-                _variableStore.SetVariable(u, chosenVal.Value);
-                _boundInputs.Add(new InputBinding(u, chosenVal.Value, chosenSrc));
-                dof--;
-            }
-        }
+        return free.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
     }
+
 
     private static bool HasFullEquationMatching(List<HashSet<string>> eqVarSets, HashSet<string> availableVars)
     {
@@ -1222,53 +1045,6 @@ public class StatementExecutor
             else return false;
         }
         return matched == m;
-    }
-
-    private bool TryGetBinaryInputValue(string name, Dictionary<string, IO.EesVariableInfo> varInfoMap, out double value)
-    {
-        if (SourceEesDocument != null)
-        {
-            foreach (var pt in SourceEesDocument.EmbeddedParametricTables.GetAllTables())
-            {
-                int colIdx = pt.Columns.FindIndex(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase));
-                if (colIdx >= 0)
-                {
-                    for (int r = 0; r < pt.Rows.Count; r++)
-                    {
-                        if (colIdx < pt.Rows[r].Length && double.IsFinite(pt.Rows[r][colIdx]))
-                        {
-                            value = pt.Rows[r][colIdx];
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        if (varInfoMap.TryGetValue(name, out var vi))
-        {
-            if (vi.SolvedValue.HasValue && double.IsFinite(vi.SolvedValue.Value) && Math.Abs(vi.SolvedValue.Value) < 1e50)
-            {
-                value = vi.SolvedValue.Value;
-                return true;
-            }
-            if (vi.HasNonDefaultGuess && double.IsFinite(vi.GuessValue) && Math.Abs(vi.GuessValue) < 1e50)
-            {
-                value = vi.GuessValue;
-                return true;
-            }
-            if (vi.LowerBound.HasValue && vi.UpperBound.HasValue)
-            {
-                value = 0.5 * (vi.LowerBound.Value + vi.UpperBound.Value);
-                return true;
-            }
-        }
-        if (_solverSettings.HasGuessValue(name))
-        {
-            value = _solverSettings.GetGuessValue(name);
-            return true;
-        }
-        value = 0.0;
-        return false;
     }
 
     private ExpressionNode RenameForSubprogram(ExpressionNode node, Dictionary<string, ExpressionNode> map, string prefix)
@@ -1588,18 +1364,16 @@ public class StatementExecutor
         return false;
     }
 
-    private static bool ContainsIntegral(ExpressionNode expr)
+    private static bool ContainsIntegral(ExpressionNode expr) => ContainsCall(expr, "INTEGRAL");
+
+    private static bool ContainsCall(ExpressionNode expr, params string[] names) => expr switch
     {
-        return expr switch
-        {
-            FunctionCallNode fn when string.Equals(fn.FunctionName, "INTEGRAL", StringComparison.OrdinalIgnoreCase) => true,
-            FunctionCallNode fn => fn.Arguments.Any(ContainsIntegral),
-            BinaryOperationNode b => ContainsIntegral(b.Left) || ContainsIntegral(b.Right),
-            UnaryOperationNode u => ContainsIntegral(u.Operand),
-            NamedArgNode na => ContainsIntegral(na.Value),
-            _ => false
-        };
-    }
+        FunctionCallNode fn => names.Contains(fn.FunctionName, StringComparer.OrdinalIgnoreCase) || fn.Arguments.Any(a => ContainsCall(a, names)),
+        BinaryOperationNode b => ContainsCall(b.Left, names) || ContainsCall(b.Right, names),
+        UnaryOperationNode u => ContainsCall(u.Operand, names),
+        NamedArgNode na => ContainsCall(na.Value, names),
+        _ => false
+    };
 
     private void ProcessDirectives()
     {

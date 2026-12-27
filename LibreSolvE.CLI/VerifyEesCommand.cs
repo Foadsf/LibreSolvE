@@ -41,17 +41,8 @@ internal static class VerifyEesCommand
         Parallel.For(0, files.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, i =>
         {
             string name = Path.GetFileName(files[i]);
-            var task = Task.Factory.StartNew(() => EesStoredSolutionComparer.CompareFile(files[i], tol), TaskCreationOptions.LongRunning);
-            try
-            {
-                results[i] = task.Wait(TimeSpan.FromSeconds(timeoutSeconds))
-                    ? task.Result
-                    : new EesComparisonResult { File = name, Agreement = EesAgreement.NotSolved, FailureMessage = $"Timed out after {timeoutSeconds} s." };
-            }
-            catch (AggregateException ex)
-            {
-                results[i] = new EesComparisonResult { File = name, Agreement = EesAgreement.NotSolved, FailureMessage = ex.InnerException?.Message ?? ex.Message };
-            }
+            try { results[i] = EesStoredSolutionComparer.CompareFile(files[i], tol, timeoutSeconds); }
+            catch (Exception ex) { results[i] = new EesComparisonResult { File = name, Agreement = EesAgreement.NotSolved, FailureMessage = ex.Message }; }
         });
 
         if (json)
@@ -75,12 +66,18 @@ internal static class VerifyEesCommand
                 };
                 if (r.Missing.Count > 0) detail += $"; no LSE value for {string.Join(", ", r.Missing.Take(5))}{(r.Missing.Count > 5 ? ", ..." : "")}";
                 Console.WriteLine($"{r.Agreement,-12} {r.File,-44} {detail.ReplaceLineEndings(" ")}");
+                foreach (var t in r.Tables)
+                    Console.WriteLine($"               table '{t.Table}': {t.Runs - t.FailedRuns}/{t.Runs} runs solved, {t.Compared - t.Deviating}/{t.Compared} computed cells match EES"
+                        + (t.Worst is { } w ? $"; worst run {t.WorstRun} {w.Name}: EES {w.EesValue:G7}, LSE {w.LseValue:G7}" : "")
+                        + (t.FirstFailure is { } f ? $"; {f.ReplaceLineEndings(" ")}" : ""));
                 if (!verbose) continue;
                 foreach (var b in r.BoundInputs) Console.WriteLine($"               input {b.Name} = {b.Value:G7} ({b.Source})");
                 foreach (var d in r.Deviations) Console.WriteLine($"               {d.Name,-24} EES {d.EesValue,-14:G8} LSE {d.LseValue,-14:G8} rel {d.RelativeError:E1}");
             }
             int N(EesAgreement a) => results.Count(r => r.Agreement == a);
+            var tables = results.SelectMany(r => r.Tables).ToList();
             Console.WriteLine();
+            Console.WriteLine($"{tables.Count} tables: {tables.Sum(t => t.Runs - t.FailedRuns)}/{tables.Sum(t => t.Runs)} runs solved, {tables.Sum(t => t.Compared - t.Deviating)}/{tables.Sum(t => t.Compared)} computed cells match EES.");
             Console.WriteLine($"{results.Length} files at relative tolerance {tol:G2}: {N(EesAgreement.Match)} match EES, {N(EesAgreement.Mismatch)} differ, " +
                               $"{N(EesAgreement.NoReference)} have no saved EES solution, {N(EesAgreement.NotSolved)} not solved.");
         }

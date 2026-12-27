@@ -69,6 +69,8 @@ public class ExpressionEvaluatorVisitor
         return $"{arr.BaseName}[{string.Join(",", idxParts)}]";
     }
 
+    public System.Threading.CancellationToken Cancellation { get; set; }
+
     public double Evaluate(ExpressionNode node)
     {
         switch (node)
@@ -99,6 +101,7 @@ public class ExpressionEvaluatorVisitor
                 return EvaluateBinaryOperation(binOp);
 
             case FunctionCallNode funcCall:
+                Cancellation.ThrowIfCancellationRequested();
                 return EvaluateFunctionCall(funcCall);
 
             case ComparisonNode cmp:
@@ -825,6 +828,7 @@ public class ExpressionEvaluatorVisitor
     {
         var child = new ExpressionEvaluatorVisitor(localStore, _functionRegistry, _statementExecutor, _warningsAsErrors)
         {
+            Cancellation = Cancellation,
             LookupTables = LookupTables,
             BaseDirectory = BaseDirectory
         };
@@ -857,6 +861,7 @@ public class ExpressionEvaluatorVisitor
 
         while (pc < flat.Count)
         {
+            Cancellation.ThrowIfCancellationRequested();
             if (++guard > MaxSteps)
                 throw new InvalidOperationException("Infinite loop detected in FUNCTION/PROCEDURE (exceeded 100,000 steps).");
 
@@ -986,6 +991,7 @@ public class ExpressionEvaluatorVisitor
                         if (++repGuard > MaxSteps)
                             throw new InvalidOperationException("Infinite REPEAT..UNTIL loop detected.");
                         ExecuteProceduralBlock(rep.Body);
+                        Cancellation.ThrowIfCancellationRequested();
                     } while (!EvaluateCondition(rep.Condition));
                     pc++;
                     break;

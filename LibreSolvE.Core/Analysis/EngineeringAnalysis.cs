@@ -43,6 +43,14 @@ public sealed class LookupTableStore
 {
     private readonly Dictionary<string, LookupTable> _tables = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>A store with the same tables, so that one can be replaced without affecting this store.</summary>
+    public LookupTableStore ShallowCopy()
+    {
+        var copy = new LookupTableStore();
+        foreach (var t in _tables.Values) copy.AddTable(t);
+        return copy;
+    }
+
     public void RegisterTable(LookupTable table) => _tables[table.Name] = table;
     public void AddTable(LookupTable table) => _tables[table.Name] = table;
     public bool HasTables => _tables.Count > 0;
@@ -175,6 +183,7 @@ public sealed class LookupTableStore
         int i0 = (int)Math.Floor(r0);
         int i1 = Math.Min(i0 + 1, tbl.Rows.Count - 1);
         double frac = r0 - i0;
+        if (frac == 0.0) return tbl.Rows[i0][col]; // An empty next row must not turn this one into NaN
         return tbl.Rows[i0][col] * (1.0 - frac) + tbl.Rows[i1][col] * frac;
     }
 
@@ -860,6 +869,10 @@ public sealed class ParametricTableResult
     public string SweepVariable { get; set; } = "";
     public List<string> Columns { get; } = new();
     public List<Dictionary<string, double>> Rows { get; } = new();
+    /// <summary>Text cells by row and column, for string variables.</summary>
+    public Dictionary<(int Row, string Column), string> Text { get; } = new();
+    /// <summary>Why a run failed, by row index.</summary>
+    public SortedDictionary<int, string> Failures { get; } = new();
     public int ConvergedRuns { get; set; }
     public int TotalRuns => Rows.Count;
 
@@ -867,9 +880,9 @@ public sealed class ParametricTableResult
     {
         var sb = new StringBuilder();
         sb.AppendLine(string.Join(",", Columns));
-        foreach (var row in Rows)
+        for (int r = 0; r < Rows.Count; r++)
             sb.AppendLine(string.Join(",", Columns.Select(c =>
-                row.TryGetValue(c, out double v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
+                Rows[r].TryGetValue(c, out double v) ? v.ToString("G10", CultureInfo.InvariantCulture) : Text.GetValueOrDefault((r, c), ""))));
         return sb.ToString();
     }
 }

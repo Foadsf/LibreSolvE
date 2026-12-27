@@ -24,6 +24,8 @@ public sealed class EesPreprocessContext
     public bool ComplexMode { get; set; }
     public UnitSystemConfig? InitialUnitSystem { get; set; }
     public string? BaseDirectory { get; set; }
+    /// <summary>String variables set outside the equations (table cells, Diagram inputs) that $IF may test.</summary>
+    public Dictionary<string, string> StringVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class EesPreprocessResult
@@ -66,7 +68,7 @@ public static class EesPreprocessor
 
         // Step 2: Pre-scan active UnitSystem and top-level string constants for $IF evaluation
         var unitSys = CloneUnitSystem(ctx.InitialUnitSystem);
-        var stringVars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var stringVars = new Dictionary<string, string>(ctx.StringVariables, StringComparer.OrdinalIgnoreCase);
         var rawLines = withIncludes.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
 
         foreach (var raw in rawLines)

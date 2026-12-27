@@ -74,6 +74,8 @@ public sealed class PreparedLseModel
     internal UnitSystemConfig? InitialUnitSystem { get; init; }
     internal LookupTableStore? LookupTables { get; init; }
     internal bool FailOnUnitMismatch { get; init; }
+    internal string? BaseDirectory { get; init; }
+    internal EesDocument? SourceEesDocument { get; init; }
 }
 
 /// <summary>
@@ -131,30 +133,31 @@ public static class LseEngine
     /// <summary>Solves a loaded document. <paramref name="path"/> resolves its relative $Include and lookup files.</summary>
     public static LseExecutionResult RunDocument(EesDocument doc, string path, LseRunOptions? options = null)
     {
-        var opts = options != null
-            ? new LseRunOptions
-            {
-                SolverSettings = options.SolverSettings.Clone(),
-                BaseDirectory = options.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
-                LookupTables = options.LookupTables ?? (doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null),
-                FailOnUnitMismatch = options.FailOnUnitMismatch,
-                AutoUnits = options.AutoUnits,
-                Overrides = options.Overrides,
-                InitialUnitSystem = options.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
-                PreprocessContext = options.PreprocessContext,
-                SourceEesDocument = doc.IsBinarySource ? doc : options.SourceEesDocument
-            }
-            : new LseRunOptions
-            {
-                BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)),
-                InitialUnitSystem = doc.IsBinarySource ? doc.UnitSystem : null,
-                LookupTables = doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null,
-                SourceEesDocument = doc.IsBinarySource ? doc : null
-            };
+        var (source, opts) = PrepareDocument(doc, path, options);
+        var res = Run(source, opts);
+        if (res.SolveReport is { Underspecified: true } rep && doc.ParametricTables.FirstOrDefault(t => t.InputColumns.Any(c => rep.FreeVariables.Contains(c, StringComparer.OrdinalIgnoreCase))) is { } table)
+            res.FailureMessage += $" Parametric Table '{table.Name}' supplies {string.Join(", ", table.InputColumns)}: solve the table instead (F3, or --solve-table).";
+        return res;
+    }
+
+    /// <summary>The source text and run options for a document, with everything stored outside its Equations window.</summary>
+    internal static (string Source, LseRunOptions Options) PrepareDocument(EesDocument doc, string path, LseRunOptions? options)
+    {
+        var opts = new LseRunOptions
+        {
+            SolverSettings = options?.SolverSettings.Clone() ?? new SolverSettings(),
+            BaseDirectory = options?.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
+            LookupTables = options?.LookupTables ?? (doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null),
+            FailOnUnitMismatch = options?.FailOnUnitMismatch ?? false,
+            AutoUnits = options?.AutoUnits ?? false,
+            Overrides = options?.Overrides,
+            InitialUnitSystem = options?.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
+            PreprocessContext = options?.PreprocessContext,
+            SourceEesDocument = doc.IsBinarySource ? doc : options?.SourceEesDocument
+        };
         if (doc.IsBinarySource)
             doc.ApplyToOptions(opts);
-        string source = doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText;
-        return Run(source, opts);
+        return (doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText, opts);
     }
 
     public static LseExecutionResult Run(string sourceText, LseRunOptions? options = null)
@@ -454,7 +457,9 @@ public static class LseEngine
             BaseSettings = settings,
             InitialUnitSystem = options.InitialUnitSystem,
             LookupTables = preparedTables,
-            FailOnUnitMismatch = options.FailOnUnitMismatch
+            FailOnUnitMismatch = options.FailOnUnitMismatch,
+            BaseDirectory = options.BaseDirectory,
+            SourceEesDocument = options.SourceEesDocument
         };
     }
 
@@ -465,7 +470,9 @@ public static class LseEngine
     public static LseExecutionResult RunPrepared(
         PreparedLseModel model,
         IReadOnlyDictionary<string, double>? overrides = null,
-        SolverSettings? settingsOverride = null)
+        SolverSettings? settingsOverride = null,
+        IReadOnlyDictionary<string, string>? stringOverrides = null,
+        bool inTableRun = false)
     {
         var sw = Stopwatch.StartNew();
         var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits };
@@ -491,7 +498,15 @@ public static class LseEngine
                 foreach (var kvp in overrides)
                     store.SetVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings);
+            if (stringOverrides != null)
+                foreach (var kvp in stringOverrides)
+                    store.SetStringVariable(kvp.Key, kvp.Value);
+            if (model.SourceEesDocument != null)
+                foreach (var kvp in model.SourceEesDocument.DiagramStringDefaults)
+                    if (!store.HasStringVariable(kvp.Key))
+                        store.SetStringVariable(kvp.Key, kvp.Value);
+
+            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
 
             executor.Execute(model.ExecAst, null);

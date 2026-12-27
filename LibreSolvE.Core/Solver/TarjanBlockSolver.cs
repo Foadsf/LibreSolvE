@@ -38,6 +38,9 @@ public sealed class SolveReport
     public double MaxResidual { get; set; }
     public double ElapsedMs { get; set; }
     public string? DiagnosticsMessage { get; set; }
+    /// <summary>More variables than equations. <see cref="FreeVariables"/> lists the ones that could be specified.</summary>
+    public bool Underspecified { get; set; }
+    public List<string> FreeVariables { get; } = new();
     public List<BlockDiagnostic> Blocks { get; } = new();
     public List<EquationResidual> Residuals { get; } = new();
 }

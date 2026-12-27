@@ -43,12 +43,33 @@ public sealed class EesVariableInfo
     public double? LowerBound { get; set; }
     public double? UpperBound { get; set; }
     public string Units { get; set; } = string.Empty;
-    /// <summary>True when VarRec+72..73 == 0xFFFF (Diagram/fixed constant input in EES).</summary>
-    public bool IsFixedInput { get; set; }
+    /// <summary>
+    /// VarRec+72: the equation block that solved the variable in the saved solution (1, 2, ...), 0 when the variable
+    /// was not part of it, or one of the codes below for a value that no equation block computed.
+    /// </summary>
+    public int SolveBlock { get; set; }
+    public const int BlockConstant = 0xFFFF, BlockTable = 0xFFFE, BlockIntegrationVariable = 0xFFFD, BlockMacro = 0xFFFC, BlockImport = 0xFFFB;
+    /// <summary>Known before EES solved anything: a constant in the equations or a Diagram-window input.</summary>
+    public bool IsFixedInput => SolveBlock == BlockConstant;
     /// <summary>True when VarRec+74 == 4 (EES string variable, e.g. G$, P$, Stroke$).</summary>
     public bool IsStringVariable { get; set; }
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
     internal int RecordIndex { get; set; } = -1;
+}
+
+/// <summary>A Parametric Table stored in a native .EES file. EES marks every cell as typed (an input) or computed.</summary>
+public sealed class EesParametricTable
+{
+    public string Name { get; init; } = string.Empty;
+    public List<string> Columns { get; } = new();
+    /// <summary>Row-major cell values; NaN when empty or not numeric.</summary>
+    public List<double[]> Rows { get; } = new();
+    public List<bool[]> IsInput { get; } = new();
+    /// <summary>Text of string-variable cells, null elsewhere.</summary>
+    public List<string?[]> Text { get; } = new();
+
+    public IEnumerable<string> InputColumns => Columns.Where((_, c) => IsInput.Any(r => r[c]));
+    public IEnumerable<string> ComputedColumns => Columns.Where((_, c) => IsInput.Any(r => !r[c]));
 }
 
 public enum EesContainerKind
@@ -81,7 +102,7 @@ public sealed class EesDocument
     public int MaxIterations { get; set; } = 100;
     public List<EesVariableInfo> Variables { get; } = new();
     public Analysis.LookupTableStore EmbeddedLookupTables { get; } = new();
-    public Analysis.LookupTableStore EmbeddedParametricTables { get; } = new();
+    public List<EesParametricTable> ParametricTables { get; } = new();
     public Dictionary<string, string> DiagramStringDefaults { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -434,7 +455,7 @@ public static class EesBinaryCodec
                         LowerBound = parsedLo,
                         UpperBound = parsedHi,
                         Units = units,
-                        IsFixedInput = blockIdx == 0xFFFF,
+                        SolveBlock = blockIdx,
                         IsStringVariable = varType == 4 || name.EndsWith("$", StringComparison.Ordinal)
                     };
                     doc.Variables.Add(vInfo);
@@ -447,7 +468,7 @@ public static class EesBinaryCodec
                     int postLen = data.Length - postStart;
                     doc.RawPostVarTrailer = new byte[postLen];
                     Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
-                    TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.EmbeddedParametricTables, doc.EmbeddedLookupTables);
+                    TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
                     TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults);
                 }
             }
@@ -954,7 +975,7 @@ public static class EesBinaryCodec
     private static void TryExtractEmbeddedTables(
         byte[] tail,
         List<EesVariableInfo> vars,
-        Analysis.LookupTableStore paramStore,
+        List<EesParametricTable> paramTables,
         Analysis.LookupTableStore lookupStore)
     {
         if (tail.Length < 16) return;
@@ -1013,36 +1034,42 @@ public static class EesBinaryCodec
                     }
 
                     int colOff = idxOff + nCols * 2;
-                    var colData = new List<double[]>(nCols);
+                    var tbl = new EesParametricTable { Name = tblName };
+                    tbl.Columns.AddRange(colNames);
+                    for (int r = 0; r < nRows; r++)
+                    {
+                        tbl.Rows.Add(new double[nCols]);
+                        tbl.IsInput.Add(new bool[nCols]);
+                        tbl.Text.Add(new string?[nCols]);
+                    }
                     bool ok = true;
 
                     for (int c = 0; c < nCols; c++)
                     {
-                        if (colOff + ColHeaderBytes + nRows * 10 > tail.Length) { ok = false; break; }
+                        // Column: 0x296-byte header, nRows float80 values, nRows status bytes (1 = typed, 0 = computed),
+                        // and for string variables nRows cells of uint32 length + ShortString.
                         int dataOff = colOff + ColHeaderBytes;
-                        var vals = new double[nRows];
-                        for (int r = 0; r < nRows; r++)
-                        {
-                            double v = ReadFloat80(tail, dataOff + r * 10);
-                            vals[r] = (double.IsFinite(v) && Math.Abs(v - (-9999.0)) > 1e-9 && Math.Abs(v) < 1e200) ? v : double.NaN;
-                        }
-                        colData.Add(vals);
-                        // Parametric column: 0x296 header + nRows*10 float80 + nRows status bytes
+                        if (dataOff + nRows * 11 > tail.Length) { ok = false; break; }
                         colOff = dataOff + nRows * 11;
-                    }
-
-                    if (ok && colNames.Count == nCols)
-                    {
-                        var tbl = new Analysis.LookupTable(tblName, colNames);
+                        bool isText = colNames[c].EndsWith("$", StringComparison.Ordinal);
                         for (int r = 0; r < nRows; r++)
                         {
-                            var row = new double[nCols];
-                            for (int c = 0; c < nCols; c++) row[c] = colData[c][r];
-                            tbl.Rows.Add(row);
+                            tbl.IsInput[r][c] = tail[dataOff + nRows * 10 + r] == 1;
+                            double v = ReadFloat80(tail, dataOff + r * 10);
+                            tbl.Rows[r][c] = !isText && double.IsFinite(v) && Math.Abs(v + 9999.0) > 1e-9 && Math.Abs(v) < 1e200 ? v : double.NaN;
+                            if (!isText) continue;
+                            int len = BitConverter.ToInt32(tail, colOff);
+                            if (len < 0 || colOff + 4 + len > tail.Length) { ok = false; break; }
+                            tbl.Text[r][c] = len > 1 ? ReadShortString(tail, colOff + 4, len - 1) : string.Empty;
+                            colOff += 4 + len;
                         }
-                        paramStore.AddTable(tbl);
-                        lookupStore.AddTable(tbl); // Also accessible via TableValue('Table 1', row, 'Col')!
+                        if (!ok) break;
                     }
+                    if (!ok) break;
+                    paramTables.Add(tbl);
+                    var asLookup = new Analysis.LookupTable(tblName, colNames);
+                    asLookup.Rows.AddRange(tbl.Rows.Select(r => (double[])r.Clone()));
+                    lookupStore.AddTable(asLookup); // TableValue('Table 1', row, 'Col')
                     pos = colOff;
                 }
             }

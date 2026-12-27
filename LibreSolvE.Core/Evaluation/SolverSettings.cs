@@ -66,6 +66,9 @@ public class SolverSettings
     public double GetGuessValue(string variableName, double defaultValue = 1.0)
         => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : defaultValue;
 
+    /// <summary>Stops a running solve; the result then reports that it was cancelled.</summary>
+    public System.Threading.CancellationToken Cancellation { get; set; }
+
     public SolverSettings Clone()
     {
         var copy = new SolverSettings
@@ -76,6 +79,7 @@ public class SolverSettings
             ChangeTolerance = ChangeTolerance,
             MaxIterations = MaxIterations,
             MaxTimeSeconds = MaxTimeSeconds,
+            Cancellation = Cancellation,
             EnableFallbackRetry = EnableFallbackRetry,
             EnableBroydenUpdates = EnableBroydenUpdates
         };
