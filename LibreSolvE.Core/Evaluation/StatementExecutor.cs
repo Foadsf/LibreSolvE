@@ -962,6 +962,22 @@ public class StatementExecutor
     /// <summary>Set while solving a Parametric Table: the table, not the last saved run, then supplies the table inputs.</summary>
     public bool InTableRun { get; set; }
 
+    /// <summary>The run of the Parametric Table whose inputs are the ones saved with the solution; 1 when there is none.</summary>
+    private int SavedTableRun()
+    {
+        if (InTableRun || SourceEesDocument is not { IsBinarySource: true } doc) return 1;
+        var saved = doc.Variables.Where(v => v.SolveBlock == IO.EesVariableInfo.BlockTable && v.SolvedValue is { } x && double.IsFinite(x))
+            .DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(v => v.Name, v => v.SolvedValue!.Value, StringComparer.OrdinalIgnoreCase);
+        foreach (var table in doc.ParametricTables)
+            for (int r = table.Rows.Count - 1; r >= 0; r--)
+            {
+                var inputs = Enumerable.Range(0, table.Columns.Count).Where(c => table.IsInput[r][c] && double.IsFinite(table.Rows[r][c])).ToList();
+                if (inputs.Count > 0 && inputs.All(c => saved.TryGetValue(table.Columns[c], out double x) && Math.Abs(x - table.Rows[r][c]) <= 1e-9 * Math.Max(1, Math.Abs(x))))
+                    return r + 1;
+            }
+        return 1;
+    }
+
     private string? ExternalInputSource(IO.EesVariableInfo v) => v.SolveBlock switch
     {
         IO.EesVariableInfo.BlockConstant => "Diagram window input saved in the .EES file",
@@ -1006,7 +1022,7 @@ public class StatementExecutor
         var unknowns = new HashSet<string>(eqs.SelectMany(e => e), StringComparer.OrdinalIgnoreCase);
         if (unknowns.Count <= eqs.Count) return true;
 
-        var candidates = RuntimeCounters.Where(c => unknowns.Contains(c.Name)).Select(c => new InputBinding(c.Name, c.Value, "EES run counter")).ToList();
+        var candidates = RuntimeCounters.Where(c => unknowns.Contains(c.Name)).Select(c => new InputBinding(c.Name, c.Name == "TableRun#" ? SavedTableRun() : c.Value, "EES run counter")).ToList();
         if (SourceEesDocument is { IsBinarySource: true })
             candidates.AddRange(SourceEesDocument.Variables
                 .Where(v => ExternalInputSource(v) != null && !v.IsStringVariable && unknowns.Contains(v.Name) && v.SolvedValue is { } x && double.IsFinite(x) && Math.Abs(x) < 1e50)

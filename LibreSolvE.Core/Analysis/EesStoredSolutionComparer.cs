@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
+using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Analysis;
@@ -102,7 +103,9 @@ public static class EesStoredSolutionComparer
             bool arithmetic = !Evaluation.StatementExecutor.UsesExternalFunction(eq);
             result.Disagreements.Add(new(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", left, right, arithmetic));
             // Cancellation can leave a few per cent in a difference; a saved solution never misses by more.
-            if (arithmetic && diff > 0.05 * scale && diff > 1e-6 && result.Agreement == EesAgreement.Mismatch) result.Agreement = EesAgreement.StaleReference;
+            // A variable set to a plain number has no cancellation at all.
+            bool literal = eq.LeftHandSide is VariableNode && eq.RightHandSide is NumberNode;
+            if (arithmetic && (literal || diff > 0.05 * scale) && diff > 1e-6 && result.Agreement == EesAgreement.Mismatch) result.Agreement = EesAgreement.StaleReference;
         }
     }
 

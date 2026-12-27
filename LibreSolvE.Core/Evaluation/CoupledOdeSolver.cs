@@ -36,7 +36,41 @@ public sealed class CoupledOdeSolver
     private readonly Func<ExpressionNode, HashSet<string>> _collectVars;
 
     // Precompiled fast evaluation plan (built once per Solve)
-    private List<(string Var, ExpressionNode Rhs)> _explicitPlan = new();
+    private List<HelperStep> _explicitPlan = new();
+
+    /// <summary>One algebraic variable: either given by an expression, or the only unknown of an equation that is linear in it.</summary>
+    private sealed record HelperStep(string Var, ExpressionNode? Rhs, EquationNode Equation);
+
+    private double ValueOf(HelperStep step)
+    {
+        if (step.Rhs != null) return _evaluator.Evaluate(step.Rhs);
+        double ResidualAt(double x)
+        {
+            _store.SetSolvedVariable(step.Var, x);
+            return _evaluator.Evaluate(step.Equation.LeftHandSide) - _evaluator.Evaluate(step.Equation.RightHandSide);
+        }
+        double r0 = ResidualAt(0), slope = ResidualAt(1) - r0;
+        // Two more digits when the unit step is small or large against the solution.
+        double x = -r0 / slope;
+        if (double.IsFinite(x) && x != 0) x = -r0 * x / (ResidualAt(x) - r0);
+        return x;
+    }
+
+    /// <summary>True when the expression is a sum of terms with at most one factor holding the variable, never in a denominator, power or function.</summary>
+    private bool IsLinearIn(ExpressionNode node, string v)
+    {
+        if (!_collectVars(node).Contains(v)) return true;
+        return node switch
+        {
+            VariableNode or ArrayAccessNode => true,
+            UnaryOperationNode u => IsLinearIn(u.Operand, v),
+            BinaryOperationNode { Operator: BinaryOperator.Add or BinaryOperator.Subtract } b => IsLinearIn(b.Left, v) && IsLinearIn(b.Right, v),
+            BinaryOperationNode { Operator: BinaryOperator.Multiply } b => IsLinearIn(b.Left, v) && IsLinearIn(b.Right, v)
+                && !(_collectVars(b.Left).Contains(v) && _collectVars(b.Right).Contains(v)),
+            BinaryOperationNode { Operator: BinaryOperator.Divide } b => IsLinearIn(b.Left, v) && !_collectVars(b.Right).Contains(v),
+            _ => false
+        };
+    }
     private List<EquationNode> _implicitEqs = new();
     private List<string> _implicitUnknowns = new();
     private int[][] _stateToAffectedHelpers = Array.Empty<int[]>();
@@ -193,7 +227,7 @@ public sealed class CoupledOdeSolver
         }
 
         // Topological sort of explicit helper equations once
-        _explicitPlan = new List<(string Var, ExpressionNode Rhs)>();
+        _explicitPlan = new List<HelperStep>();
         var remainingEqs = new List<EquationNode>(_helperEquations);
         var resolved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -211,11 +245,21 @@ public sealed class CoupledOdeSolver
                     var rhsVars = _collectVars(eq.RightHandSide);
                     if (!rhsVars.Any(v => helperUnknowns.Contains(v) && !resolved.Contains(v)))
                     {
-                        _explicitPlan.Add((lv.Name, eq.RightHandSide));
+                        _explicitPlan.Add(new HelperStep(lv.Name, eq.RightHandSide, eq));
                         resolved.Add(lv.Name);
                         remainingEqs.RemoveAt(i);
                         progress = true;
+                        continue;
                     }
+                }
+                var open = _collectVars(eq.LeftHandSide).Concat(_collectVars(eq.RightHandSide))
+                    .Where(v => helperUnknowns.Contains(v) && !resolved.Contains(v)).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+                if (open.Count == 1 && IsLinearIn(eq.LeftHandSide, open[0]) && IsLinearIn(eq.RightHandSide, open[0]))
+                {
+                    _explicitPlan.Add(new HelperStep(open[0], null, eq));
+                    resolved.Add(open[0]);
+                    remainingEqs.RemoveAt(i);
+                    progress = true;
                 }
             }
         }
@@ -233,9 +277,10 @@ public sealed class CoupledOdeSolver
 
         for (int hIdx = 0; hIdx < _explicitPlan.Count; hIdx++)
         {
-            var (hVar, rhs) = _explicitPlan[hIdx];
+            var step = _explicitPlan[hIdx];
+            string hVar = step.Var;
             var deps = new HashSet<int>();
-            foreach (var v in _collectVars(rhs))
+            foreach (var v in step.Rhs != null ? _collectVars(step.Rhs) : _collectVars(step.Equation.LeftHandSide).Concat(_collectVars(step.Equation.RightHandSide)))
             {
                 if (stateVarIndex.TryGetValue(v, out int sIdx)) deps.Add(sIdx);
                 else if (helperDepsOnState.TryGetValue(v, out var inherited)) deps.UnionWith(inherited);
@@ -391,15 +436,17 @@ public sealed class CoupledOdeSolver
         int n = y.Length;
         double span = t1 - t0;
         double dir = Math.Sign(span);
-        double hMin = Math.Abs(span) / Math.Max(MaxSteps, 500);
+        double hMin = Math.Abs(span) * 1e-9;
         double hMax = Math.Abs(span) / Math.Max(MinSteps, 10);
         double h = Math.Clamp(Math.Abs(span) / Math.Max(MinSteps, 100), hMin, hMax);
-        double tol = Math.Clamp(ReduceThreshold, 1e-10, 1e-2);
+        // $IntegralAutoStep's threshold refers to a second-order rule. A fifth-order one gives two more digits for little work.
+        double tol = Math.Clamp(ReduceThreshold * 1e-2, 1e-12, 1e-4);
+        var size = y.Select(Math.Abs).ToArray();        // the largest magnitude each state has had so far
         double t = t0;
         int steps = 0;
         int consecutiveRejects = 0;
         int totalRejects = 0;
-        int maxAllowed = Math.Max(MaxSteps * 2, 10_000);
+        int maxAllowed = Math.Max(MaxSteps * 10, 100_000);
 
         var k1 = EvaluateDerivatives(indVar, t, y);
 
@@ -413,8 +460,8 @@ public sealed class CoupledOdeSolver
             for (int i = 0; i < n; i++)
             {
                 if (!double.IsFinite(y5[i]) || !double.IsFinite(y4[i])) { finite = false; break; }
-                double sc = tol * Math.Max(1.0, Math.Max(Math.Abs(y[i]), Math.Abs(y5[i])));
-                double d = (y5[i] - y4[i]) / sc;
+                double reach = Math.Max(size[i], Math.Max(Math.Abs(y5[i]), Math.Abs(stepH * k1[i])));
+                double d = y5[i] == y4[i] ? 0 : (y5[i] - y4[i]) / (tol * reach);
                 errSq += d * d;
             }
             double err = finite ? Math.Sqrt(errSq / n) : double.PositiveInfinity;
@@ -424,6 +471,7 @@ public sealed class CoupledOdeSolver
                 t += stepH;
                 y = y5;
                 k1 = k7;
+                for (int i = 0; i < n; i++) size[i] = Math.Max(size[i], Math.Abs(y[i]));
                 steps++;
                 consecutiveRejects = 0;
                 EvaluateDerivatives(indVar, t, y);
@@ -448,6 +496,11 @@ public sealed class CoupledOdeSolver
             }
         }
 
+        if (dir * (t1 - t) > 1e-12)
+        {
+            if (allowStiffHandoff) return (y, t, true);
+            throw new InvalidOperationException($"The integration over {indVar} stopped at {t:G6}: more than {maxAllowed} steps are needed.");
+        }
         return (y, t, false);
     }
 
@@ -734,7 +787,7 @@ public sealed class CoupledOdeSolver
             for (int k = 0; k < affectedHelpers.Length; k++)
             {
                 int hIdx = affectedHelpers[k];
-                double hv = _evaluator.Evaluate(_explicitPlan[hIdx].Rhs);
+                double hv = ValueOf(_explicitPlan[hIdx]);
                 _store.SetSolvedVariable(_explicitPlan[hIdx].Var, hv);
             }
 
@@ -836,8 +889,7 @@ public sealed class CoupledOdeSolver
         // Precompiled O(N) explicit topological evaluation
         for (int i = 0; i < _explicitPlan.Count; i++)
         {
-            double val = _evaluator.Evaluate(_explicitPlan[i].Rhs);
-            _store.SetSolvedVariable(_explicitPlan[i].Var, val);
+            _store.SetSolvedVariable(_explicitPlan[i].Var, ValueOf(_explicitPlan[i]));
         }
 
         // Implicit DAE algebraic helpers (if any)
