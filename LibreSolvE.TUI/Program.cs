@@ -442,23 +442,39 @@ internal sealed class WorkbenchWindow : Window
     private void RenderUnitsReport(LseExecutionResult res)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"Active $UnitSystem: {res.UnitSystem}");
+        sb.AppendLine($"Active $UnitSystem: {res.UnitSystem}" + (res.AutoUnitsApplied ? "  [AUTO-UNITS SI MODE]" : ""));
         if (res.UnitReport == null)
         {
             sb.AppendLine("No equations checked.");
         }
         else if (res.UnitReport.IsConsistent)
         {
-            sb.AppendLine($"\n✓ PASS — All {res.UnitReport.EquationsChecked} equation(s) are dimensionally consistent.");
+            sb.AppendLine($"\n✓ PASS - All {res.UnitReport.EquationsChecked} equation(s) are dimensionally & scale consistent.");
         }
         else
         {
-            sb.AppendLine($"\n⚠ Found {res.UnitReport.Issues.Count} dimensional issue(s):\n");
+            sb.AppendLine($"\n⚠ {res.UnitReport.Issues.Count} dimensional/scale issue(s) found:");
             foreach (var iss in res.UnitReport.Issues)
             {
-                sb.AppendLine($"  Line {iss.Line}: {iss.Message}");
-                sb.AppendLine($"    Equation: {iss.Equation}");
-                if (!string.IsNullOrEmpty(iss.Suggestion)) sb.AppendLine($"    Tip: {iss.Suggestion}");
+                sb.AppendLine($"  [{iss.Severity}] Line {iss.Line}: {iss.Message}");
+                if (!string.IsNullOrEmpty(iss.Suggestion)) sb.AppendLine($"    Fix: {iss.Suggestion}");
+            }
+        }
+
+        if (res.BuckinghamPiResults.Count > 0)
+        {
+            foreach (var pi in res.BuckinghamPiResults)
+            {
+                sb.AppendLine($"\n=== BUCKINGHAM PI THEOREM (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) ===");
+                sb.AppendLine($"Active Dimensions : {string.Join(", ", pi.ActiveDimensions)}");
+                sb.AppendLine($"Repeating Basis   : {string.Join(", ", pi.RepeatingVariables)}");
+                sb.AppendLine($"Functional Form   : {pi.FunctionalRelation}");
+                foreach (var g in pi.PiGroups)
+                {
+                    string name = g.RecognizedName != null ? $" [{g.RecognizedName}]" : "";
+                    string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
+                    sb.AppendLine($"  {g.Symbol} = {g.UnicodeFormula}{val}{name}  (dim=1: {g.IsVerifiedDimensionless})");
+                }
             }
         }
         _unitsView.Text = sb.ToString();

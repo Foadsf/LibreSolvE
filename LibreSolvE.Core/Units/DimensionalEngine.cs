@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.Properties;
 
 namespace LibreSolvE.Core.Units;
 
@@ -86,49 +87,138 @@ public sealed class UnitSystemConfig
 }
 
 /// <summary>
-/// 7-component SI base dimension vector with linear scale and optional affine temperature offset.
+/// 7-component SI base dimension vector with exact rational exponents, linear scale,
+/// and optional affine temperature offset.
 /// Exponents: L (m), M (kg), T (s), I (A), Theta (K), N (mol), J (cd).
+/// Supports integer AND exact fractional powers (e.g., sqrt(g*L), R_h^(2/3)).
 /// </summary>
-public readonly record struct DimensionVector(
-    int L, int M, int T, int I, int Theta, int N, int J,
-    double ScaleToSI = 1.0,
-    bool IsAffineTemperature = false,
-    double OffsetToKelvin = 0.0)
+public readonly struct DimensionVector : IEquatable<DimensionVector>
 {
+    public ExactRational RL { get; }
+    public ExactRational RM { get; }
+    public ExactRational RT { get; }
+    public ExactRational RI { get; }
+    public ExactRational RTheta { get; }
+    public ExactRational RN { get; }
+    public ExactRational RJ { get; }
+
+    public int L => RL.ToIntRounded();
+    public int M => RM.ToIntRounded();
+    public int T => RT.ToIntRounded();
+    public int I => RI.ToIntRounded();
+    public int Theta => RTheta.ToIntRounded();
+    public int N => RN.ToIntRounded();
+    public int J => RJ.ToIntRounded();
+
+    public double ScaleToSI { get; }
+    public bool IsAffineTemperature { get; }
+    public double OffsetToKelvin { get; }
+
     public static readonly DimensionVector Dimensionless = new(0, 0, 0, 0, 0, 0, 0, 1.0);
 
-    public bool IsDimensionless => L == 0 && M == 0 && T == 0 && I == 0 && Theta == 0 && N == 0 && J == 0;
+    public DimensionVector(
+        int l, int m, int t, int i, int theta, int n, int j,
+        double scaleToSI = 1.0,
+        bool isAffineTemperature = false,
+        double offsetToKelvin = 0.0)
+        : this((ExactRational)l, (ExactRational)m, (ExactRational)t, (ExactRational)i, (ExactRational)theta, (ExactRational)n, (ExactRational)j,
+               scaleToSI, isAffineTemperature, offsetToKelvin)
+    { }
+
+    public DimensionVector(
+        ExactRational l, ExactRational m, ExactRational t, ExactRational i, ExactRational theta, ExactRational n, ExactRational j,
+        double scaleToSI = 1.0,
+        bool isAffineTemperature = false,
+        double offsetToKelvin = 0.0)
+    {
+        RL = l; RM = m; RT = t; RI = i; RTheta = theta; RN = n; RJ = j;
+        ScaleToSI = scaleToSI;
+        IsAffineTemperature = isAffineTemperature;
+        OffsetToKelvin = offsetToKelvin;
+    }
+
+    public DimensionVector WithNonAffine() => new(RL, RM, RT, RI, RTheta, RN, RJ, ScaleToSI, false, 0.0);
+
+    public bool IsDimensionless
+        => RL.IsZero && RM.IsZero && RT.IsZero && RI.IsZero && RTheta.IsZero && RN.IsZero && RJ.IsZero;
+
+    public bool HasIntegerExponents
+        => RL.IsInteger && RM.IsInteger && RT.IsInteger && RI.IsInteger && RTheta.IsInteger && RN.IsInteger && RJ.IsInteger;
+
+    public ExactRational[] AsRationalArray() => new[] { RL, RM, RT, RI, RTheta, RN, RJ };
 
     public bool HasSameDimensions(DimensionVector other)
-        => L == other.L && M == other.M && T == other.T && I == other.I
-        && Theta == other.Theta && N == other.N && J == other.J;
+        => RL == other.RL && RM == other.RM && RT == other.RT && RI == other.RI
+        && RTheta == other.RTheta && RN == other.RN && RJ == other.RJ;
+
+    public bool HasSameScale(DimensionVector other, double relTol = 1e-5)
+    {
+        if (!HasSameDimensions(other)) return false;
+        double denom = Math.Max(Math.Abs(ScaleToSI), Math.Abs(other.ScaleToSI));
+        if (denom < 1e-30) return true;
+        return Math.Abs(ScaleToSI - other.ScaleToSI) / denom <= relTol;
+    }
 
     public DimensionVector Multiply(DimensionVector o)
-        => new(L + o.L, M + o.M, T + o.T, I + o.I, Theta + o.Theta, N + o.N, J + o.J, ScaleToSI * o.ScaleToSI);
+        => new(RL + o.RL, RM + o.RM, RT + o.RT, RI + o.RI, RTheta + o.RTheta, RN + o.RN, RJ + o.RJ, ScaleToSI * o.ScaleToSI);
 
     public DimensionVector Divide(DimensionVector o)
-        => new(L - o.L, M - o.M, T - o.T, I - o.I, Theta - o.Theta, N - o.N, J - o.J, ScaleToSI / o.ScaleToSI);
+        => new(RL - o.RL, RM - o.RM, RT - o.RT, RI - o.RI, RTheta - o.RTheta, RN - o.RN, RJ - o.RJ, ScaleToSI / o.ScaleToSI);
 
-    public DimensionVector Power(int exp)
-        => new(L * exp, M * exp, T * exp, I * exp, Theta * exp, N * exp, J * exp, Math.Pow(ScaleToSI, exp));
+    public DimensionVector Power(int exp) => Power((ExactRational)exp);
+
+    public DimensionVector Power(ExactRational exp)
+        => new(RL * exp, RM * exp, RT * exp, RI * exp, RTheta * exp, RN * exp, RJ * exp, Math.Pow(ScaleToSI, exp.ToDouble()));
+
+    public DimensionVector Sqrt() => Power(new ExactRational(1, 2));
+
+    /// <summary>Converts a scalar value expressed in this unit to coherent SI base units.</summary>
+    public double ToSI(double value)
+        => IsAffineTemperature ? value * ScaleToSI + OffsetToKelvin : value * ScaleToSI;
+
+    /// <summary>Converts a scalar value from coherent SI base units into this unit.</summary>
+    public double FromSI(double siValue)
+        => IsAffineTemperature ? (siValue - OffsetToKelvin) / ScaleToSI : siValue / ScaleToSI;
 
     public string FormatDimensions()
     {
         if (IsDimensionless) return "dimensionless";
         var parts = new List<string>();
-        void Add(string sym, int exp)
+        void Add(string sym, ExactRational exp)
         {
-            if (exp == 0) return;
-            parts.Add(exp == 1 ? sym : $"{sym}^{exp}");
+            if (exp.IsZero) return;
+            parts.Add(exp == ExactRational.One ? sym : $"{sym}^{exp}");
         }
-        Add("m", L); Add("kg", M); Add("s", T); Add("A", I); Add("K", Theta); Add("mol", N); Add("cd", J);
+        Add("m", RL); Add("kg", RM); Add("s", RT); Add("A", RI); Add("K", RTheta); Add("mol", RN); Add("cd", RJ);
         return string.Join("*", parts);
     }
+
+    public string FormatBaseSignature()
+    {
+        if (IsDimensionless) return "1";
+        var parts = new List<string>();
+        void Add(string sym, ExactRational exp)
+        {
+            if (exp.IsZero) return;
+            parts.Add(exp == ExactRational.One ? sym : $"{sym}^{exp}");
+        }
+        Add("L", RL); Add("M", RM); Add("T", RT); Add("I", RI); Add("Θ", RTheta); Add("N", RN); Add("J", RJ);
+        return string.Join("·", parts);
+    }
+
+    public bool Equals(DimensionVector other)
+        => HasSameDimensions(other) && Math.Abs(ScaleToSI - other.ScaleToSI) < 1e-12
+           && IsAffineTemperature == other.IsAffineTemperature && Math.Abs(OffsetToKelvin - other.OffsetToKelvin) < 1e-12;
+
+    public override bool Equals(object? obj) => obj is DimensionVector d && Equals(d);
+    public override int GetHashCode() => HashCode.Combine(RL, RM, RT, RI, RTheta, RN, RJ);
+    public override string ToString() => FormatDimensions();
 }
 
 /// <summary>
 /// Parses arbitrary EES compound unit strings (e.g., "W/m^2-K", "kJ/kg-K", "Btu/lbm-R",
-/// "ft^2/s^2", "m/s^2", "C", "psia") into DimensionVectors and computes exact conversion factors.
+/// "ft^2/s^2", "m/s^2", "C", "psia", "S/m", "Tesla") into DimensionVectors,
+/// formats canonical derived engineering units, and computes exact conversion factors.
 /// </summary>
 public static class DimensionalUnits
 {
@@ -148,6 +238,7 @@ public static class DimensionalUnits
             // Length
             ["m"] = new(1, 0, 0, 0, 0, 0, 0, 1.0),
             ["km"] = new(1, 0, 0, 0, 0, 0, 0, 1000.0),
+            ["dm"] = new(1, 0, 0, 0, 0, 0, 0, 0.1),
             ["cm"] = new(1, 0, 0, 0, 0, 0, 0, 0.01),
             ["mm"] = new(1, 0, 0, 0, 0, 0, 0, 0.001),
             ["um"] = new(1, 0, 0, 0, 0, 0, 0, 1e-6),
@@ -172,6 +263,7 @@ public static class DimensionalUnits
             ["kg"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
             ["g"] = new(0, 1, 0, 0, 0, 0, 0, 1e-3),
             ["mg"] = new(0, 1, 0, 0, 0, 0, 0, 1e-6),
+            ["ug"] = new(0, 1, 0, 0, 0, 0, 0, 1e-9),
             ["tonne"] = new(0, 1, 0, 0, 0, 0, 0, 1000.0),
             ["lbm"] = new(0, 1, 0, 0, 0, 0, 0, 0.45359237),
             ["lb_m"] = new(0, 1, 0, 0, 0, 0, 0, 0.45359237),
@@ -184,6 +276,7 @@ public static class DimensionalUnits
             ["sec"] = new(0, 0, 1, 0, 0, 0, 0, 1.0),
             ["ms"] = new(0, 0, 1, 0, 0, 0, 0, 1e-3),
             ["us"] = new(0, 0, 1, 0, 0, 0, 0, 1e-6),
+            ["ns"] = new(0, 0, 1, 0, 0, 0, 0, 1e-9),
             ["min"] = new(0, 0, 1, 0, 0, 0, 0, 60.0),
             ["h"] = new(0, 0, 1, 0, 0, 0, 0, 3600.0),
             ["hr"] = new(0, 0, 1, 0, 0, 0, 0, 3600.0),
@@ -192,14 +285,19 @@ public static class DimensionalUnits
             ["Hz"] = new(0, 0, -1, 0, 0, 0, 0, 1.0),
             ["kHz"] = new(0, 0, -1, 0, 0, 0, 0, 1e3),
             ["MHz"] = new(0, 0, -1, 0, 0, 0, 0, 1e6),
+            ["GHz"] = new(0, 0, -1, 0, 0, 0, 0, 1e9),
             ["rpm"] = new(0, 0, -1, 0, 0, 0, 0, 2.0 * Math.PI / 60.0),
 
-            // Temperature (Note: C/F behave as delta-K / delta-R inside compound units like W/m-C)
+            // Temperature (C/F behave as delta-K / delta-R inside compound units like W/m-C)
             ["K"] = new(0, 0, 0, 0, 1, 0, 0, 1.0, true, 0.0),
+            ["degK"] = new(0, 0, 0, 0, 1, 0, 0, 1.0, true, 0.0),
             ["C"] = new(0, 0, 0, 0, 1, 0, 0, 1.0, true, 273.15),
+            ["degC"] = new(0, 0, 0, 0, 1, 0, 0, 1.0, true, 273.15),
             ["°C"] = new(0, 0, 0, 0, 1, 0, 0, 1.0, true, 273.15),
             ["R"] = new(0, 0, 0, 0, 1, 0, 0, 5.0 / 9.0, true, 0.0),
+            ["degR"] = new(0, 0, 0, 0, 1, 0, 0, 5.0 / 9.0, true, 0.0),
             ["F"] = new(0, 0, 0, 0, 1, 0, 0, 5.0 / 9.0, true, 459.67 * 5.0 / 9.0),
+            ["degF"] = new(0, 0, 0, 0, 1, 0, 0, 5.0 / 9.0, true, 459.67 * 5.0 / 9.0),
             ["°F"] = new(0, 0, 0, 0, 1, 0, 0, 5.0 / 9.0, true, 459.67 * 5.0 / 9.0),
             ["DeltaK"] = new(0, 0, 0, 0, 1, 0, 0, 1.0),
             ["DeltaC"] = new(0, 0, 0, 0, 1, 0, 0, 1.0),
@@ -208,6 +306,7 @@ public static class DimensionalUnits
 
             // Force
             ["N"] = new(1, 1, -2, 0, 0, 0, 0, 1.0),
+            ["mN"] = new(1, 1, -2, 0, 0, 0, 0, 1e-3),
             ["kN"] = new(1, 1, -2, 0, 0, 0, 0, 1e3),
             ["MN"] = new(1, 1, -2, 0, 0, 0, 0, 1e6),
             ["lbf"] = new(1, 1, -2, 0, 0, 0, 0, 4.4482216152605),
@@ -231,6 +330,7 @@ public static class DimensionalUnits
 
             // Energy
             ["J"] = new(2, 1, -2, 0, 0, 0, 0, 1.0),
+            ["mJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e-3),
             ["kJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e3),
             ["MJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e6),
             ["GJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e9),
@@ -241,6 +341,7 @@ public static class DimensionalUnits
             ["Btu"] = new(2, 1, -2, 0, 0, 0, 0, 1055.05585262),
             ["BTU"] = new(2, 1, -2, 0, 0, 0, 0, 1055.05585262),
             ["eV"] = new(2, 1, -2, 0, 0, 0, 0, 1.602176634e-19),
+            ["erg"] = new(2, 1, -2, 0, 0, 0, 0, 1e-7),
 
             // Power
             ["W"] = new(2, 1, -3, 0, 0, 0, 0, 1.0),
@@ -253,25 +354,41 @@ public static class DimensionalUnits
 
             // Velocity & Viscosity
             ["mph"] = new(1, 0, -1, 0, 0, 0, 0, 0.44704),
+            ["kph"] = new(1, 0, -1, 0, 0, 0, 0, 1.0 / 3.6),
             ["knot"] = new(1, 0, -1, 0, 0, 0, 0, 0.5144444444),
             ["cP"] = new(-1, 1, -1, 0, 0, 0, 0, 1e-3),
             ["P"] = new(-1, 1, -1, 0, 0, 0, 0, 0.1),
+            ["Poise"] = new(-1, 1, -1, 0, 0, 0, 0, 0.1),
             ["cSt"] = new(2, 0, -1, 0, 0, 0, 0, 1e-6),
+            ["St"] = new(2, 0, -1, 0, 0, 0, 0, 1e-4),
 
-            // Electrical & Amount of substance
+            // Electrical, Magnetic & Amount of substance
             ["A"] = new(0, 0, 0, 1, 0, 0, 0, 1.0),
             ["mA"] = new(0, 0, 0, 1, 0, 0, 0, 1e-3),
+            ["uA"] = new(0, 0, 0, 1, 0, 0, 0, 1e-6),
             ["V"] = new(2, 1, -3, -1, 0, 0, 0, 1.0),
             ["mV"] = new(2, 1, -3, -1, 0, 0, 0, 1e-3),
             ["kV"] = new(2, 1, -3, -1, 0, 0, 0, 1e3),
             ["ohm"] = new(2, 1, -3, -2, 0, 0, 0, 1.0),
             ["kohm"] = new(2, 1, -3, -2, 0, 0, 0, 1e3),
             ["Mohm"] = new(2, 1, -3, -2, 0, 0, 0, 1e6),
+            ["S"] = new(-2, -1, 3, 2, 0, 0, 0, 1.0),        // Siemens (conductance)
+            ["mS"] = new(-2, -1, 3, 2, 0, 0, 0, 1e-3),
+            ["uS"] = new(-2, -1, 3, 2, 0, 0, 0, 1e-6),
+            ["Tesla"] = new(0, 1, -2, -1, 0, 0, 0, 1.0),    // Magnetic flux density
+            ["T"] = new(0, 1, -2, -1, 0, 0, 0, 1.0),
+            ["mT"] = new(0, 1, -2, -1, 0, 0, 0, 1e-3),
+            ["Gauss"] = new(0, 1, -2, -1, 0, 0, 0, 1e-4),
+            ["Wb"] = new(2, 1, -2, -1, 0, 0, 0, 1.0),       // Weber
             ["F_cap"] = new(-2, -1, 4, 2, 0, 0, 0, 1.0),
             ["uF"] = new(-2, -1, 4, 2, 0, 0, 0, 1e-6),
-            ["H"] = new(2, 1, -2, -2, 0, 0, 0, 1.0),
+            ["nF"] = new(-2, -1, 4, 2, 0, 0, 0, 1e-9),
+            ["H"] = new(2, 1, -2, -2, 0, 0, 0, 1.0),        // Henry
+            ["mH"] = new(2, 1, -2, -2, 0, 0, 0, 1e-3),
             ["C_chg"] = new(0, 0, 1, 1, 0, 0, 0, 1.0),
+            ["Coulomb"] = new(0, 0, 1, 1, 0, 0, 0, 1.0),
             ["mol"] = new(0, 0, 0, 0, 0, 1, 0, 1.0),
+            ["mmol"] = new(0, 0, 0, 0, 0, 1, 0, 1e-3),
             ["kmol"] = new(0, 0, 0, 0, 0, 1, 0, 1000.0),
             ["lbmol"] = new(0, 0, 0, 0, 0, 1, 0, 453.59237),
             ["cd"] = new(0, 0, 0, 0, 0, 0, 1, 1.0),
@@ -283,9 +400,80 @@ public static class DimensionalUnits
     private static Dictionary<string, DimensionVector> BuildCaseInsensitive()
     {
         var map = new Dictionary<string, DimensionVector>(StringComparer.OrdinalIgnoreCase);
+        // Priority order: put 's' (seconds) before 'S' (Siemens), 'm' before 'M', 'C' before 'c'
         foreach (var kvp in BaseUnits)
             map.TryAdd(kvp.Key, kvp.Value);
         return map;
+    }
+
+    // Canonical human-readable derived unit table (coherent SI scale = 1.0)
+    private static readonly (DimensionVector Dim, string Unit, (double Scale, string Prefixed)[]? Prefixes)[] CanonicalDerived =
+    {
+        (new(1, 0, 0, 0, 0, 0, 0), "m", new[] { (1e-3, "mm"), (1e-2, "cm"), (1e3, "km") }),
+        (new(0, 1, 0, 0, 0, 0, 0), "kg", new[] { (1e-3, "g"), (1e-6, "mg") }),
+        (new(0, 0, 1, 0, 0, 0, 0), "s", new[] { (1e-3, "ms"), (60.0, "min"), (3600.0, "h") }),
+        (new(0, 0, -1, 0, 0, 0, 0), "Hz", new[] { (1e3, "kHz"), (1e6, "MHz") }),
+        (new(0, 0, 0, 0, 1, 0, 0), "K", null),
+        (new(2, 0, 0, 0, 0, 0, 0), "m^2", null),
+        (new(3, 0, 0, 0, 0, 0, 0), "m^3", new[] { (1e-3, "L") }),
+        (new(1, 0, -1, 0, 0, 0, 0), "m/s", null),
+        (new(1, 0, -2, 0, 0, 0, 0), "m/s^2", null),
+        (new(-3, 1, 0, 0, 0, 0, 0), "kg/m^3", null),
+        (new(3, -1, 0, 0, 0, 0, 0), "m^3/kg", null),
+        (new(0, 1, -1, 0, 0, 0, 0), "kg/s", null),
+        (new(3, 0, -1, 0, 0, 0, 0), "m^3/s", null),
+        (new(1, 1, -2, 0, 0, 0, 0), "N", new[] { (1e-3, "mN"), (1e3, "kN"), (1e6, "MN") }),
+        (new(-1, 1, -2, 0, 0, 0, 0), "Pa", new[] { (1e3, "kPa"), (1e5, "bar"), (1e6, "MPa"), (1e9, "GPa") }),
+        (new(2, 1, -2, 0, 0, 0, 0), "J", new[] { (1e3, "kJ"), (1e6, "MJ"), (1e9, "GJ") }),
+        (new(2, 1, -3, 0, 0, 0, 0), "W", new[] { (1e-3, "mW"), (1e3, "kW"), (1e6, "MW"), (1e9, "GW") }),
+        (new(2, 0, -2, 0, 0, 0, 0), "J/kg", new[] { (1e3, "kJ/kg") }),
+        (new(2, 0, -2, 0, -1, 0, 0), "J/kg-K", new[] { (1e3, "kJ/kg-K") }),
+        (new(-1, 1, -1, 0, 0, 0, 0), "Pa-s", new[] { (1e-3, "cP") }),
+        (new(2, 0, -1, 0, 0, 0, 0), "m^2/s", new[] { (1e-6, "cSt") }),
+        (new(1, 1, -3, 0, -1, 0, 0), "W/m-K", null),
+        (new(0, 1, -3, 0, -1, 0, 0), "W/m^2-K", null),
+        (new(0, 1, -3, 0, 0, 0, 0), "W/m^2", null),
+        (new(0, 1, -2, 0, 0, 0, 0), "N/m", new[] { (1e-3, "mN/m") }),
+        (new(2, 1, -3, -1, 0, 0, 0), "V", new[] { (1e-3, "mV"), (1e3, "kV") }),
+        (new(2, 1, -3, -2, 0, 0, 0), "ohm", new[] { (1e3, "kohm"), (1e6, "Mohm") }),
+        (new(-2, -1, 3, 2, 0, 0, 0), "S", null),
+        (new(-3, -1, 3, 2, 0, 0, 0), "S/m", null),
+        (new(0, 1, -2, -1, 0, 0, 0), "Tesla", new[] { (1e-3, "mT") }),
+        (new(2, 1, -2, 0, -1, -1, 0), "J/mol-K", null),
+    };
+
+    /// <summary>
+    /// Formats a DimensionVector into a human-readable canonical engineering unit (e.g. "kN", "W/m^2-K", "kJ/kg-K").
+    /// </summary>
+    public static string FormatCanonicalUnit(DimensionVector dv)
+    {
+        if (dv.IsDimensionless)
+            return Math.Abs(dv.ScaleToSI - 1.0) < 1e-6 ? "-" : $"({dv.ScaleToSI:G6})";
+
+        if (dv.IsAffineTemperature && dv.HasSameDimensions(new DimensionVector(0, 0, 0, 0, 1, 0, 0)))
+        {
+            if (Math.Abs(dv.ScaleToSI - 1.0) < 1e-6 && Math.Abs(dv.OffsetToKelvin - 273.15) < 1e-3) return "C";
+            if (Math.Abs(dv.ScaleToSI - 1.0) < 1e-6 && Math.Abs(dv.OffsetToKelvin) < 1e-3) return "K";
+            if (Math.Abs(dv.ScaleToSI - 5.0 / 9.0) < 1e-6 && Math.Abs(dv.OffsetToKelvin) < 1e-3) return "R";
+            if (Math.Abs(dv.ScaleToSI - 5.0 / 9.0) < 1e-6) return "F";
+        }
+
+        foreach (var entry in CanonicalDerived)
+        {
+            if (!dv.HasSameDimensions(entry.Dim)) continue;
+            if (Math.Abs(dv.ScaleToSI - 1.0) < 1e-5) return entry.Unit;
+            if (entry.Prefixes != null)
+            {
+                foreach (var (sc, pref) in entry.Prefixes)
+                {
+                    if (Math.Abs(dv.ScaleToSI / sc - 1.0) < 1e-5) return pref;
+                }
+            }
+            return $"{entry.Unit}*{dv.ScaleToSI:G5}";
+        }
+
+        string raw = dv.FormatDimensions();
+        return Math.Abs(dv.ScaleToSI - 1.0) < 1e-5 ? raw : $"{raw}*{dv.ScaleToSI:G5}";
     }
 
     /// <summary>
@@ -314,7 +502,7 @@ public static class DimensionalUnits
             return true;
         }
 
-        // Split on top-level '/' — EES convention: num / denom1 / denom2 ...
+        // Split on top-level '/' - EES convention: num / denom1 / denom2 ...
         var slashParts = SplitTopLevel(s, '/');
         if (slashParts.Count == 0) return false;
 
@@ -326,7 +514,7 @@ public static class DimensionalUnits
         }
 
         // Compound units are never affine temperatures
-        result = acc with { IsAffineTemperature = false, OffsetToKelvin = 0.0 };
+        result = acc.WithNonAffine();
         return true;
     }
 
@@ -352,19 +540,19 @@ public static class DimensionalUnits
     {
         double kelvin = NormalizeTempUnit(fromUnit) switch
         {
-            "K" => value,
-            "C" => value + 273.15,
-            "R" => value * 5.0 / 9.0,
-            "F" => (value + 459.67) * 5.0 / 9.0,
+            "K" or "DEGK" => value,
+            "C" or "DEGC" => value + 273.15,
+            "R" or "DEGR" => value * 5.0 / 9.0,
+            "F" or "DEGF" => (value + 459.67) * 5.0 / 9.0,
             _ => throw new ArgumentException($"Unsupported temperature unit '{fromUnit}'. Expected C, K, F, or R.")
         };
 
         return NormalizeTempUnit(toUnit) switch
         {
-            "K" => kelvin,
-            "C" => kelvin - 273.15,
-            "R" => kelvin * 9.0 / 5.0,
-            "F" => kelvin * 9.0 / 5.0 - 459.67,
+            "K" or "DEGK" => kelvin,
+            "C" or "DEGC" => kelvin - 273.15,
+            "R" or "DEGR" => kelvin * 9.0 / 5.0,
+            "F" or "DEGF" => kelvin * 9.0 / 5.0 - 459.67,
             _ => throw new ArgumentException($"Unsupported temperature unit '{toUnit}'. Expected C, K, F, or R.")
         };
     }
@@ -378,7 +566,6 @@ public static class DimensionalUnits
         if (part.StartsWith('(') && part.EndsWith(')') && IsBalancedParens(part[1..^1]))
             part = part[1..^1].Trim();
 
-        // Split on '*' or '-' (outside exponent signs like ^-2) or whitespace
         var factors = SplitFactors(part);
         if (factors.Count == 0) return false;
 
@@ -396,20 +583,38 @@ public static class DimensionalUnits
     private static bool TryParsePower(string factor, out DimensionVector result)
     {
         result = DimensionVector.Dimensionless;
-        int exp = 1;
+        ExactRational exp = ExactRational.One;
         string basePart = factor;
 
         int caret = factor.IndexOf('^');
         if (caret >= 0)
         {
             basePart = factor[..caret].Trim();
-            string expPart = factor[(caret + 1)..].Trim();
-            if (!int.TryParse(expPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out exp))
+            string expPart = factor[(caret + 1)..].Trim().Trim('(', ')');
+            if (expPart.Contains('/'))
+            {
+                var nd = expPart.Split('/', 2);
+                if (!long.TryParse(nd[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long num) ||
+                    !long.TryParse(nd[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long den) || den == 0)
+                    return false;
+                exp = new ExactRational(num, den);
+            }
+            else if (int.TryParse(expPart, NumberStyles.Integer, CultureInfo.InvariantCulture, out int intExp))
+            {
+                exp = intExp;
+            }
+            else if (double.TryParse(expPart, NumberStyles.Any, CultureInfo.InvariantCulture, out double dExp) &&
+                     ExactRational.TryFromDouble(dExp, out var rExp))
+            {
+                exp = rExp;
+            }
+            else
+            {
                 return false;
+            }
         }
         else if (factor.Length > 1 && char.IsDigit(factor[^1]) && !double.TryParse(factor, out _))
         {
-            // Support EES shorthand like m2, s2, ft3
             int split = factor.Length - 1;
             while (split > 0 && char.IsDigit(factor[split - 1])) split--;
             string maybeBase = factor[..split];
@@ -430,7 +635,7 @@ public static class DimensionalUnits
 
         if (double.TryParse(basePart, NumberStyles.Any, CultureInfo.InvariantCulture, out double numScale))
         {
-            result = new DimensionVector(0, 0, 0, 0, 0, 0, 0, Math.Pow(numScale, exp));
+            result = new DimensionVector(0, 0, 0, 0, 0, 0, 0, Math.Pow(numScale, exp.ToDouble()));
             return true;
         }
 
@@ -495,26 +700,47 @@ public static class DimensionalUnits
     }
 }
 
-public sealed record UnitCheckIssue(int Line, string Equation, string Message, string? Suggestion = null);
+public enum UnitIssueSeverity
+{
+    Error,   // Incompatible physical dimensions (e.g., m + s) or dimensional transcendental argument
+    Warning  // Compatible physical dimensions with unit scale mismatch (e.g., kN vs N, factor 1000)
+}
+
+public sealed record UnitCheckIssue(
+    int Line,
+    string Equation,
+    string Message,
+    string? Suggestion = null,
+    UnitIssueSeverity Severity = UnitIssueSeverity.Error);
 
 public sealed class UnitCheckReport
 {
     public List<UnitCheckIssue> Issues { get; } = new();
+    public Dictionary<string, DimensionVector> InferredDimensions { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> InferredUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int EquationsChecked { get; set; }
+    public bool HasDimensionErrors => Issues.Any(i => i.Severity == UnitIssueSeverity.Error);
+    public bool HasScaleWarnings => Issues.Any(i => i.Severity == UnitIssueSeverity.Warning);
     public bool IsConsistent => Issues.Count == 0;
 }
 
 /// <summary>
-/// Static dimensional-homogeneity checker over the AST (PLAN.md Phase 4).
-/// Never interferes with numeric solving; reports exact 1-based line numbers
-/// for every dimensional mismatch or scale factor warning.
+/// Canonical bidirectional static dimensional-homogeneity and unit-scale checker over the AST.
+/// Features beyond EES:
+///   - Exact rational exponents (sqrt, fractional powers)
+///   - Forward AND backward dimensional propagation (`F = m * a` infers `a [m/s^2]`)
+///   - Thermophysical property return units honoring active $UnitSystem
+///   - Transcendental argument dimensionlessness verification
+///   - Exact scale-factor mismatch warnings with computed CONVERT factor.
 /// </summary>
 public static class UnitChecker
 {
     public static UnitCheckReport Check(
         IEnumerable<EquationNode> equations,
-        IReadOnlyDictionary<string, string> variableUnits)
+        IReadOnlyDictionary<string, string> variableUnits,
+        UnitSystemConfig? unitSystem = null)
     {
+        unitSystem ??= new UnitSystemConfig();
         var report = new UnitCheckReport();
         var dims = new Dictionary<string, DimensionVector>(StringComparer.OrdinalIgnoreCase);
 
@@ -524,52 +750,157 @@ public static class UnitChecker
                 dims[kvp.Key] = dv;
         }
 
-        // Propagate inferred dimensions iteratively (up to 4 passes for chained definitions)
+        // Bidirectional iterative dimensional propagation (forward + backward algebra)
         var eqList = equations.ToList();
-        for (int pass = 0; pass < 4; pass++)
+        for (int pass = 0; pass < 8; pass++)
         {
             bool changed = false;
             foreach (var eq in eqList)
             {
+                // Forward: `x = rhs`
                 if (eq.LeftHandSide is VariableNode lv && !dims.ContainsKey(lv.Name))
                 {
-                    var rhsDim = InferDimension(eq.RightHandSide, dims, null);
+                    var rhsDim = InferDimension(eq.RightHandSide, dims, unitSystem, null);
                     if (rhsDim.HasValue)
                     {
                         dims[lv.Name] = rhsDim.Value;
                         changed = true;
                     }
                 }
+                // Reverse: `lhs = x`
+                if (eq.RightHandSide is VariableNode rv && !dims.ContainsKey(rv.Name))
+                {
+                    var lhsDim = InferDimension(eq.LeftHandSide, dims, unitSystem, null);
+                    if (lhsDim.HasValue)
+                    {
+                        dims[rv.Name] = lhsDim.Value;
+                        changed = true;
+                    }
+                }
+                // Backward algebraic inference: if LHS is known and RHS has exactly one unknown in a product/quotient/sum
+                var lhsD = InferDimension(eq.LeftHandSide, dims, unitSystem, null);
+                if (lhsD.HasValue && TryInferSingleUnknown(eq.RightHandSide, lhsD.Value, dims, unitSystem))
+                    changed = true;
+                var rhsD = InferDimension(eq.RightHandSide, dims, unitSystem, null);
+                if (rhsD.HasValue && TryInferSingleUnknown(eq.LeftHandSide, rhsD.Value, dims, unitSystem))
+                    changed = true;
             }
             if (!changed) break;
+        }
+
+        foreach (var kvp in dims)
+        {
+            report.InferredDimensions[kvp.Key] = kvp.Value;
+            report.InferredUnits[kvp.Key] = variableUnits.TryGetValue(kvp.Key, out var orig) && !string.IsNullOrWhiteSpace(orig)
+                ? orig
+                : DimensionalUnits.FormatCanonicalUnit(kvp.Value);
         }
 
         foreach (var eq in eqList)
         {
             report.EquationsChecked++;
             var localIssues = new List<UnitCheckIssue>();
-            var lhs = InferDimension(eq.LeftHandSide, dims, localIssues, eq);
-            var rhs = InferDimension(eq.RightHandSide, dims, localIssues, eq);
+            var lhs = InferDimension(eq.LeftHandSide, dims, unitSystem, localIssues, eq);
+            var rhs = InferDimension(eq.RightHandSide, dims, unitSystem, localIssues, eq);
 
             foreach (var issue in localIssues)
                 report.Issues.Add(issue);
 
-            if (lhs.HasValue && rhs.HasValue && !lhs.Value.HasSameDimensions(rhs.Value))
+            if (lhs.HasValue && rhs.HasValue)
             {
-                report.Issues.Add(new UnitCheckIssue(
-                    eq.Line,
-                    eq.ToString(),
-                    $"Dimensional mismatch at line {eq.Line}: LHS has dimensions [{lhs.Value.FormatDimensions()}] while RHS has [{rhs.Value.FormatDimensions()}].",
-                    "Check missing physical constants or unit conversion factors."));
+                if (!lhs.Value.HasSameDimensions(rhs.Value))
+                {
+                    report.Issues.Add(new UnitCheckIssue(
+                        eq.Line,
+                        eq.ToString() ?? "",
+                        $"Dimensional mismatch at line {eq.Line}: LHS has dimensions [{lhs.Value.FormatDimensions()}] while RHS has [{rhs.Value.FormatDimensions()}].",
+                        "Check missing physical constants or unit conversion factors.",
+                        UnitIssueSeverity.Error));
+                }
+                else if (!lhs.Value.IsAffineTemperature && !rhs.Value.IsAffineTemperature &&
+                         !lhs.Value.IsDimensionless && !lhs.Value.HasSameScale(rhs.Value))
+                {
+                    double factor = rhs.Value.ScaleToSI / lhs.Value.ScaleToSI;
+                    string lu = DimensionalUnits.FormatCanonicalUnit(lhs.Value);
+                    string ru = DimensionalUnits.FormatCanonicalUnit(rhs.Value);
+                    report.Issues.Add(new UnitCheckIssue(
+                        eq.Line,
+                        eq.ToString() ?? "",
+                        $"Unit scale mismatch at line {eq.Line}: LHS is [{lu}] while RHS is [{ru}] (ratio {factor:G6}).",
+                        $"Multiply RHS by CONVERT('{ru}', '{lu}') = {factor:G6}, or enable {{$UNITS auto}}.",
+                        UnitIssueSeverity.Warning));
+                }
             }
         }
 
         return report;
     }
 
+    private static bool TryInferSingleUnknown(
+        ExpressionNode expr,
+        DimensionVector targetDim,
+        Dictionary<string, DimensionVector> dims,
+        UnitSystemConfig unitSystem)
+    {
+        switch (expr)
+        {
+            case VariableNode v when !dims.ContainsKey(v.Name):
+                dims[v.Name] = targetDim;
+                return true;
+
+            case UnaryOperationNode u:
+                return TryInferSingleUnknown(u.Operand, targetDim, dims, unitSystem);
+
+            case BinaryOperationNode b:
+            {
+                var ld = InferDimension(b.Left, dims, unitSystem, null);
+                var rd = InferDimension(b.Right, dims, unitSystem, null);
+                switch (b.Operator)
+                {
+                    case BinaryOperator.Multiply:
+                        if (ld.HasValue && !rd.HasValue)
+                            return TryInferSingleUnknown(b.Right, targetDim.Divide(ld.Value), dims, unitSystem);
+                        if (rd.HasValue && !ld.HasValue)
+                            return TryInferSingleUnknown(b.Left, targetDim.Divide(rd.Value), dims, unitSystem);
+                        if (!ld.HasValue && !rd.HasValue && IsPureNumericExpr(b.Left))
+                            return TryInferSingleUnknown(b.Right, targetDim, dims, unitSystem);
+                        if (!ld.HasValue && !rd.HasValue && IsPureNumericExpr(b.Right))
+                            return TryInferSingleUnknown(b.Left, targetDim, dims, unitSystem);
+                        break;
+                    case BinaryOperator.Divide:
+                        if (ld.HasValue && !rd.HasValue)
+                            return TryInferSingleUnknown(b.Right, ld.Value.Divide(targetDim), dims, unitSystem);
+                        if (rd.HasValue && !ld.HasValue)
+                            return TryInferSingleUnknown(b.Left, targetDim.Multiply(rd.Value), dims, unitSystem);
+                        if (!ld.HasValue && !rd.HasValue && IsPureNumericExpr(b.Left))
+                            return TryInferSingleUnknown(b.Right, DimensionVector.Dimensionless.Divide(targetDim), dims, unitSystem);
+                        if (!ld.HasValue && !rd.HasValue && IsPureNumericExpr(b.Right))
+                            return TryInferSingleUnknown(b.Left, targetDim, dims, unitSystem);
+                        break;
+                    case BinaryOperator.Add:
+                    case BinaryOperator.Subtract:
+                        if (ld.HasValue && !rd.HasValue)
+                            return TryInferSingleUnknown(b.Right, targetDim, dims, unitSystem);
+                        if (rd.HasValue && !ld.HasValue)
+                            return TryInferSingleUnknown(b.Left, targetDim, dims, unitSystem);
+                        break;
+                    case BinaryOperator.Power:
+                        if (!ld.HasValue && b.Right is NumberNode en && ExactRational.TryFromDouble(en.Value, out var re) && !re.IsZero)
+                            return TryInferSingleUnknown(b.Left, targetDim.Power(ExactRational.One / re), dims, unitSystem);
+                        break;
+                }
+                return false;
+            }
+
+            default:
+                return false;
+        }
+    }
+
     private static DimensionVector? InferDimension(
         ExpressionNode node,
         Dictionary<string, DimensionVector> dims,
+        UnitSystemConfig unitSystem,
         List<UnitCheckIssue>? issues,
         EquationNode? contextEq = null)
     {
@@ -585,38 +916,66 @@ public static class UnitChecker
                 return dims.TryGetValue(v.Name, out var vd) ? vd : null;
 
             case UnaryOperationNode u:
-                return InferDimension(u.Operand, dims, issues, contextEq);
+                return InferDimension(u.Operand, dims, unitSystem, issues, contextEq);
 
             case BinaryOperationNode b:
-                var ld = InferDimension(b.Left, dims, issues, contextEq);
-                var rd = InferDimension(b.Right, dims, issues, contextEq);
+                var ld = InferDimension(b.Left, dims, unitSystem, issues, contextEq);
+                var rd = InferDimension(b.Right, dims, unitSystem, issues, contextEq);
                 switch (b.Operator)
                 {
                     case BinaryOperator.Add:
                     case BinaryOperator.Subtract:
-                        if (ld.HasValue && rd.HasValue && !ld.Value.HasSameDimensions(rd.Value))
+                        if (ld.HasValue && rd.HasValue)
                         {
-                            issues?.Add(new UnitCheckIssue(
-                                b.Line > 0 ? b.Line : (contextEq?.Line ?? 0),
-                                contextEq?.ToString() ?? b.ToString(),
-                                $"Cannot add/subtract incompatible dimensions [{ld.Value.FormatDimensions()}] and [{rd.Value.FormatDimensions()}]."));
-                            return null;
+                            if (!ld.Value.HasSameDimensions(rd.Value))
+                            {
+                                issues?.Add(new UnitCheckIssue(
+                                    b.Line > 0 ? b.Line : (contextEq?.Line ?? 0),
+                                    contextEq?.ToString() ?? b.ToString() ?? "",
+                                    $"Cannot add/subtract incompatible dimensions [{ld.Value.FormatDimensions()}] and [{rd.Value.FormatDimensions()}].",
+                                    null,
+                                    UnitIssueSeverity.Error));
+                                return null;
+                            }
+                            if (!ld.Value.IsAffineTemperature && !rd.Value.IsAffineTemperature &&
+                                !ld.Value.IsDimensionless && !ld.Value.HasSameScale(rd.Value))
+                            {
+                                string lu = DimensionalUnits.FormatCanonicalUnit(ld.Value);
+                                string ru = DimensionalUnits.FormatCanonicalUnit(rd.Value);
+                                issues?.Add(new UnitCheckIssue(
+                                    b.Line > 0 ? b.Line : (contextEq?.Line ?? 0),
+                                    contextEq?.ToString() ?? b.ToString() ?? "",
+                                    $"Adding/subtracting different unit scales [{lu}] and [{ru}] without conversion.",
+                                    $"Convert [{ru}] to [{lu}] (factor {rd.Value.ScaleToSI / ld.Value.ScaleToSI:G6}) or enable {{$UNITS auto}}.",
+                                    UnitIssueSeverity.Warning));
+                            }
+                        }
+                        if (b.Operator == BinaryOperator.Subtract && ld.HasValue && rd.HasValue &&
+                            ld.Value.IsAffineTemperature && rd.Value.IsAffineTemperature)
+                        {
+                            return ld.Value.WithNonAffine(); // T1 - T2 is a temperature difference DeltaK/DeltaR
                         }
                         return ld ?? rd;
 
                     case BinaryOperator.Multiply:
                         if (ld.HasValue && rd.HasValue) return ld.Value.Multiply(rd.Value);
-                        return ld ?? rd;
+                        if (ld.HasValue && IsPureNumericExpr(b.Right)) return ld.Value;
+                        if (rd.HasValue && IsPureNumericExpr(b.Left)) return rd.Value;
+                        return null; // Unknown variable factor => product dimension is unknown until inferred!
 
                     case BinaryOperator.Divide:
                         if (ld.HasValue && rd.HasValue) return ld.Value.Divide(rd.Value);
-                        if (ld.HasValue) return ld.Value;
-                        if (rd.HasValue) return DimensionVector.Dimensionless.Divide(rd.Value);
+                        if (ld.HasValue && IsPureNumericExpr(b.Right)) return ld.Value;
+                        if (rd.HasValue && IsPureNumericExpr(b.Left)) return DimensionVector.Dimensionless.Divide(rd.Value);
                         return null;
 
                     case BinaryOperator.Power:
-                        if (ld.HasValue && b.Right is NumberNode expNum && Math.Abs(expNum.Value - Math.Round(expNum.Value)) < 1e-9)
-                            return ld.Value.Power((int)Math.Round(expNum.Value));
+                        if (ld.HasValue)
+                        {
+                            double? expVal = TryEvalConstantExponent(b.Right);
+                            if (expVal.HasValue && ExactRational.TryFromDouble(expVal.Value, out var rExp))
+                                return ld.Value.Power(rExp);
+                        }
                         return null;
                 }
                 return null;
@@ -625,7 +984,6 @@ public static class UnitChecker
                 string name = fn.FunctionName.ToUpperInvariant();
                 if (name == "CONVERT" && fn.Arguments.Count == 2)
                 {
-                    // CONVERT('from', 'to') has dimensionless ratio of same-dimension units (scales to target)
                     string? fStr = ExtractUnitArgText(fn.Arguments[0]);
                     string? tStr = ExtractUnitArgText(fn.Arguments[1]);
                     if (fStr != null && tStr != null &&
@@ -636,9 +994,12 @@ public static class UnitChecker
                         {
                             issues?.Add(new UnitCheckIssue(
                                 fn.Line > 0 ? fn.Line : (contextEq?.Line ?? 0),
-                                contextEq?.ToString() ?? fn.ToString(),
-                                $"Incompatible units in CONVERT('{fStr}', '{tStr}'): [{fd.FormatDimensions()}] vs [{td.FormatDimensions()}]."));
+                                contextEq?.ToString() ?? fn.ToString() ?? "",
+                                $"Incompatible units in CONVERT('{fStr}', '{tStr}'): [{fd.FormatDimensions()}] vs [{td.FormatDimensions()}].",
+                                null,
+                                UnitIssueSeverity.Error));
                         }
+                        // Multiplying a value in [from] by CONVERT(from, to) converts its scale to [to]
                         return td.Divide(fd);
                     }
                     return DimensionVector.Dimensionless;
@@ -650,28 +1011,90 @@ public static class UnitChecker
                     return new DimensionVector(0, 0, 0, 0, 1, 0, 0);
                 }
                 if (name is "SIN" or "COS" or "TAN" or "EXP" or "LN" or "LOG" or "LOG10" or "SINH" or "COSH" or "TANH" or "ERF" or "ERFC")
+                {
+                    if (fn.Arguments.Count >= 1)
+                    {
+                        var argDim = InferDimension(fn.Arguments[0], dims, unitSystem, issues, contextEq);
+                        if (argDim.HasValue && !argDim.Value.IsDimensionless)
+                        {
+                            issues?.Add(new UnitCheckIssue(
+                                fn.Line > 0 ? fn.Line : (contextEq?.Line ?? 0),
+                                contextEq?.ToString() ?? fn.ToString() ?? "",
+                                $"Transcendental function {fn.FunctionName}() requires a dimensionless argument, got [{argDim.Value.FormatDimensions()}].",
+                                "Normalize the argument by a matching reference scale.",
+                                UnitIssueSeverity.Error));
+                        }
+                    }
                     return DimensionVector.Dimensionless;
+                }
                 if (name == "SQRT" && fn.Arguments.Count == 1)
                 {
-                    var inner = InferDimension(fn.Arguments[0], dims, issues, contextEq);
-                    if (inner.HasValue &&
-                        inner.Value.L % 2 == 0 && inner.Value.M % 2 == 0 && inner.Value.T % 2 == 0 &&
-                        inner.Value.I % 2 == 0 && inner.Value.Theta % 2 == 0 && inner.Value.N % 2 == 0 && inner.Value.J % 2 == 0)
-                    {
-                        return new DimensionVector(
-                            inner.Value.L / 2, inner.Value.M / 2, inner.Value.T / 2,
-                            inner.Value.I / 2, inner.Value.Theta / 2, inner.Value.N / 2, inner.Value.J / 2,
-                            Math.Sqrt(inner.Value.ScaleToSI));
-                    }
-                    return null;
+                    var inner = InferDimension(fn.Arguments[0], dims, unitSystem, issues, contextEq);
+                    return inner?.Sqrt();
                 }
                 if (name is "ABS" or "MIN" or "MAX" or "ROUND" or "CEIL" or "FLOOR" or "TRUNC" && fn.Arguments.Count >= 1)
-                    return InferDimension(fn.Arguments[0], dims, issues, contextEq);
+                    return InferDimension(fn.Arguments[0], dims, unitSystem, issues, contextEq);
+
+                // Thermophysical property return units matching active $UnitSystem
+                if (ThermophysicalProperties.IsPropertyFunction(fn.FunctionName))
+                    return GetThermophysicalReturnDimension(name, unitSystem);
+
                 return null;
 
             default:
                 return null;
         }
+    }
+
+    private static bool IsPureNumericExpr(ExpressionNode node) => node switch
+    {
+        NumberNode n => string.IsNullOrWhiteSpace(n.UnitAnnotation),
+        UnaryOperationNode u => IsPureNumericExpr(u.Operand),
+        BinaryOperationNode b => IsPureNumericExpr(b.Left) && IsPureNumericExpr(b.Right),
+        VariableNode v => string.Equals(v.Name, "pi", StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(v.Name, "pi#", StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(v.Name, "e#", StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+
+    private static double? TryEvalConstantExponent(ExpressionNode node)
+    {
+        return node switch
+        {
+            NumberNode n => n.Value,
+            UnaryOperationNode u when u.Operator == UnaryOperator.Minus => -TryEvalConstantExponent(u.Operand),
+            UnaryOperationNode u when u.Operator == UnaryOperator.Plus => TryEvalConstantExponent(u.Operand),
+            BinaryOperationNode b when b.Operator == BinaryOperator.Divide =>
+                TryEvalConstantExponent(b.Left) is double a && TryEvalConstantExponent(b.Right) is double d && Math.Abs(d) > 1e-15
+                    ? a / d : null,
+            _ => null
+        };
+    }
+
+    private static DimensionVector? GetThermophysicalReturnDimension(string funcUpper, UnitSystemConfig us)
+    {
+        string massUnit = us.IsSI ? "kg" : "lbm";
+        string tempUnit = us.TemperatureUnit;
+        string pUnit = us.PressureUnit;
+        string eUnit = us.EnergyUnit;
+        string lenUnit = us.IsSI ? "m" : "ft";
+
+        string? unitStr = funcUpper switch
+        {
+            "ENTHALPY" or "H" or "INTENERGY" or "U" or "ENTHALPY_VAPORIZATION" => $"{eUnit}/{massUnit}",
+            "ENTROPY" or "S" or "CP" or "CV" or "SPECHEAT" => $"{eUnit}/{massUnit}-{(us.IsSI ? "K" : "R")}",
+            "PRESSURE" or "P" or "P_SAT" => pUnit,
+            "TEMPERATURE" or "T" or "T_SAT" or "DEWPOINT" or "WETBULB" => tempUnit,
+            "VOLUME" or "V" => $"{lenUnit}^3/{massUnit}",
+            "DENSITY" or "RHO" => $"{massUnit}/{lenUnit}^3",
+            "VISCOSITY" or "MU" => us.IsSI ? "Pa-s" : "lbm/ft-s",
+            "CONDUCTIVITY" or "K" => us.IsSI ? "W/m-K" : "Btu/hr-ft-R",
+            "SOUNDSPEED" => us.IsSI ? "m/s" : "ft/s",
+            "SURFACETENSION" => us.IsSI ? "N/m" : "lbf/ft",
+            "QUALITY" or "X" or "PRANDTL" or "RELHUM" or "HUMRAT" or "COMPRESSIBILITYFACTOR" => "-",
+            _ => null
+        };
+        return unitStr != null && DimensionalUnits.TryParse(unitStr, out var dv) ? dv : null;
     }
 
     public static string? ExtractUnitArgText(ExpressionNode arg)

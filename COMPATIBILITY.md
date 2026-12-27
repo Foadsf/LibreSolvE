@@ -140,6 +140,26 @@ L-stable Implicit BDF2 engines:
 
 ---
 
-## 9. License
+## 9. Canonical Dimensional Analysis, Auto-Units & Buckingham Pi Theorem
+
+- **Exact Rational Dimensions**: 7-SI base vector `[L, M, T, I, Theta, N, J]` with
+  exact rational exponents (`ExactRational`), supporting fractional powers (`SQRT`, `x^(2/3)`),
+  bidirectional forward + backward inference (`F = m * a` infers `a [m/s^2]`),
+  thermophysical property return units, transcendental argument checks, and
+  separate Dimensional Errors vs Unit Scale Warnings (with exact `CONVERT` ratio).
+- **Automatic Coherent-SI Unit Conversion (`{$UNITS auto}`, `$AutoUnits`, `--auto-units`)**:
+  Automatically converts mixed SI/Imperial/Celsius/Fahrenheit inputs to coherent SI,
+  solves explicit/implicit/ODE/PDE systems with zero manual `CONVERT()` calls, and
+  converts outputs back to each variable's requested display unit (`$VarInfo ... units='...'`).
+- **Exact Buckingham Pi Theorem (`{$BUCKINGHAM ...}`, `{$PI ...}`, `lse pi`)**:
+  Exact Gauss-Jordan RREF over Q (zero floating-point drift), automatic or explicit
+  repeating-variable basis selection, algebraic verification `dim(Pi_i) = 1`, automatic
+  recognition of 18+ canonical dimensionless groups (Re, Fr, Eu, C_D, We, St, Nu/Bi, Pr,
+  Pe, Ec, Fo, Ha, Pendulum, Sedov-Taylor, geometric ratios), and automatic SI numerical
+  evaluation + binding of `Pi_1..Pi_p` into `VariableStore`.
+
+---
+
+## 10. License
 
 **LGPL-3.0** (`LICENSE`).

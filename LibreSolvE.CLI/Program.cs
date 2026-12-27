@@ -20,7 +20,7 @@ public enum PlotFormat { SVG, PNG, PDF }
 
 internal static class Program
 {
-    private const string AppVersion = "1.1.0";
+    private const string AppVersion = "1.2.0";
 
     public static int Main(string[] args)
     {
@@ -41,6 +41,7 @@ internal static class Program
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
         if (cmd == "info") return RunInfo(args.Skip(1).ToArray());
         if (cmd == "bench") return RunBenchmark(args.Skip(1).ToArray());
+        if (cmd == "pi" || cmd == "buckingham") return RunBuckinghamPi(args.Skip(1).ToArray());
 
         return RunSolve(args);
     }
@@ -59,6 +60,7 @@ internal static class Program
         bool showBlocks = false;
         bool showFormatted = false;
         bool strictUnits = false;
+        bool autoUnits = false;
         var solverSettings = new SolverSettings();
 
         for (int i = 0; i < args.Length; i++)
@@ -78,6 +80,8 @@ internal static class Program
                     showFormatted = true; break;
                 case "--strict-units":
                     strictUnits = true; break;
+                case "--auto-units":
+                    autoUnits = true; break;
                 case "--plot-dir" when i + 1 < args.Length:
                     plotDir = args[++i]; break;
                 case "--export-csv" when i + 1 < args.Length:
@@ -146,7 +150,8 @@ internal static class Program
         {
             SolverSettings = solverSettings,
             BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)),
-            FailOnUnitMismatch = strictUnits
+            FailOnUnitMismatch = strictUnits,
+            AutoUnits = autoUnits
         };
 
         var result = LseEngine.Run(source, options);
@@ -235,6 +240,22 @@ internal static class Program
                     }),
                 blocks = result.SolveReport?.Blocks,
                 pdeInfo = result.PdeInfo,
+                autoUnitsApplied = result.AutoUnitsApplied,
+                buckinghamPi = result.BuckinghamPiResults.Select(pi => new
+                {
+                    rank = pi.DimensionalRank,
+                    repeating = pi.RepeatingVariables,
+                    functionalRelation = pi.FunctionalRelation,
+                    groups = pi.PiGroups.Select(g => new
+                    {
+                        g.Symbol,
+                        g.RecognizedName,
+                        g.Formula,
+                        g.UnicodeFormula,
+                        g.NumericalValue,
+                        g.IsVerifiedDimensionless
+                    })
+                }),
                 maxResidual = result.SolveReport?.MaxResidual ?? 0.0,
                 unitCheckConsistent = result.UnitReport?.IsConsistent ?? true,
                 unitIssues = result.UnitReport?.Issues,
@@ -339,15 +360,19 @@ internal static class Program
             AnsiConsole.Write(tbl);
         }
 
-        // Unit warnings
+        // Unit warnings & errors
         if (result.UnitReport != null && !result.UnitReport.IsConsistent)
         {
             var uTbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.Yellow);
-            uTbl.AddColumn("[yellow]Line[/]").AddColumn("[yellow]Dimensional Issue[/]");
+            uTbl.AddColumn("[yellow]Line[/]").AddColumn("[yellow]Severity[/]").AddColumn("[yellow]Dimensional Issue[/]");
             foreach (var iss in result.UnitReport.Issues)
-                uTbl.AddRow(iss.Line.ToString(), Markup.Escape(iss.Message));
+                uTbl.AddRow(iss.Line.ToString(), iss.Severity.ToString(), Markup.Escape(iss.Message));
             AnsiConsole.Write(uTbl);
         }
+
+        // Buckingham Pi Dimensional Analysis tables
+        foreach (var pi in result.BuckinghamPiResults)
+            RenderBuckinghamPi(pi);
 
         // Tarjan SCC Block Diagnostics
         if (showBlocks && result.SolveReport != null && result.SolveReport.Blocks.Count > 0)
@@ -403,6 +428,92 @@ internal static class Program
 
         if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
             AnsiConsole.MarkupLine($"[green]Saved {result.Plots.Count} SVG plot(s) to {Markup.Escape(plotDir)}[/]");
+    }
+
+    private static int RunBuckinghamPi(string[] args)
+    {
+        string? specText = null;
+        string? repeating = null;
+        bool jsonOut = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            if ((args[i] == "--repeating" || args[i] == "-r") && i + 1 < args.Length)
+                repeating = args[++i];
+            else if (args[i] == "--json")
+                jsonOut = true;
+            else if (!args[i].StartsWith('-') && specText == null)
+                specText = args[i];
+        }
+
+        if (string.IsNullOrWhiteSpace(specText))
+        {
+            Console.Error.WriteLine("Usage: lse pi \"F_D[N], rho[kg/m^3], V[m/s], D[m], mu[Pa-s], g[m/s^2]\" [--repeating rho,V,D] [--json]");
+            return 1;
+        }
+
+        try
+        {
+            var repList = string.IsNullOrWhiteSpace(repeating)
+                ? null
+                : repeating.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var pi = LibreSolvE.Core.Units.BuckinghamPiEngine.AnalyzeFromSpec(specText, repList);
+
+            if (jsonOut)
+            {
+                var payload = new
+                {
+                    variableCount = pi.VariableCount,
+                    dimensionalRank = pi.DimensionalRank,
+                    piGroupCount = pi.PiGroupCount,
+                    activeDimensions = pi.ActiveDimensions,
+                    repeatingVariables = pi.RepeatingVariables,
+                    functionalRelation = pi.FunctionalRelation,
+                    piGroups = pi.PiGroups.Select(g => new
+                    {
+                        g.Symbol,
+                        g.RecognizedName,
+                        g.Formula,
+                        g.UnicodeFormula,
+                        exponents = g.Exponents.ToDictionary(k => k.Key, k => k.Value.ToString()),
+                        g.NumericalValue,
+                        g.IsVerifiedDimensionless
+                    })
+                };
+                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+                return 0;
+            }
+
+            RenderBuckinghamPi(pi);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Error: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static void RenderBuckinghamPi(LibreSolvE.Core.Units.BuckinghamPiResult pi)
+    {
+        AnsiConsole.MarkupLine(
+            $"[bold magenta]Buckingham Π Theorem[/]  n={pi.VariableCount} variables, r={pi.DimensionalRank} independent dimensions " +
+            $"([cyan]{string.Join(", ", pi.ActiveDimensions)}[/]) => [bold green]p = {pi.PiGroupCount} dimensionless group(s)[/]");
+        AnsiConsole.MarkupLine($"  Repeating basis: [white]{Markup.Escape(string.Join(", ", pi.RepeatingVariables))}[/]");
+        AnsiConsole.MarkupLine($"  Relation: [bold cyan]{Markup.Escape(pi.FunctionalRelation)}[/]");
+
+        var pTbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.Magenta3);
+        pTbl.AddColumn("[bold magenta]Group[/]").AddColumn("[bold cyan]Exact Formula[/]").AddColumn("[bold green]Recognized Number[/]").AddColumn(new TableColumn("[bold yellow]SI Value[/]").RightAligned()).AddColumn("Check");
+        foreach (var g in pi.PiGroups)
+        {
+            pTbl.AddRow(
+                Markup.Escape(g.Symbol),
+                Markup.Escape(g.UnicodeFormula),
+                Markup.Escape(g.RecognizedName ?? "-"),
+                g.NumericalValue.HasValue ? g.NumericalValue.Value.ToString("G8", CultureInfo.InvariantCulture) : "-",
+                g.IsVerifiedDimensionless ? "[green]dim=1[/]" : "[red]FAIL[/]");
+        }
+        AnsiConsole.Write(pTbl);
     }
 
     private static int RunImportRis(string[] args)

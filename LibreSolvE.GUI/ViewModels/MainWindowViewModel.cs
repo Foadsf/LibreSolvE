@@ -131,7 +131,9 @@ public partial class MainWindowViewModel : ViewModelBase
         "$UnitSystem SI C kPa kJ mass",
         "PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)",
         "DIV_GRAD(k, T) = eps * sigma * (T^4 - T_inf^4)",
-        "-LAP(u) + u^2 - v = f1"
+        "-LAP(u) + u^2 - v = f1",
+        "{$UNITS auto}",
+        "{$PI F_D, rho, V, D, mu, g repeating=[rho, V, D]}"
     };
 
     private ExampleItem? _selectedExample;
@@ -209,6 +211,8 @@ public partial class MainWindowViewModel : ViewModelBase
         Examples.Add(new ExampleItem("1D Fin PDE (DUPLICATE Arrays)", "PDE / Arrays", null, FinPdeCode));
         Examples.Add(new ExampleItem("Burgers Nonlinear PDE (Cole-Hopf)", "Nonlinear PDE", null, BurgersPdeCode));
         Examples.Add(new ExampleItem("2D Coupled Nonlinear Elliptic PDE", "2D PDE System", null, Coupled2DPdeCode));
+        Examples.Add(new ExampleItem("Buckingham Pi: Pipe Flow & Drag", "Dimensional", null, BuckinghamPiCode));
+        Examples.Add(new ExampleItem("Auto-Units: Mixed SI / Imperial", "Auto Units", null, AutoUnitsCode));
         Examples.Add(new ExampleItem("Lorenz Chaotic Attractor (RK45)", "Coupled ODE", null, LorenzCode));
         Examples.Add(new ExampleItem("Psychrometrics HVAC Coil", "AirH2O", null, PsychroCode));
         Examples.Add(new ExampleItem("Heat Exchanger LMTD", "Heat Transfer", null, HxCode));
@@ -336,7 +340,24 @@ public partial class MainWindowViewModel : ViewModelBase
                     string uStr = res.UnitReport?.IsConsistent == false ? $" • ⚠ {res.UnitReport.Issues.Count} unit issue(s)" : " • Units OK";
                     KpiSummary = $"✓ Solved in {res.ElapsedMs:F2} ms • {blk} block(s) • Res {maxR:E2}{uStr}";
                     StatusText = KpiSummary;
-                    OutputText = $"[SOLVED in {res.ElapsedMs:F2} ms]\nUnit System: {res.UnitSystem}\nVariables: {res.Store?.GetAllVariableNames().Count() ?? 0}\nTarjan Blocks: {blk}\nMax Residual: {maxR:E3}\nIntegral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}";
+                    var outSb = new StringBuilder();
+                    outSb.AppendLine($"[SOLVED in {res.ElapsedMs:F2} ms]" + (res.AutoUnitsApplied ? "  [AUTO-UNITS SI]" : ""));
+                    outSb.AppendLine($"Unit System: {res.UnitSystem}");
+                    outSb.AppendLine($"Variables: {res.Store?.GetAllVariableNames().Count() ?? 0} | Tarjan Blocks: {blk} | Max Residual: {maxR:E3} | Integral Rows: {res.IntegralTable.Values.FirstOrDefault()?.Count ?? 0}");
+                    foreach (var pi in res.BuckinghamPiResults)
+                    {
+                        outSb.AppendLine($"\n=== BUCKINGHAM Π THEOREM (n={pi.VariableCount}, r={pi.DimensionalRank} => p={pi.PiGroupCount}) ===");
+                        outSb.AppendLine($"Active Dimensions: {string.Join(", ", pi.ActiveDimensions)}");
+                        outSb.AppendLine($"Repeating Basis:   {string.Join(", ", pi.RepeatingVariables)}");
+                        outSb.AppendLine($"Relation:          {pi.FunctionalRelation}");
+                        foreach (var g in pi.PiGroups)
+                        {
+                            string tag = g.RecognizedName != null ? $"  [{g.RecognizedName}]" : "";
+                            string val = g.NumericalValue.HasValue ? $" = {g.NumericalValue.Value:G8}" : "";
+                            outSb.AppendLine($"  {g.Symbol} = {g.UnicodeFormula}{val}{tag}");
+                        }
+                    }
+                    OutputText = outSb.ToString();
                 }
                 else
                 {
@@ -829,5 +850,41 @@ f2 = pi^2 * sin(pi * x) * sin(pi * y) + u_ex * v_ex
 -LAP(v) + u * v = f2
 
 {$BC boundary: u = 1, v = 1}
+";
+
+    private const string BuckinghamPiCode = @"
+{ Buckingham Pi Dimensional Analysis: Pipe Flow & Sphere Drag }
+DeltaP = 2500 [Pa]
+L = 10 [m]
+D = 0.05 [m]
+rho = 998 [kg/m^3]
+V = 2.5 [m/s]
+mu = 0.001 [Pa-s]
+eps = 0.00015 [m]
+
+{$BUCKINGHAM DeltaP, L, D, rho, V, mu, eps repeating=[rho, V, D]}
+";
+
+    private const string AutoUnitsCode = @"
+{ Automatic Coherent-SI Unit Conversion: Mixed SI + Imperial + Celsius }
+{$UNITS auto}
+
+m = 10 [lbm]
+v = 60 [mph]
+h = 50 [ft]
+g = 9.80665 [m/s^2]
+
+KE = 0.5 * m * v^2
+PE = m * g * h
+E_tot = KE + PE
+
+P = 2 [bar]
+Vol = 50 [L]
+T = 25 [C]
+R_air = 287.05 [J/kg-K]
+P * Vol = m_air * R_air * T
+
+$VarInfo E_tot units='kJ'
+$VarInfo m_air units='g'
 ";
 }

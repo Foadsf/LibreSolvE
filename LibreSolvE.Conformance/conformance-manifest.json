@@ -198,6 +198,16 @@
       "file": "034_2DNonlinearConductionRadiation_PureEES.lse",
       "expectSucceed": true,
       "expectedValues": { "Nx": 13.0, "Ny": 13.0, "T[1,7]": 650.0 }
+    },
+    {
+      "file": "035_BuckinghamPi_PipeFlowAndDrag.lse",
+      "expectSucceed": true,
+      "expectedValues": { "Pi_1": 0.4008016, "Pi_2": 200.0, "Pi_3": 124750.0, "Pi_4": 0.003 }
+    },
+    {
+      "file": "036_AutoUnits_MixedSI_Imperial.lse",
+      "expectSucceed": true,
+      "expectedValues": { "E_tot": 2.30957, "m_air": 116.8443 }
     }
   ]
 }

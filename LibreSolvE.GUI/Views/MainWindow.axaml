@@ -292,8 +292,8 @@
                         </ScrollViewer>
                     </TabItem>
 
-                    <!-- Tab 7: Units & Diagnostics -->
-                    <TabItem Header="Units">
+                    <!-- Tab 7: Units & Buckingham Pi -->
+                    <TabItem Header="Units &amp; Π">
                         <DockPanel Margin="4,6,4,2">
                             <TextBlock DockPanel.Dock="Top" Text="✓ All equations passed static dimensional homogeneity check."
                                        Foreground="#34D399" FontWeight="SemiBold" Margin="4,2,4,6"

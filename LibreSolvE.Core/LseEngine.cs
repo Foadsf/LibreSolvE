@@ -24,6 +24,7 @@ public sealed class LseRunOptions
     public string? BaseDirectory { get; set; }
     public LookupTableStore? LookupTables { get; set; }
     public bool FailOnUnitMismatch { get; set; }
+    public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
 }
 
@@ -40,6 +41,8 @@ public sealed class LseExecutionResult
     public SolveReport? SolveReport { get; set; }
     public UnitCheckReport? UnitReport { get; set; }
     public UnitSystemConfig UnitSystem { get; set; } = new();
+    public bool AutoUnitsApplied { get; set; }
+    public List<BuckinghamPiResult> BuckinghamPiResults { get; } = new();
     public Dictionary<string, List<double>> IntegralTable { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<PlotData> Plots { get; } = new();
     public List<string> FormattedEquations { get; } = new();
@@ -115,6 +118,25 @@ public static class LseEngine
             result.PdeInfo = pdeInfo;
             result.DiscretizedAst = pdeInfo != null ? execAst : null;
 
+            // Optional Automatic SI Unit Conversion Mode ({$UNITS auto}, $AutoUnits, or --auto-units)
+            bool autoUnits = options.AutoUnits || superset.AutoUnits ||
+                Regex.IsMatch(expandedSource, @"(?mi)^\s*\$AutoUnits\b");
+            Dictionary<string, string>? autoDisplayUnits = null;
+            if (autoUnits)
+            {
+                result.AutoUnitsApplied = true;
+                autoDisplayUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
+                foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
+                // Extract $VarInfo units='...' targets before converting literals to coherent SI
+                foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
+                {
+                    var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+                    if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
+                }
+                execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
+            }
+
             var settings = options.SolverSettings.Clone();
             if (superset.RequestedSolver.HasValue) settings.SolverType = superset.RequestedSolver.Value;
             if (pdeInfo?.RequestedOdeMethod.HasValue == true) settings.OdeMethod = pdeInfo.RequestedOdeMethod.Value;
@@ -126,7 +148,8 @@ public static class LseEngine
 
             var store = new VariableStore();
             var registry = new FunctionRegistry();
-            UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
+            if (!autoUnits)
+                UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
 
             if (options.Overrides != null)
                 foreach (var kvp in options.Overrides)
@@ -139,6 +162,31 @@ public static class LseEngine
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
 
+            // In AutoUnits mode, convert solved SI values back to each variable's requested display unit
+            if (autoUnits && ok && autoDisplayUnits != null)
+            {
+                ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, autoDisplayUnits);
+            }
+
+            // Execute any {$BUCKINGHAM ...} / {$PI ...} dimensional analysis directives
+            if (superset.BuckinghamSpecs.Count > 0)
+            {
+                foreach (var bSpec in superset.BuckinghamSpecs)
+                {
+                    var piRes = ExecuteBuckinghamDirective(bSpec, store, executor.LastUnitReport);
+                    result.BuckinghamPiResults.Add(piRes);
+                    // Bind computed Pi_1, Pi_2, ... into VariableStore when numeric values exist
+                    foreach (var grp in piRes.PiGroups)
+                    {
+                        if (grp.NumericalValue.HasValue && !store.HasVariable(grp.Symbol))
+                        {
+                            store.SetSolvedVariable(grp.Symbol, grp.NumericalValue.Value);
+                            store.SetUnit(grp.Symbol, "-");
+                        }
+                    }
+                }
+            }
+
             result.Store = store;
             result.SolveReport = executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
@@ -146,10 +194,10 @@ public static class LseEngine
             result.IntegralTable = executor.GetIntegralTableData();
             result.Plots.AddRange(executor.CreatedPlots);
 
-            if (options.FailOnUnitMismatch && result.UnitReport != null && !result.UnitReport.IsConsistent)
+            if (options.FailOnUnitMismatch && result.UnitReport != null && result.UnitReport.HasDimensionErrors)
             {
                 ok = false;
-                result.FailureMessage = string.Join("; ", result.UnitReport.Issues.Select(i => i.Message));
+                result.FailureMessage = string.Join("; ", result.UnitReport.Issues.Where(i => i.Severity == UnitIssueSeverity.Error).Select(i => i.Message));
             }
             else if (!ok)
             {
@@ -348,5 +396,214 @@ public static class LseEngine
         };
         res.OptimalDecisionVariables[decisionVar] = xOpt;
         return res;
+    }
+
+    // =========================================================================
+    // Automatic Coherent-SI Unit Conversion ({$UNITS auto} / $AutoUnits)
+    // =========================================================================
+
+    private static EesFileNode ConvertAstLiteralsToCoherentSI(
+        EesFileNode file,
+        Dictionary<string, string> targetDisplayUnits)
+    {
+        var copy = new EesFileNode();
+        copy.Functions.AddRange(file.Functions);
+        copy.Procedures.AddRange(file.Procedures);
+        copy.Subprograms.AddRange(file.Subprograms);
+
+        foreach (var stmt in file.Statements)
+            copy.Statements.Add(ConvertStmtToSI(stmt, targetDisplayUnits));
+
+        return copy;
+    }
+
+    private static StatementNode ConvertStmtToSI(StatementNode stmt, Dictionary<string, string> displayUnits)
+    {
+        switch (stmt)
+        {
+            case EquationNode eq:
+                // Record original literal unit as preferred display unit for simple assignments `x = 10 [lbm]`
+                if (eq.LeftHandSide is VariableNode lv)
+                {
+                    if (eq.RightHandSide is NumberNode rn && !string.IsNullOrWhiteSpace(rn.UnitAnnotation))
+                        displayUnits.TryAdd(lv.Name, rn.UnitAnnotation);
+                    else if (eq.RightHandSide is UnaryOperationNode u && u.Operand is NumberNode rn2 && !string.IsNullOrWhiteSpace(rn2.UnitAnnotation))
+                        displayUnits.TryAdd(lv.Name, rn2.UnitAnnotation);
+                }
+                return new EquationNode(ConvertExprToSI(eq.LeftHandSide), ConvertExprToSI(eq.RightHandSide)) { Line = eq.Line };
+
+            case DuplicateNode dup:
+                var body = dup.Body.Select(s => ConvertStmtToSI(s, displayUnits)).ToList();
+                return new DuplicateNode(dup.IndexVar, dup.Start, dup.End, body) { Line = dup.Line };
+
+            case CallStatementNode call:
+                return new CallStatementNode(
+                    call.TargetName,
+                    call.Inputs.Select(ConvertExprToSI).ToList(),
+                    call.Outputs.Select(ConvertExprToSI).ToList())
+                { Line = call.Line };
+
+            case DirectiveNode dir:
+                // Strip units='...' from $VarInfo during SI solve so UnitChecker checks coherent SI cleanly;
+                // ApplyAutoUnitsDisplayConversion converts to the requested display unit after solving.
+                if (dir.Text.TrimStart().StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase))
+                {
+                    string stripped = Regex.Replace(dir.Text, @"\bunits\s*=\s*'[^']*'", "", RegexOptions.IgnoreCase);
+                    return new DirectiveNode(stripped) { Line = dir.Line };
+                }
+                return dir;
+
+            default:
+                return stmt;
+        }
+    }
+
+    private static ExpressionNode ConvertExprToSI(ExpressionNode expr)
+    {
+        switch (expr)
+        {
+            case UnaryOperationNode u when u.Operator == UnaryOperator.Minus &&
+                                           u.Operand is NumberNode un &&
+                                           !string.IsNullOrWhiteSpace(un.UnitAnnotation) &&
+                                           DimensionalUnits.TryParse(un.UnitAnnotation, out var udv):
+            {
+                double siVal = udv.ToSI(-un.Value);
+                string siUnit = DimensionalUnits.FormatCanonicalUnit(
+                    new DimensionVector(udv.RL, udv.RM, udv.RT, udv.RI, udv.RTheta, udv.RN, udv.RJ, 1.0));
+                return new NumberNode(siVal, siUnit) { Line = u.Line };
+            }
+
+            case NumberNode n when !string.IsNullOrWhiteSpace(n.UnitAnnotation) &&
+                                   DimensionalUnits.TryParse(n.UnitAnnotation, out var dv):
+            {
+                double siVal = dv.ToSI(n.Value);
+                string siUnit = DimensionalUnits.FormatCanonicalUnit(
+                    new DimensionVector(dv.RL, dv.RM, dv.RT, dv.RI, dv.RTheta, dv.RN, dv.RJ, 1.0));
+                return new NumberNode(siVal, siUnit) { Line = n.Line };
+            }
+
+            case UnaryOperationNode u:
+                return new UnaryOperationNode(u.Operator, ConvertExprToSI(u.Operand)) { Line = u.Line };
+
+            case BinaryOperationNode b:
+                return new BinaryOperationNode(ConvertExprToSI(b.Left), b.Operator, ConvertExprToSI(b.Right)) { Line = b.Line };
+
+            case NamedArgNode na:
+                return new NamedArgNode(na.Name, ConvertExprToSI(na.Value)) { Line = na.Line };
+
+            case FunctionCallNode fn:
+                return new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(ConvertExprToSI).ToList()) { Line = fn.Line };
+
+            default:
+                return expr;
+        }
+    }
+
+    private static void ApplyAutoUnitsDisplayConversion(
+        VariableStore store,
+        UnitCheckReport? unitReport,
+        Dictionary<string, string> displayUnits)
+    {
+        foreach (var varName in store.GetAllVariableNames().ToList())
+        {
+            double siVal = store.GetVariable(varName);
+            if (!double.IsFinite(siVal)) continue;
+
+            if (displayUnits.TryGetValue(varName, out string? targetUnit) &&
+                DimensionalUnits.TryParse(targetUnit, out var targetDv))
+            {
+                // Verify dimensional compatibility before converting back to target display unit
+                if (unitReport != null &&
+                    unitReport.InferredDimensions.TryGetValue(varName, out var inferredDv) &&
+                    !inferredDv.HasSameDimensions(targetDv))
+                {
+                    unitReport.Issues.Add(new UnitCheckIssue(
+                        0, varName,
+                        $"Cannot convert '{varName}' from inferred [{inferredDv.FormatDimensions()}] to requested display unit [{targetUnit}] ([{targetDv.FormatDimensions()}]).",
+                        null,
+                        UnitIssueSeverity.Error));
+                    continue;
+                }
+
+                double displayVal = targetDv.FromSI(siVal);
+                if (store.IsUserExplicitlySet(varName))
+                    store.SetVariable(varName, displayVal);
+                else
+                    store.SetSolvedVariable(varName, displayVal);
+                store.SetUnit(varName, targetUnit);
+            }
+            else if (unitReport != null && unitReport.InferredUnits.TryGetValue(varName, out var canonicalSi))
+            {
+                store.SetUnit(varName, canonicalSi);
+            }
+        }
+    }
+
+    // =========================================================================
+    // Buckingham Pi Model Directive Executor ({$BUCKINGHAM ...} / {$PI ...})
+    // =========================================================================
+
+    private static BuckinghamPiResult ExecuteBuckinghamDirective(
+        BuckinghamDirectiveSpec spec,
+        VariableStore store,
+        UnitCheckReport? unitReport)
+    {
+        var items = new List<PhysicalQuantitySpec>();
+        // Split variable list outside brackets
+        int depth = 0, start = 0;
+        var tokens = new List<string>();
+        string raw = spec.RawVariablesSpec;
+        for (int i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] == '[') depth++;
+            else if (raw[i] == ']') depth = Math.Max(0, depth - 1);
+            else if (depth == 0 && (raw[i] == ',' || raw[i] == ';' || raw[i] == ' ' || raw[i] == '\t'))
+            {
+                if (i > start) tokens.Add(raw[start..i]);
+                start = i + 1;
+            }
+        }
+        if (start < raw.Length) tokens.Add(raw[start..]);
+
+        foreach (var tok in tokens)
+        {
+            string s = tok.Trim();
+            if (string.IsNullOrEmpty(s)) continue;
+
+            if (s.Contains('[') && s.Contains(']'))
+            {
+                var parsed = BuckinghamPiEngine.ParseQuantitySpecs(s);
+                foreach (var p in parsed)
+                {
+                    double? val = p.Value ?? (store.HasVariable(p.Name) ? store.GetVariable(p.Name) : null);
+                    items.Add(p with { Value = val });
+                }
+            }
+            else
+            {
+                // Resolve unit & dimension from VariableStore / UnitChecker
+                string unitStr = store.GetUnit(s);
+                DimensionVector dim;
+                if (!string.IsNullOrWhiteSpace(unitStr) && DimensionalUnits.TryParse(unitStr, out var parsedDv))
+                {
+                    dim = parsedDv;
+                }
+                else if (unitReport != null && unitReport.InferredDimensions.TryGetValue(s, out var infDv))
+                {
+                    dim = infDv;
+                    unitStr = DimensionalUnits.FormatCanonicalUnit(infDv);
+                }
+                else
+                {
+                    throw new InvalidOperationException(
+                        $"Variable '{s}' in {{$BUCKINGHAM}} has no known unit. Annotate it (e.g., '{s} = ... [m/s]' or '{s}[m/s]').");
+                }
+
+                double? val = store.HasVariable(s) ? store.GetVariable(s) : null;
+                items.Add(new PhysicalQuantitySpec(s, unitStr, dim, val));
+            }
+        }
+
+        return BuckinghamPiEngine.Analyze(items, spec.RepeatingVariables.Count > 0 ? spec.RepeatingVariables : null);
     }
 }

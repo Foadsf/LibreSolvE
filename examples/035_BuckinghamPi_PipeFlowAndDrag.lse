@@ -1,0 +1,16 @@
+{=============================================================================
+  Example 035: Canonical Buckingham Pi Theorem (Pipe Flow & Darcy-Weisbach)
+  Demonstrates exact rational nullspace extraction over Q, automatic named
+  dimensionless number recognition (Euler, Reynolds, L/D, eps/D), and
+  automatic numerical evaluation + binding of Pi_1..Pi_4 into VariableStore.
+=============================================================================}
+
+DeltaP = 2500 [Pa]
+L = 10 [m]
+D = 0.05 [m]
+rho = 998 [kg/m^3]
+V = 2.5 [m/s]
+mu = 0.001 [Pa-s]
+eps = 0.00015 [m]
+
+{$BUCKINGHAM DeltaP, L, D, rho, V, mu, eps repeating=[rho, V, D]}

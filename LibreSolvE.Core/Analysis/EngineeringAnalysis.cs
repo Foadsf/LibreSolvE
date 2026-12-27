@@ -145,12 +145,19 @@ public sealed class LookupTableStore
 // =============================================================================
 public sealed record ParametricSweepSpec(string Variable, double Start, double End, int Steps);
 
+public sealed record BuckinghamDirectiveSpec(
+    string RawVariablesSpec,
+    List<string> RepeatingVariables);
+
 public sealed class SupersetDirectives
 {
     public List<string> PlotCommands { get; } = new();
     public Dictionary<string, double> Guesses { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (double? Min, double? Max)> Bounds { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<ParametricSweepSpec> ParametricSweeps { get; } = new();
+    public List<BuckinghamDirectiveSpec> BuckinghamSpecs { get; } = new();
+    public Dictionary<string, string> DisplayUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool AutoUnits { get; set; }
     public SolverType? RequestedSolver { get; set; }
     public OdeIntegrationMethod? RequestedOdeMethod { get; set; }
     public double? RequestedTolerance { get; set; }
@@ -226,6 +233,34 @@ public static class SupersetDirectiveParser
                         };
                     }
                     break;
+
+                case "UNITS":
+                    if (Regex.IsMatch(args, @"\bauto\b", RegexOptions.IgnoreCase))
+                        result.AutoUnits = true;
+                    foreach (Match du in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_]*)\s*=\s*\[?([A-Za-z0-9_/\^\-\*\u00B0]+)\]?"))
+                    {
+                        string k = du.Groups[1].Value;
+                        if (string.Equals(k, "mode", StringComparison.OrdinalIgnoreCase)) continue;
+                        result.DisplayUnits[k] = du.Groups[2].Value;
+                    }
+                    break;
+
+                case "BUCKINGHAM":
+                case "PI":
+                {
+                    var repList = new List<string>();
+                    string varPart = args;
+                    var repM = Regex.Match(args, @"\brepeating\s*=\s*\[([^\]]+)\]", RegexOptions.IgnoreCase);
+                    if (repM.Success)
+                    {
+                        repList.AddRange(repM.Groups[1].Value
+                            .Split(new[] { ',', ';', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(s => s.Trim()));
+                        varPart = (args[..repM.Index] + " " + args[(repM.Index + repM.Length)..]).Trim();
+                    }
+                    result.BuckinghamSpecs.Add(new BuckinghamDirectiveSpec(varPart, repList));
+                    break;
+                }
             }
         }
         return result;

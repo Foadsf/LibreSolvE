@@ -215,6 +215,11 @@ jobs:
           echo "--- CLI valid 2D Coupled Nonlinear Elliptic PDE (450 unknowns, SparseNewton-RCM) ---"
           "$cli" -i examples/033_Coupled2DNonlinearEllipticPDE.lse -q
 
+          echo "--- CLI valid Buckingham Pi & Auto-Units ---"
+          "$cli" -i examples/035_BuckinghamPi_PipeFlowAndDrag.lse -q
+          "$cli" -i examples/036_AutoUnits_MixedSI_Imperial.lse -q
+          "$cli" pi "t[s], L[m], m[kg], g[m/s^2]" --json > /dev/null
+
           echo "--- CLI negative gate (must reject ':=' at main scope) ---"
           printf 'x := 1\n' > /tmp/invalid_ees_test.lse
           set +e

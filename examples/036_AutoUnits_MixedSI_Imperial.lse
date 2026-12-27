@@ -1,0 +1,26 @@
+{=============================================================================
+  Example 036: Automatic Coherent-SI Unit Conversion ({$UNITS auto})
+  Mixes Imperial (lbm, mph, ft), metric (bar, L, C), and SI (m/s^2, J/kg-K)
+  directly in explicit & implicit equations with ZERO manual CONVERT() calls.
+=============================================================================}
+
+{$UNITS auto}
+
+m = 10 [lbm]
+v = 60 [mph]
+h = 50 [ft]
+g = 9.80665 [m/s^2]
+
+KE = 0.5 * m * v^2
+PE = m * g * h
+E_tot = KE + PE
+
+{ Implicit ideal gas solve with bar, Liters, Celsius -> output in grams! }
+P = 2 [bar]
+Vol = 50 [L]
+T = 25 [C]
+R_air = 287.05 [J/kg-K]
+P * Vol = m_air * R_air * T
+
+$VarInfo E_tot units='kJ'
+$VarInfo m_air units='g'

@@ -191,8 +191,14 @@ public class StatementExecutor
             }
         }
 
-        // 7. Static dimensional-homogeneity check (Phase 4)
-        LastUnitReport = UnitChecker.Check(_allExpandedEquations, _variableStore.GetAllUnits());
+        // 7. Static bidirectional dimensional-homogeneity & scale check
+        LastUnitReport = UnitChecker.Check(_allExpandedEquations, _variableStore.GetAllUnits(), _functionRegistry.UnitSystem);
+        // Propagate inferred canonical units onto previously unannotated variables
+        foreach (var kvp in LastUnitReport.InferredUnits)
+        {
+            if (string.IsNullOrWhiteSpace(_variableStore.GetUnit(kvp.Key)) && !string.IsNullOrWhiteSpace(kvp.Value))
+                _variableStore.SetUnit(kvp.Key, kvp.Value);
+        }
 
         // 8. Expand SUBPROGRAM / MODULE calls into equations, and evaluate direct PROCEDURE calls where inputs are known
         ExpandSubprogramAndProcedureCalls();
