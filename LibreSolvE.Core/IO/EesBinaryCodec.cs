@@ -56,6 +56,7 @@ public sealed class EesDocument
     public double ChangeTolerance { get; set; } = 1e-9;
     public int MaxIterations { get; set; } = 100;
     public List<EesVariableInfo> Variables { get; } = new();
+    public Analysis.LookupTableStore EmbeddedLookupTables { get; } = new();
 
     /// <summary>
     /// Lossless preservation of original binary trailer sections (pre-variable metadata,
@@ -312,6 +313,7 @@ public static class EesBinaryCodec
                     int postLen = data.Length - postStart;
                     doc.RawPostVarTrailer = new byte[postLen];
                     Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
+                    TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.EmbeddedLookupTables);
                 }
 
                 for (int i = 0; i < varCount; i++)
@@ -742,4 +744,103 @@ public static class EesBinaryCodec
 
     private static string NormalizeLineEndings(string s)
         => s.Replace("\r\n", "\n").Replace("\r", "\n");
+
+    /// <summary>
+    /// Decodes embedded Lookup Tables and Parametric Tables stored in the post-variable
+    /// binary trailer of F-Chart .EES files (verified on Copper.ees, drag.ees, Nlinrg.ees, Solving_cycle.EES).
+    /// Layout:
+    ///   +0: uint32 nParamTables; if 0 -> +4: uint32 nLookupTables, tables start at +8; else tables start at +4.
+    ///   Each table block: +0 byte flag, +1 uint32 id, +5 uint32 hdrSize (899 = 0x383),
+    ///     +57 ShortString tableName, +(9 + hdrSize) uint16 nCols, uint16 nRows,
+    ///     then nCols column blocks each with 0x297-byte header (starting with ShortString colName\r[units]\n)
+    ///     followed by nRows * 10 bytes of x87 float80 cell values and an 8-byte separator.
+    /// </summary>
+    private static void TryExtractEmbeddedTables(byte[] tail, Analysis.LookupTableStore store)
+    {
+        if (tail.Length < 0x400) return;
+        try
+        {
+            uint nParam = BitConverter.ToUInt32(tail, 0);
+            int hdrSizeOff;
+            int totalTables;
+            if (nParam == 0)
+            {
+                uint nLookup = BitConverter.ToUInt32(tail, 4);
+                if (nLookup == 0 || nLookup > 32) return;
+                totalTables = (int)nLookup;
+                hdrSizeOff = 13; // +8 flag(1) + id(4) -> +13 uint32 hdrSize (899 = 0x383)
+            }
+            else if (nParam <= 16)
+            {
+                totalTables = (int)nParam;
+                hdrSizeOff = 9; // +4 flag(1) + id(4) -> +9 uint32 hdrSize (899 = 0x383)
+            }
+            else
+            {
+                return;
+            }
+
+            const int ColHeaderBytes = 0x296;
+
+            for (int t = 0; t < totalTables; t++)
+            {
+                if (hdrSizeOff + 60 >= tail.Length) break;
+                uint hdrSize = BitConverter.ToUInt32(tail, hdrSizeOff);
+                if (hdrSize < 100 || hdrSize > 4096) break;
+
+                string tblName = ReadShortString(tail, hdrSizeOff + 52, 40).Trim();
+                if (string.IsNullOrWhiteSpace(tblName)) tblName = $"Lookup {t + 1}";
+
+                int dimOff = hdrSizeOff + 4 + (int)hdrSize;
+                if (dimOff + 4 >= tail.Length) break;
+                ushort nCols = BitConverter.ToUInt16(tail, dimOff);
+                ushort nRows = BitConverter.ToUInt16(tail, dimOff + 2);
+                if (nCols == 0 || nCols > 100 || nRows == 0 || nRows > 50000) break;
+
+                int colOff = dimOff + 4;
+                var colNames = new List<string>(nCols);
+                var colData = new List<double[]>(nCols);
+                bool ok = true;
+
+                for (int c = 0; c < nCols; c++)
+                {
+                    if (colOff + ColHeaderBytes + nRows * 10 > tail.Length) { ok = false; break; }
+                    string rawHdr = ReadShortString(tail, colOff, 48);
+                    string colName = rawHdr.Split(new[] { '\r', '\n', '[' }, StringSplitOptions.RemoveEmptyEntries)
+                        .FirstOrDefault()?.Trim() ?? $"Col{c + 1}";
+                    if (string.IsNullOrWhiteSpace(colName)) colName = $"Col{c + 1}";
+                    colNames.Add(colName);
+
+                    int dataOff = colOff + ColHeaderBytes;
+                    var vals = new double[nRows];
+                    for (int r = 0; r < nRows; r++)
+                    {
+                        double v = ReadFloat80(tail, dataOff + r * 10);
+                        vals[r] = (double.IsFinite(v) && Math.Abs(v - (-9999.0)) > 1e-9 && Math.Abs(v) < 1e200) ? v : double.NaN;
+                    }
+                    colData.Add(vals);
+                    // After nRows * 10 float80 cell values, EES stores nRows 1-byte cell-status flags + 3 trailer bytes!
+                    colOff = dataOff + nRows * 11 + 3;
+                }
+
+                if (ok && colNames.Count == nCols)
+                {
+                    var tbl = new Analysis.LookupTable(tblName, colNames);
+                    for (int r = 0; r < nRows; r++)
+                    {
+                        var row = new double[nCols];
+                        for (int c = 0; c < nCols; c++) row[c] = colData[c][r];
+                        tbl.Rows.Add(row);
+                    }
+                    store.AddTable(tbl);
+                }
+
+                hdrSizeOff = colOff;
+            }
+        }
+        catch
+        {
+            // Older/variant trailer layouts fall back gracefully without failing file open
+        }
+    }
 }

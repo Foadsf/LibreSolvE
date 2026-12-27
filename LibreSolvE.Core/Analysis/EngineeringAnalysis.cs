@@ -22,6 +22,12 @@ public sealed class LookupTable
 
     public LookupTable(string name) => Name = name;
 
+    public LookupTable(string name, IEnumerable<string> columns)
+    {
+        Name = name;
+        Columns.AddRange(columns);
+    }
+
     public int GetColumnIndex(string colRef)
     {
         if (int.TryParse(colRef, out int oneBased) && oneBased >= 1 && oneBased <= Columns.Count)
@@ -38,6 +44,78 @@ public sealed class LookupTableStore
     private readonly Dictionary<string, LookupTable> _tables = new(StringComparer.OrdinalIgnoreCase);
 
     public void RegisterTable(LookupTable table) => _tables[table.Name] = table;
+    public void AddTable(LookupTable table) => _tables[table.Name] = table;
+    public bool HasTables => _tables.Count > 0;
+    public IReadOnlyCollection<LookupTable> GetAllTables() => _tables.Values;
+
+    public void SetCell(string tableName, double row1Based, string colRef, double value)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+        {
+            tbl = new LookupTable(tableName);
+            _tables[tableName] = tbl;
+        }
+        int colIdx;
+        if (int.TryParse(colRef, out int oneBased) && oneBased >= 1)
+        {
+            colIdx = oneBased - 1;
+            while (tbl.Columns.Count <= colIdx) tbl.Columns.Add($"Col{tbl.Columns.Count + 1}");
+        }
+        else
+        {
+            string clean = colRef.TrimStart('#');
+            colIdx = tbl.Columns.FindIndex(c => string.Equals(c, clean, StringComparison.OrdinalIgnoreCase));
+            if (colIdx < 0)
+            {
+                colIdx = tbl.Columns.Count;
+                tbl.Columns.Add(clean);
+            }
+        }
+        int rowIdx = Math.Max(0, (int)Math.Round(row1Based) - 1);
+        while (tbl.Rows.Count <= rowIdx)
+            tbl.Rows.Add(new double[tbl.Columns.Count]);
+        if (tbl.Rows[rowIdx].Length < tbl.Columns.Count)
+        {
+            var resized = new double[tbl.Columns.Count];
+            Array.Copy(tbl.Rows[rowIdx], resized, tbl.Rows[rowIdx].Length);
+            tbl.Rows[rowIdx] = resized;
+        }
+        tbl.Rows[rowIdx][colIdx] = value;
+    }
+
+    public double AggregateColumn(string tableName, string colRef, string op)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int col = tbl.GetColumnIndex(colRef);
+        var vals = tbl.Rows.Select(r => r[col]).Where(double.IsFinite).ToList();
+        if (vals.Count == 0) return 0.0;
+        return op switch
+        {
+            "SUM" => vals.Sum(),
+            "MIN" => vals.Min(),
+            "MAX" => vals.Max(),
+            "AVG" => vals.Average(),
+            _ => vals.Sum()
+        };
+    }
+
+    public double FindRowByValue(string tableName, string colRef, double targetVal)
+    {
+        if (!TryGetTable(tableName, out var tbl))
+            throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
+        int col = tbl.GetColumnIndex(colRef);
+        for (int i = 0; i < tbl.Rows.Count - 1; i++)
+        {
+            double y0 = tbl.Rows[i][col], y1 = tbl.Rows[i + 1][col];
+            if ((targetVal >= Math.Min(y0, y1)) && (targetVal <= Math.Max(y0, y1)))
+            {
+                double frac = Math.Abs(y1 - y0) > 1e-15 ? (targetVal - y0) / (y1 - y0) : 0.0;
+                return (i + 1) + frac;
+            }
+        }
+        return tbl.Rows.Count;
+    }
 
     public bool TryGetTable(string name, out LookupTable table)
     {
@@ -97,14 +175,29 @@ public sealed class LookupTableStore
         return tbl.Rows[i0][col] * (1.0 - frac) + tbl.Rows[i1][col] * frac;
     }
 
-    public double Interpolate(string tableName, string yCol, string xCol, double xVal, int order = 3)
+    public double Interpolate(string tableName, string yCol, string xCol, double xVal, int order = 3, int? startRow1Based = null, int? endRow1Based = null)
     {
         if (!TryGetTable(tableName, out var tbl))
             throw new KeyNotFoundException($"Lookup table '{tableName}' not found.");
         int xi = tbl.GetColumnIndex(xCol);
         int yi = tbl.GetColumnIndex(yCol);
-        var pts = tbl.Rows.Select(r => (X: r[xi], Y: r[yi])).OrderBy(p => p.X).ToList();
-        if (pts.Count < 2) throw new InvalidOperationException($"Table '{tableName}' needs at least 2 rows to interpolate.");
+        int r0 = startRow1Based.HasValue ? Math.Clamp(startRow1Based.Value - 1, 0, Math.Max(0, tbl.Rows.Count - 1)) : 0;
+        int r1 = endRow1Based.HasValue ? Math.Clamp(endRow1Based.Value - 1, r0, Math.Max(0, tbl.Rows.Count - 1)) : tbl.Rows.Count - 1;
+
+        var rawPts = new List<(double X, double Y)>();
+        for (int r = r0; r <= r1 && r < tbl.Rows.Count; r++)
+        {
+            double xv = tbl.Rows[r][xi], yv = tbl.Rows[r][yi];
+            if (double.IsFinite(xv) && double.IsFinite(yv))
+                rawPts.Add((xv, yv));
+        }
+        // Deduplicate identical X points (keep first) so Lagrange denominator is never zero
+        var pts = rawPts
+            .OrderBy(p => p.X)
+            .GroupBy(p => Math.Round(p.X, 12))
+            .Select(g => g.First())
+            .ToList();
+        if (pts.Count < 2) throw new InvalidOperationException($"Table '{tableName}' needs at least 2 distinct rows to interpolate.");
 
         int nPts = Math.Min(pts.Count, Math.Max(2, order + 1));
         int bestStart = 0;
@@ -131,11 +224,11 @@ public sealed class LookupTableStore
         return sum;
     }
 
-    public double Differentiate(string tableName, string yCol, string xCol, double xVal)
+    public double Differentiate(string tableName, string yCol, string xCol, double xVal, int? startRow1Based = null, int? endRow1Based = null)
     {
         double h = Math.Max(1e-6, 1e-5 * Math.Abs(xVal));
-        double yp = Interpolate(tableName, yCol, xCol, xVal + h, 3);
-        double ym = Interpolate(tableName, yCol, xCol, xVal - h, 3);
+        double yp = Interpolate(tableName, yCol, xCol, xVal + h, 3, startRow1Based, endRow1Based);
+        double ym = Interpolate(tableName, yCol, xCol, xVal - h, 3, startRow1Based, endRow1Based);
         return (yp - ym) / (2.0 * h);
     }
 }

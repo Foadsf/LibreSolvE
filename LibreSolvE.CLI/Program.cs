@@ -192,6 +192,7 @@ internal static class Program
         {
             SolverSettings = solverSettings,
             BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)),
+            LookupTables = loadedDoc.EmbeddedLookupTables.HasTables ? loadedDoc.EmbeddedLookupTables : null,
             FailOnUnitMismatch = strictUnits,
             AutoUnits = autoUnits,
             InitialUnitSystem = loadedDoc.IsBinarySource ? loadedDoc.UnitSystem : null

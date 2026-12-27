@@ -335,9 +335,10 @@ public class ExpressionEvaluatorVisitor
         if (IsSolidLiquidFunc(fnUpper) && funcCall.Arguments.Count >= 2)
             return EvaluateSolidLiquidCall(fnUpper, funcCall);
 
-        // 10. Lookup / Interpolate / Differentiate / NTableRuns / TableValue / NRows / LookupCellEmpty
+        // 10. Lookup / Interpolate / Differentiate / NTableRuns / TableValue / NRows / LookupCellEmpty / SumLookup
         if (fnUpper is "LOOKUP" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE"
-            or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL" or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY")
+            or "NTABLERUNS" or "LOOKUPROW" or "LOOKUPCOL" or "TABLEVALUE" or "NROWS" or "LOOKUPCELLEMPTY"
+            or "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
             return EvaluateLookupCall(fnUpper, funcCall);
 
         // 11. Built-in functions (expanding any ArrayRangeNode like MAX(err[1..M]) or SUM(X[1..N]))
@@ -430,6 +431,20 @@ public class ExpressionEvaluatorVisitor
         }
         if (fnUpper == "LOOKUPCELLEMPTY")
             return 0.0;
+        if (fnUpper is "SUMLOOKUP" or "MINLOOKUP" or "MAXLOOKUP" or "AVGLOOKUP")
+        {
+            string op = fnUpper[..3];
+            string tbl = funcCall.Arguments.Count >= 2 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup 1";
+            string col = funcCall.Arguments.Count >= 2 ? ExtractColumnRef(funcCall.Arguments[1]) : ExtractColumnRef(funcCall.Arguments[0]);
+            return LookupTables.AggregateColumn(tbl, col, op);
+        }
+        if (fnUpper == "LOOKUPROW" && funcCall.Arguments.Count >= 3)
+        {
+            string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
+            string col = ExtractColumnRef(funcCall.Arguments[1]);
+            double val = Evaluate(funcCall.Arguments[2]);
+            return LookupTables.FindRowByValue(tbl, col, val);
+        }
         if (fnUpper == "TABLEVALUE")
         {
             if (funcCall.Arguments.Count == 2)
@@ -448,24 +463,32 @@ public class ExpressionEvaluatorVisitor
         {
             int order = fnUpper == "INTERPOLATE1" ? 1 : fnUpper == "INTERPOLATE2" ? 2 : 3;
             bool deriv = fnUpper == "DIFFERENTIATE";
-            if (funcCall.Arguments.Count == 4 && funcCall.Arguments[3] is NamedArgNode na4)
+            if (funcCall.Arguments.Count >= 4 && funcCall.Arguments[3] is NamedArgNode na4)
             {
                 string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
-                string yCol = ExtractIdentifierOrString(funcCall.Arguments[1]);
-                string xCol = ExtractIdentifierOrString(funcCall.Arguments[2]);
+                string colA = ExtractIdentifierOrString(funcCall.Arguments[1]);
+                string colB = ExtractIdentifierOrString(funcCall.Arguments[2]);
                 double xVal = Evaluate(na4.Value);
+                // Canonical EES: Interpolate('Tbl', 'Col1', 'Col2', Col1=val [, StartRow, EndRow])
+                // The named argument specifies the independent X column; the OTHER column is the dependent Y column!
+                string xCol = string.Equals(na4.Name, colA, StringComparison.OrdinalIgnoreCase) ? colA : colB;
+                string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
+                int? rStart = funcCall.Arguments.Count >= 5 ? (int)Math.Round(Evaluate(funcCall.Arguments[4])) : null;
+                int? rEnd = funcCall.Arguments.Count >= 6 ? (int)Math.Round(Evaluate(funcCall.Arguments[5])) : null;
                 return deriv
-                    ? LookupTables.Differentiate(tbl, yCol, xCol, xVal)
-                    : LookupTables.Interpolate(tbl, yCol, xCol, xVal, order);
+                    ? LookupTables.Differentiate(tbl, yCol, xCol, xVal, rStart, rEnd)
+                    : LookupTables.Interpolate(tbl, yCol, xCol, xVal, order, rStart, rEnd);
             }
-            if (funcCall.Arguments.Count == 3 && funcCall.Arguments[2] is NamedArgNode na3)
+            if (funcCall.Arguments.Count >= 3 && funcCall.Arguments[2] is NamedArgNode na3)
             {
-                string yCol = ExtractIdentifierOrString(funcCall.Arguments[0]);
-                string xCol = ExtractIdentifierOrString(funcCall.Arguments[1]);
+                string colA = ExtractIdentifierOrString(funcCall.Arguments[0]);
+                string colB = ExtractIdentifierOrString(funcCall.Arguments[1]);
                 double xVal = Evaluate(na3.Value);
+                string xCol = string.Equals(na3.Name, colA, StringComparison.OrdinalIgnoreCase) ? colA : colB;
+                string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
                 return deriv
-                    ? LookupTables.Differentiate("Lookup", yCol, xCol, xVal)
-                    : LookupTables.Interpolate("Lookup", yCol, xCol, xVal, order);
+                    ? LookupTables.Differentiate("Lookup 1", yCol, xCol, xVal)
+                    : LookupTables.Interpolate("Lookup 1", yCol, xCol, xVal, order);
             }
         }
         throw new ArgumentException($"Invalid arguments to '{funcCall.FunctionName}'.");
@@ -741,7 +764,24 @@ public class ExpressionEvaluatorVisitor
                     break;
                 }
 
-                case LookupAssignNode:
+                case LookupAssignNode la:
+                {
+                    if (la.TargetCall.Arguments.Count >= 3)
+                    {
+                        string tbl = ExtractIdentifierOrString(la.TargetCall.Arguments[0]);
+                        double row = Evaluate(la.TargetCall.Arguments[1]);
+                        string col = ExtractColumnRef(la.TargetCall.Arguments[2]);
+                        LookupTables.SetCell(tbl, row, col, Evaluate(la.Value));
+                    }
+                    else if (la.TargetCall.Arguments.Count == 2)
+                    {
+                        double row = Evaluate(la.TargetCall.Arguments[0]);
+                        string col = ExtractColumnRef(la.TargetCall.Arguments[1]);
+                        LookupTables.SetCell("Lookup 1", row, col, Evaluate(la.Value));
+                    }
+                    pc++;
+                    break;
+                }
                 case PrintStatementNode:
                     pc++;
                     break;

@@ -30,6 +30,10 @@
         <KeyBinding Gesture="Ctrl+O" Command="{Binding OpenCommand}" />
         <KeyBinding Gesture="Ctrl+S" Command="{Binding SaveCommand}" />
         <KeyBinding Gesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
+        <KeyBinding Gesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
+        <KeyBinding Gesture="Ctrl+H" Command="{Binding ToggleFindBarCommand}" />
+        <KeyBinding Gesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
+        <KeyBinding Gesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
         <KeyBinding Gesture="Ctrl+G" Command="{Binding UpdateGuessesCommand}" />
         <KeyBinding Gesture="Ctrl+B" Command="{Binding ToggleSidebarCommand}" />
     </Window.KeyBindings>
@@ -85,6 +89,7 @@
                 <MenuItem Header="_Tables">
                     <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
                     <MenuItem Header="_Parametric Table" InputGesture="F3" Command="{Binding ShowParametricWindowCommand}" />
+                    <MenuItem Header="_Lookup Tables (EES / CSV)" Command="{Binding ShowLookupWindowCommand}" />
                     <MenuItem Header="_Integral Table" Command="{Binding ShowIntegralWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Plots">
@@ -95,10 +100,12 @@
                     <MenuItem Header="_Solution" InputGesture="F9" Command="{Binding ShowSolutionWindowCommand}" />
                     <MenuItem Header="_Arrays Table" InputGesture="F11" Command="{Binding ShowArraysWindowCommand}" />
                     <MenuItem Header="_Variable Info" InputGesture="F8" Command="{Binding ShowVariableInfoWindowCommand}" />
+                    <MenuItem Header="Live _Parameter Sliders" Command="{Binding ShowLiveSlidersCommand}" />
                     <MenuItem Header="_Formatted Equations" InputGesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
                     <MenuItem Header="_Residuals &amp; Blocks" InputGesture="F6" Command="{Binding ShowBlocksResidualsWindowCommand}" />
                     <MenuItem Header="_Plots" InputGesture="F12" Command="{Binding ShowPlotsWindowCommand}" />
                     <Separator />
+                    <MenuItem Header="Find &amp; _Replace" InputGesture="Ctrl+F" Command="{Binding ToggleFindBarCommand}" />
                     <MenuItem Header="Engineering _Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
                     <MenuItem Header="Fluid _Database &amp; Thermo" Command="{Binding ShowThermoWindowCommand}" />
                     <MenuItem Header="_Buckingham Pi Analyzer" Command="{Binding ShowPiWindowCommand}" />
@@ -326,11 +333,19 @@
                             </StackPanel>
 
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-                                <Button Classes="subtle" Content="fx Reference ▾" Padding="9,3" FontSize="11.5" ToolTip.Tip="Browse EES Functions, Thermo Properties &amp; Constants">
+                                <Button Classes="subtle" Content="fx Reference ▾" Padding="9,3" FontSize="11.5" ToolTip.Tip="Browse 130 Fluids, 53 Constants, Solid/Liquid &amp; Math Functions">
                                     <Button.Flyout>
                                         <Flyout Placement="BottomEdgeAlignedRight">
-                                            <DockPanel Width="360" Height="360">
-                                                <TextBox DockPanel.Dock="Top" Text="{Binding FuncSearchText}" Watermark="Search functions, thermo, constants..." Margin="0,0,0,8" FontSize="12" />
+                                            <DockPanel Width="420" Height="420">
+                                                <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="6" />
+                                                        <ColumnDefinition Width="135" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox Grid.Column="0" Text="{Binding FuncSearchText}" Watermark="Search 130 fluids, 53 constants, functions..." FontSize="12" />
+                                                    <ComboBox Grid.Column="2" ItemsSource="{Binding ReferenceCategories}" SelectedItem="{Binding SelectedRefCategory}" FontSize="11.5" />
+                                                </Grid>
                                                 <ScrollViewer>
                                                     <ItemsControl ItemsSource="{Binding FilteredFunctionRefs}">
                                                         <ItemsControl.ItemTemplate>
@@ -379,6 +394,24 @@
                             </StackPanel>
                         </DockPanel>
 
+                        <!-- Collapsible Find & Replace Bar (Ctrl+F / Ctrl+H) -->
+                        <Border DockPanel.Dock="Top"
+                                IsVisible="{Binding ShowFindBar}"
+                                Background="{DynamicResource CardAltBg}"
+                                BorderBrush="{DynamicResource BorderHairline}"
+                                BorderThickness="1"
+                                CornerRadius="7"
+                                Padding="8,5"
+                                Margin="0,0,0,8">
+                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBox Text="{Binding FindText}" Watermark="Find..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                <TextBox Text="{Binding ReplaceText}" Watermark="Replace with..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
+                                <Button Classes="subtle" Content="Replace All" Command="{Binding ReplaceAllCommand}" Padding="8,3" FontSize="11" Margin="0,0,8,0" />
+                                <TextBlock Text="{Binding FindCountText}" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <Button Classes="ghost" Content="✕" Command="{Binding ToggleFindBarCommand}" Padding="6,2" FontSize="11" />
+                            </WrapPanel>
+                        </Border>
+
                         <Border CornerRadius="8"
                                 BorderBrush="{DynamicResource BorderHairline}"
                                 BorderThickness="1"
@@ -397,7 +430,7 @@
                                         <TextBlock Text="{Binding EquationsVM.LineNumbersText}"
                                                    Foreground="{DynamicResource TextMuted}"
                                                    FontFamily="Cascadia Code,JetBrains Mono,Consolas,Monospace"
-                                                   FontSize="13"
+                                                   FontSize="{Binding EditorFontSize}"
                                                    TextAlignment="Right" />
                                     </Border>
                                     <TextBox Grid.Column="1"
@@ -409,7 +442,7 @@
                                              AcceptsTab="True"
                                              TextWrapping="NoWrap"
                                              FontFamily="Cascadia Code,JetBrains Mono,Consolas,Monospace"
-                                             FontSize="13"
+                                             FontSize="{Binding EditorFontSize}"
                                              Padding="10,10,14,10"
                                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                              ScrollViewer.VerticalScrollBarVisibility="Disabled" />
@@ -432,28 +465,29 @@
                         <!-- Tab 1: Solution & Variable Info (EES TVarInfoDlg + Solution Window) -->
                         <TabItem Header="Solution">
                             <DockPanel Margin="2,10,2,2">
-                                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                                    <Border DockPanel.Dock="Left" Background="{DynamicResource SegBg}" CornerRadius="8" Padding="3" Margin="0,0,10,0">
-                                        <StackPanel Orientation="Horizontal" Spacing="2">
-                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
-                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
-                                            <RadioButton Classes="seg" GroupName="SolSub" Content="Arrays (F11)" IsChecked="{Binding ShowArraysTable}" />
+                                <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Background="{DynamicResource SegBg}" CornerRadius="8" Padding="3">
+                                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Solution" IsChecked="{Binding ShowSolutionTable}" />
+                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Variable Info" IsChecked="{Binding ShowVariableInfo}" />
+                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Arrays (F11)" IsChecked="{Binding ShowArraysTable}" />
+                                                <RadioButton Classes="seg" GroupName="SolSub" Content="Live Sliders" IsChecked="{Binding ShowLiveSliders}" />
+                                            </StackPanel>
+                                        </Border>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
+                                            <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Update Guesses" ToolTip.Tip="Copy solved values to guess values" Command="{Binding UpdateGuessesCommand}" />
+                                            <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Guesses" Command="{Binding ResetGuessesCommand}" />
+                                            <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Limits" Command="{Binding ResetLimitsCommand}" />
+                                            <Button Classes="subtle" IsVisible="{Binding ShowSolutionTable}" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
                                         </StackPanel>
-                                    </Border>
-                                    <TextBox DockPanel.Dock="Left"
-                                             IsVisible="{Binding ShowSolutionTable}"
-                                             Width="195"
+                                    </DockPanel>
+                                    <TextBox IsVisible="{Binding ShowSolutionTable}"
                                              Watermark="Filter variables or units..."
                                              Text="{Binding SolutionVM.FilterText}"
                                              FontSize="12"
                                              CornerRadius="7" />
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
-                                        <Button Classes="subtle" IsVisible="{Binding ShowVariableInfo}" Content="Update Guesses" ToolTip.Tip="Copy solved values to guess values" Command="{Binding UpdateGuessesCommand}" />
-                                        <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Guesses" Command="{Binding ResetGuessesCommand}" />
-                                        <Button Classes="ghost" IsVisible="{Binding ShowVariableInfo}" Content="Reset Limits" Command="{Binding ResetLimitsCommand}" />
-                                        <Button Classes="subtle" IsVisible="{Binding ShowSolutionTable}" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
-                                    </StackPanel>
-                                </DockPanel>
+                                </StackPanel>
 
                                 <Grid>
                                     <!-- Subview A: Solution Table -->
@@ -598,6 +632,27 @@
                                                  Foreground="{DynamicResource TextPrimary}"
                                                  TextWrapping="NoWrap" />
                                     </ScrollViewer>
+
+                                    <!-- Subview D: Live Interactive Parameter Sliders (Exceeds EES static Diagram Window) -->
+                                    <ScrollViewer IsVisible="{Binding ShowLiveSliders}">
+                                        <StackPanel Spacing="8" Margin="4">
+                                            <TextBlock Text="Drag any input slider below to re-solve the model and update plots in real time."
+                                                       FontSize="11.5" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                            <ItemsControl ItemsSource="{Binding ParameterSliders}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:ParameterSliderItem">
+                                                        <Border Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,3">
+                                                            <DockPanel>
+                                                                <TextBlock DockPanel.Dock="Left" Text="{Binding Name}" Width="110" VerticalAlignment="Center" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" FontWeight="SemiBold" />
+                                                                <TextBlock DockPanel.Dock="Right" Text="{Binding ValueText}" Width="125" TextAlignment="Right" VerticalAlignment="Center" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" Foreground="{DynamicResource AccentSecondary}" />
+                                                                <Slider Minimum="{Binding Min}" Maximum="{Binding Max}" Value="{Binding Value}" Margin="10,0" VerticalAlignment="Center" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </ScrollViewer>
                                 </Grid>
                             </DockPanel>
                         </TabItem>
@@ -709,19 +764,23 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
 
-                                                <TextBlock Text="EQUATION RESIDUALS" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
+                                                <TextBlock Text="EQUATION RESIDUALS (F6)" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
                                                 <ItemsControl ItemsSource="{Binding ResidualRows}">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate x:DataType="vm:ResidualRowItem">
                                                             <Grid Margin="4,2">
                                                                 <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="44" />
-                                                                    <ColumnDefinition Width="90" />
+                                                                    <ColumnDefinition Width="42" />
+                                                                    <ColumnDefinition Width="42" />
+                                                                    <ColumnDefinition Width="82" />
+                                                                    <ColumnDefinition Width="72" />
                                                                     <ColumnDefinition Width="*" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Grid.Column="0" Text="{Binding Line, StringFormat='L{0}'}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="12" />
-                                                                <TextBlock Grid.Column="1" Text="{Binding Residual}" Foreground="{DynamicResource AccentSecondary}" FontFamily="Consolas,Monospace" FontSize="12" />
-                                                                <TextBlock Grid.Column="2" Text="{Binding Equation}" Foreground="{DynamicResource TextPrimary}" FontFamily="Consolas,Monospace" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Grid.Column="0" Text="{Binding Line, StringFormat='L{0}'}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                                <TextBlock Grid.Column="1" Text="{Binding BlockLabel}" Foreground="{DynamicResource AccentPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                                <TextBlock Grid.Column="2" Text="{Binding Residual}" Foreground="{DynamicResource AccentSecondary}" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                                <TextBlock Grid.Column="3" Text="{Binding RelResidual}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11" />
+                                                                <TextBlock Grid.Column="4" Text="{Binding Equation}" Foreground="{DynamicResource TextPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
                                                             </Grid>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
@@ -763,6 +822,7 @@
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Optimize" IsChecked="{Binding ShowOptAnalyze}" />
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Curve Fit" IsChecked="{Binding ShowCurveFitAnalyze}" />
                                         <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Uncertainty" IsChecked="{Binding ShowUncAnalyze}" />
+                                        <RadioButton Classes="seg" GroupName="AnalyzeSub" Content="Lookup Tables" IsChecked="{Binding ShowLookupAnalyze}" />
                                     </StackPanel>
                                 </Border>
 
@@ -856,6 +916,22 @@
                                         <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10" />
+                                    </DockPanel>
+
+                                    <!-- Embedded / Imported Lookup Tables (EES Lookup Table Window parity) -->
+                                    <DockPanel IsVisible="{Binding ShowLookupAnalyze}">
+                                        <Border DockPanel.Dock="Top" Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,10">
+                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="Table:" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <ComboBox ItemsSource="{Binding LookupTableNames}" SelectedItem="{Binding SelectedLookupTableName}" Width="180" FontSize="12" Margin="0,0,10,0" />
+                                                <Button Classes="subtle" Content="Import CSV/LKT..." Command="{Binding ImportLookupCsvCommand}" Margin="0,0,8,0" />
+                                                <Button Classes="accent" Content="Plot Table" Command="{Binding PlotLookupTableCommand}" />
+                                            </WrapPanel>
+                                        </Border>
+                                        <TextBox Text="{Binding LookupTableText}" IsReadOnly="True" AcceptsReturn="True"
+                                                 Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
+                                                 FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
                                     </DockPanel>
                                 </Grid>
                             </DockPanel>

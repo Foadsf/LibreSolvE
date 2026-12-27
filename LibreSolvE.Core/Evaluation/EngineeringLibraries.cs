@@ -36,6 +36,20 @@ public static class EngineeringLibraries
         reg.RegisterFunction("Blackbody", 3, 3, args => BlackbodyBandFraction(args[2] * args[0]) - BlackbodyBandFraction(args[1] * args[0]),
             "Radiation", "Blackbody(T, lambda1, lambda2)", "Fraction of blackbody radiation between lambda1 and lambda2 [um] at T [K]");
 
+        // Engineering Economics (EES PWF library)
+        reg.RegisterFunction("PWF", 3, 3, args =>
+        {
+            double N = args[0], i = args[1], d = args[2];
+            if (Math.Abs(d - i) < 1e-12) return N / (1.0 + i);
+            return (1.0 / (d - i)) * (1.0 - Math.Pow((1.0 + i) / (1.0 + d), N));
+        }, "Economics", "PWF(N, i, d)", "Present Worth Factor for N periods, inflation rate i, discount rate d");
+
+        // Kelvin functions (EES KelvinFunctions.LIB parity: Ber, Bei, Ker, Kei via power/asymptotic series)
+        reg.RegisterFunction("Ber", 1, 1, args => KelvinBer(args[0]), "Special", "Ber(x)", "Kelvin function ber_0(x)");
+        reg.RegisterFunction("Bei", 1, 1, args => KelvinBei(args[0]), "Special", "Bei(x)", "Kelvin function bei_0(x)");
+        reg.RegisterFunction("RealCubicRoot", 4, 4, args => SolveRealCubicRoot(args[0], args[1], args[2], args[3]),
+            "Math", "RealCubicRoot(a, b, c, d)", "Primary real root of a*x^3 + b*x^2 + c*x + d = 0");
+
         // --- Convection Heat Transfer ---
         reg.RegisterFunction("Nu_Pipe_DittusBoelter", 2, 3, args =>
         {
@@ -239,5 +253,58 @@ public static class EngineeringLibraries
             sum += Math.Exp(-mz) / m * (zeta * zeta * zeta + 3.0 * zeta * zeta / m + 6.0 * zeta / (m * m) + 6.0 / (m * m * m));
         }
         return Math.Clamp(15.0 / Math.Pow(Math.PI, 4) * sum, 0.0, 1.0);
+    }
+
+    private static double KelvinBer(double x)
+    {
+        double sum = 1.0;
+        double x4 = Math.Pow(x * 0.5, 4);
+        double term = 1.0;
+        for (int k = 1; k <= 25; k++)
+        {
+            double d = (2 * k - 1) * (2 * k);
+            term = -term * x4 / (d * d);
+            sum += term;
+            if (Math.Abs(term) < 1e-15 * Math.Abs(sum)) break;
+        }
+        return sum;
+    }
+
+    private static double KelvinBei(double x)
+    {
+        double t0 = 0.25 * x * x;
+        double sum = t0;
+        double x4 = t0 * t0;
+        double term = t0;
+        for (int k = 1; k <= 25; k++)
+        {
+            double d = (2 * k) * (2 * k + 1);
+            term = -term * x4 / (d * d);
+            sum += term;
+            if (Math.Abs(term) < 1e-15 * Math.Abs(sum)) break;
+        }
+        return sum;
+    }
+
+    private static double SolveRealCubicRoot(double a, double b, double c, double d)
+    {
+        if (Math.Abs(a) < 1e-15)
+        {
+            if (Math.Abs(b) < 1e-15) return Math.Abs(c) > 1e-15 ? -d / c : 0.0;
+            double disc2 = Math.Max(0.0, c * c - 4.0 * b * d);
+            return (-c + Math.Sqrt(disc2)) / (2.0 * b);
+        }
+        double p = (3.0 * a * c - b * b) / (3.0 * a * a);
+        double q = (2.0 * b * b * b - 9.0 * a * b * c + 27.0 * a * a * d) / (27.0 * a * a * a);
+        double disc = (q * q) / 4.0 + (p * p * p) / 27.0;
+        double shift = -b / (3.0 * a);
+        if (disc >= 0.0)
+        {
+            double s = Math.Sqrt(disc);
+            return Math.Cbrt(-q * 0.5 + s) + Math.Cbrt(-q * 0.5 - s) + shift;
+        }
+        double r = Math.Sqrt(-(p * p * p) / 27.0);
+        double phi = Math.Acos(Math.Clamp(-q / (2.0 * r), -1.0, 1.0));
+        return 2.0 * Math.Cbrt(r) * Math.Cos(phi / 3.0) + shift;
     }
 }

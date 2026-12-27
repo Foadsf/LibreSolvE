@@ -66,6 +66,7 @@ equation
 // --- Procedural Statements (inside FUNCTION and PROCEDURE bodies) ---
 procStatement
     : (label=NUMBER COLON)? procStmtBody
+    | label=NUMBER COLON SEMI*
     ;
 
 procStmtBody

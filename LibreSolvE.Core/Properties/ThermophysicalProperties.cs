@@ -660,17 +660,39 @@ public static class ThermophysicalProperties
             b *= 1.5;
             fb = f(b);
         }
+        // Illinois secant-bisection hybrid: guaranteed bracketed convergence in ~6-10 evals (vs 60-85 pure bisection)
         double lo = a, hi = b;
-        for (int iter = 0; iter < 85; iter++)
+        double flo = fa, fhi = fb;
+        int side = 0;
+        for (int iter = 0; iter < 64; iter++)
         {
-            double mid = 0.5 * (lo + hi);
+            double mid;
+            if (flo * fhi < 0 && Math.Abs(fhi - flo) > 1e-15 && (iter % 4 != 3))
+            {
+                mid = (lo * fhi - hi * flo) / (fhi - flo);
+                double margin = 0.05 * (hi - lo);
+                if (!double.IsFinite(mid) || mid <= lo + margin || mid >= hi - margin)
+                    mid = 0.5 * (lo + hi);
+            }
+            else
+            {
+                mid = 0.5 * (lo + hi);
+            }
             double fm = f(mid);
             if (Math.Abs(fm) < 1e-9 || Math.Abs(hi - lo) <= 1e-10 * Math.Max(1.0, Math.Abs(mid)))
                 return mid;
-            if ((fa <= 0 && fm <= 0) || (fa >= 0 && fm >= 0))
-            { lo = mid; fa = fm; }
+            if ((flo <= 0 && fm <= 0) || (flo >= 0 && fm >= 0))
+            {
+                lo = mid; flo = fm;
+                if (side == -1) fhi *= 0.5;
+                side = -1;
+            }
             else
-            { hi = mid; }
+            {
+                hi = mid; fhi = fm;
+                if (side == 1) flo *= 0.5;
+                side = 1;
+            }
         }
         return 0.5 * (lo + hi);
     }

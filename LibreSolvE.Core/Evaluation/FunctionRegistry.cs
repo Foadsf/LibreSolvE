@@ -221,6 +221,13 @@ public class FunctionRegistry
             return a[0] + r.NextDouble() * (a[1] - a[0]);
         }, "Math", "RANDOM(low, high [, seed])");
         RegisterFunction("CIS", 1, 1, a => Math.Cos(ToRad(a[0])), "Complex", "CIS(angle)");
+        RegisterFunction("REAL", 1, 1, a => a[0], "Complex", "REAL(z)");
+        RegisterFunction("IMAG", 1, 1, a => 0.0, "Complex", "IMAG(z)");
+        RegisterFunction("CONJ", 1, 1, a => a[0], "Complex", "CONJ(z)");
+        RegisterFunction("MAGNITUDE", 1, 2, a => a.Length == 2 ? Math.Sqrt(a[0] * a[0] + a[1] * a[1]) : Math.Abs(a[0]), "Complex", "MAGNITUDE(z)");
+        RegisterFunction("ANGLE", 1, 2, a => a.Length == 2 ? FromRad(Math.Atan2(a[1], a[0])) : (a[0] >= 0 ? 0.0 : FromRad(Math.PI)), "Complex", "ANGLE(z)");
+        RegisterFunction("ANGLERAD", 1, 2, a => a.Length == 2 ? Math.Atan2(a[1], a[0]) : (a[0] >= 0 ? 0.0 : Math.PI), "Complex", "ANGLERAD(z)");
+        RegisterFunction("RGB", 3, 3, a => Math.Clamp((int)Math.Round(a[0]), 0, 255) + 256.0 * Math.Clamp((int)Math.Round(a[1]), 0, 255) + 65536.0 * Math.Clamp((int)Math.Round(a[2]), 0, 255), "Diagram", "RGB(r, g, b)");
 
         // Placeholders for special evaluator-dispatched functions
         RegisterFunction("CONVERT", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."), "Units", "CONVERT('from', 'to')");

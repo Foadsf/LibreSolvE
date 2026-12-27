@@ -123,7 +123,7 @@ public static class LseEngine
             {
                 SolverSettings = options.SolverSettings.Clone(),
                 BaseDirectory = options.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
-                LookupTables = options.LookupTables,
+                LookupTables = options.LookupTables ?? (doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null),
                 FailOnUnitMismatch = options.FailOnUnitMismatch,
                 AutoUnits = options.AutoUnits,
                 Overrides = options.Overrides,
@@ -133,7 +133,8 @@ public static class LseEngine
             : new LseRunOptions
             {
                 BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)),
-                InitialUnitSystem = doc.IsBinarySource ? doc.UnitSystem : null
+                InitialUnitSystem = doc.IsBinarySource ? doc.UnitSystem : null,
+                LookupTables = doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null
             };
         if (doc.IsBinarySource)
             doc.ApplyToOptions(opts);
@@ -222,9 +223,33 @@ public static class LseEngine
             var executor = new StatementExecutor(store, registry, settings);
             if (options.LookupTables != null) executor.LookupTables = options.LookupTables;
 
-            executor.Execute(execAst, superset.PlotCommands);
-            bool solved = executor.SolveRemainingAlgebraicEquations();
-            bool ok = solved && !executor.HasErrors;
+            bool solved;
+            bool ok;
+            if (pp.ComplexModeRequested && !execAst.Statements.Any(s => s is DuplicateNode or CallStatementNode))
+            {
+                var eqs = execAst.Statements.OfType<EquationNode>().ToList();
+                // Apply any $UnitSystem directives first
+                foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
+                    if (dir.Text.TrimStart().StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
+                        registry.UnitSystem.ApplyDirective(dir.Text);
+                solved = ComplexEquationSolver.TrySolveComplexSystem(eqs, store, registry.UnitSystem, settings, out _, out string? cErr);
+                ok = solved;
+                if (!solved && !string.IsNullOrEmpty(cErr))
+                    result.FailureMessage = cErr;
+                result.SolveReport = new SolveReport
+                {
+                    Converged = solved,
+                    TotalEquations = eqs.Count,
+                    TotalUnknowns = eqs.Count,
+                    DiagnosticsMessage = cErr
+                };
+            }
+            else
+            {
+                executor.Execute(execAst, superset.PlotCommands);
+                solved = executor.SolveRemainingAlgebraicEquations();
+                ok = solved && !executor.HasErrors;
+            }
 
             // Execute post-solve $DoLast ... $EndDoLast block if present and primary solve converged
             if (ok && !string.IsNullOrWhiteSpace(pp.DoLastSource))
@@ -262,7 +287,7 @@ public static class LseEngine
             }
 
             result.Store = store;
-            result.SolveReport = executor.LastSolveReport;
+            result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
             result.IntegralTable = executor.GetIntegralTableData();
@@ -432,7 +457,7 @@ public static class LseEngine
                 ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, model.AutoDisplayUnits);
 
             result.Store = store;
-            result.SolveReport = executor.LastSolveReport;
+            result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
             result.SolveSucceeded = ok;

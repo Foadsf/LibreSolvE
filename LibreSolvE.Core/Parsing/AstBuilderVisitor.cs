@@ -149,6 +149,12 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
 
     public override AstNode VisitProcStatement([NotNull] EesParser.ProcStatementContext context)
     {
+        if (context.procStmtBody() == null)
+        {
+            // Bare label before END (e.g. `10:\nEnd` in EES iftest.ees)
+            int bareLbl = context.label != null && int.TryParse(context.label.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int l) ? l : 0;
+            return WithLine(new LabeledStatementNode(bareLbl, new DirectiveNode("{ label }")), context);
+        }
         var inner = (StatementNode)Visit(context.procStmtBody());
         if (context.label != null && int.TryParse(context.label.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int lbl))
         {

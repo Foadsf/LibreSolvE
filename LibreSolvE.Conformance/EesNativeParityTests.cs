@@ -412,4 +412,72 @@ y = T^2 + 2 * T - 5
         Assert.Equal(-2.0, tbl.Rows[0]["y"], 6);
         Assert.Equal(435.0, tbl.Rows[19]["y"], 6);
     }
+
+    [Fact]
+    public void ComplexMode_NonlinearComplexEquation_SolvesExactComplexRoot()
+    {
+        string code = @"
+$Complex On
+$UnitSystem SI mass C kPa kJ Deg
+z1 = 2 * CIS(60)
+z^2 + 4 = 0
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        // z1 = 2*cos(60) + 2i*sin(60) = 1 + 1.73205i
+        Assert.InRange(res.Store!.GetVariable("z1"), 0.999, 1.001);
+        Assert.Contains("1.73205i", res.Store.GetUnit("z1"));
+        // z = 0 +/- 2i
+        Assert.InRange(Math.Abs(res.Store.GetVariable("z")), 0.0, 1e-6);
+        Assert.Contains("2i", res.Store.GetUnit("z"));
+    }
+
+    [Fact]
+    public void Residuals_ParenthesizedUnits_And_KelvinEconomicsCubicLibraries_Work()
+    {
+        string code = @"
+P = 15 * Convert((lbm/ft^3)*(ft)/(s^2/ft), kPa)
+pw = PWF(10, 0.03, 0.08)
+b0 = Ber(1.0)
+bi0 = Bei(1.0)
+rc = RealCubicRoot(1, 0, 0, -27)
+x^2 + y = 10
+y - x = 2
+";
+        var res = LseEngine.Run(code);
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.True(res.Store!.GetVariable("P") > 0);
+        Assert.InRange(res.Store.GetVariable("pw"), 7.0, 8.0);
+        Assert.InRange(res.Store.GetVariable("b0"), 0.984, 0.985);
+        Assert.InRange(res.Store.GetVariable("bi0"), 0.249, 0.250);
+        Assert.InRange(res.Store.GetVariable("rc"), 2.9999, 3.0001);
+        Assert.NotNull(res.SolveReport);
+        Assert.True(res.SolveReport!.Residuals.Count >= 5);
+        Assert.All(res.SolveReport.Residuals, r => Assert.InRange(r.Residual, 0.0, 1e-6));
+    }
+
+    [Fact]
+    public void EmbeddedLookupTables_DecodeAndSolveOfficialCopperAndDragEesFiles()
+    {
+        if (string.IsNullOrWhiteSpace(OfficialEesExamplesDir) || !Directory.Exists(OfficialEesExamplesDir))
+            return;
+
+        var copperPath = Path.Combine(OfficialEesExamplesDir, "Copper.ees");
+        var copperDoc = EesBinaryCodec.ReadFile(copperPath);
+        Assert.True(copperDoc.EmbeddedLookupTables.HasTables, "Copper.ees should decode embedded Lookup 1 table");
+        Assert.True(copperDoc.EmbeddedLookupTables.TryGetTable("Lookup 1", out var tbl));
+        Assert.Equal(6, tbl.Rows.Count);
+        Assert.Equal(200.0, tbl.Rows[0][0], 6);
+        Assert.Equal(1200.0, tbl.Rows[5][0], 6);
+
+        var copperRes = LseEngine.RunFile(copperPath);
+        Assert.True(copperRes.Succeeded, $"Copper.ees failed: {copperRes.FailureMessage}");
+
+        var dragPath = Path.Combine(OfficialEesExamplesDir, "drag.ees");
+        var dragDoc = EesBinaryCodec.ReadFile(dragPath);
+        Assert.True(dragDoc.EmbeddedLookupTables.TryGetTable("Lookup 1", out var dTbl));
+        Assert.Equal(40, dTbl.Rows.Count);
+        var dragRes = LseEngine.RunFile(dragPath);
+        Assert.True(dragRes.Succeeded, $"drag.ees failed: {dragRes.FailureMessage}");
+    }
 }

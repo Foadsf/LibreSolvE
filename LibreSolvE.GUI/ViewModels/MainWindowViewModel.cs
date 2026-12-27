@@ -38,9 +38,32 @@ public class ScottPlotViewModel : ViewModelBase
 public sealed record ExampleItem(string Name, string Category, string? FilePath, string? EmbeddedCode);
 
 public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables, string FlowMeta = "");
-public sealed record ResidualRowItem(int Line, string Residual, string Equation);
+public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation);
 public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
 public sealed record FunctionRefItem(string Name, string Category, string Signature);
+
+public sealed class ParameterSliderItem : ViewModelBase
+{
+    public string Name { get; set; } = "";
+    public string Units { get; set; } = "";
+    public double Min { get; set; }
+    public double Max { get; set; }
+    private double _value;
+    public Action<string, double>? OnChanged { get; set; }
+    public double Value
+    {
+        get => _value;
+        set
+        {
+            if (SetProperty(ref _value, value))
+            {
+                OnPropertyChanged(nameof(ValueText));
+                OnChanged?.Invoke(Name, value);
+            }
+        }
+    }
+    public string ValueText => $"{_value:G6}" + (string.IsNullOrEmpty(Units) ? "" : $" [{Units}]");
+}
 
 public sealed class VariableInfoRowItem : ViewModelBase
 {
@@ -84,6 +107,47 @@ public partial class MainWindowViewModel : ViewModelBase
     public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
 
     private EesDocument? _loadedEesDocument;
+    private LookupTableStore _activeLookupTables = new();
+
+    // Find & Replace Bar + Editor Font Zoom
+    private bool _showFindBar;
+    public bool ShowFindBar { get => _showFindBar; set => SetProperty(ref _showFindBar, value); }
+    private string _findText = "";
+    public string FindText { get => _findText; set { if (SetProperty(ref _findText, value)) UpdateFindCount(); } }
+    private string _replaceText = "";
+    public string ReplaceText { get => _replaceText; set => SetProperty(ref _replaceText, value); }
+    private string _findCountText = "";
+    public string FindCountText { get => _findCountText; set => SetProperty(ref _findCountText, value); }
+    private double _editorFontSize = 13.0;
+    public double EditorFontSize { get => _editorFontSize; set => SetProperty(ref _editorFontSize, Math.Clamp(value, 9.5, 22.0)); }
+
+    // Reference Category Filter
+    public ObservableCollection<string> ReferenceCategories { get; } = new()
+    {
+        "All", "Math", "Trig", "Thermo Property", "Solid/Liquid Prop",
+        "Fluid Mechanics", "Heat Transfer", "Gas Dynamics", "Complex", "Constant", "Database"
+    };
+    private string _selectedRefCategory = "All";
+    public string SelectedRefCategory
+    {
+        get => _selectedRefCategory;
+        set { if (SetProperty(ref _selectedRefCategory, value)) ApplyFunctionFilter(); }
+    }
+
+    // Live Parameter Sliders (Interactive Diagram Controls)
+    public ObservableCollection<ParameterSliderItem> ParameterSliders { get; } = new();
+    private bool _suppressSliderSolve;
+
+    // Lookup Tables Viewer / Importer
+    public ObservableCollection<string> LookupTableNames { get; } = new();
+    private string? _selectedLookupTableName;
+    public string? SelectedLookupTableName
+    {
+        get => _selectedLookupTableName;
+        set { if (SetProperty(ref _selectedLookupTableName, value)) RefreshLookupTableText(); }
+    }
+    private string _lookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+    public string LookupTableText { get => _lookupTableText; set => SetProperty(ref _lookupTableText, value); }
 
     // Clean segmented sub-views (eliminates tab bloat while covering all EES windows)
     private bool _showSolutionTable = true;
@@ -92,6 +156,10 @@ public partial class MainWindowViewModel : ViewModelBase
     public bool ShowVariableInfo { get => _showVariableInfo; set => SetProperty(ref _showVariableInfo, value); }
     private bool _showArraysTable;
     public bool ShowArraysTable { get => _showArraysTable; set => SetProperty(ref _showArraysTable, value); }
+    private bool _showLiveSliders;
+    public bool ShowLiveSliders { get => _showLiveSliders; set => SetProperty(ref _showLiveSliders, value); }
+    private bool _showLookupAnalyze;
+    public bool ShowLookupAnalyze { get => _showLookupAnalyze; set => SetProperty(ref _showLookupAnalyze, value); }
 
     private string _arraysTableText = "Solve a model containing array variables (e.g., h[1..10], P[i], T[i]) to populate the Arrays Table (F11).";
     public string ArraysTableText { get => _arraysTableText; set => SetProperty(ref _arraysTableText, value); }
@@ -364,6 +432,14 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand ShowUncertaintyWindowCommand { get; }
     public ICommand ShowThermoWindowCommand { get; }
     public ICommand ShowPiWindowCommand { get; }
+    public ICommand ShowLookupWindowCommand { get; }
+    public ICommand ShowLiveSlidersCommand { get; }
+    public ICommand ToggleFindBarCommand { get; }
+    public ICommand ReplaceAllCommand { get; }
+    public ICommand ZoomInCommand { get; }
+    public ICommand ZoomOutCommand { get; }
+    public ICommand ImportLookupCsvCommand { get; }
+    public ICommand PlotLookupTableCommand { get; }
     public ICommand ExitCommand { get; }
 
     public MainWindowViewModel()
@@ -392,20 +468,28 @@ public partial class MainWindowViewModel : ViewModelBase
         ApplyUnitConfigCommand = new RelayCommand(ApplyUnitConfigAndSolve);
         RunCurveFitCommand = new RelayCommand(RunCurveFit);
         EvaluateCalculatorCommand = new RelayCommand(EvaluateCalculator);
-        ShowSolutionWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = true; ShowVariableInfo = false; ShowArraysTable = false; });
-        ShowVariableInfoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = true; ShowArraysTable = false; });
-        ShowArraysWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = true; });
+        ShowSolutionWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = true; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = false; });
+        ShowVariableInfoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = true; ShowArraysTable = false; ShowLiveSliders = false; });
+        ShowArraysWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = true; ShowLiveSliders = false; });
+        ShowLiveSlidersCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = true; });
         ShowPlotsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 1; });
         ShowFormattedWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = true; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = false; });
         ShowBlocksResidualsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = true; ShowIntegralMath = false; ShowCalculatorMath = false; });
         ShowIntegralWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = true; ShowCalculatorMath = false; });
         ShowCalculatorWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = true; });
-        ShowParametricWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = true; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; });
-        ShowOptimizeWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = true; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; });
-        ShowCurveFitWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = true; ShowUncAnalyze = false; });
-        ShowUncertaintyWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = true; });
+        ShowParametricWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = true; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
+        ShowOptimizeWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = true; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
+        ShowCurveFitWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = true; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
+        ShowUncertaintyWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = true; ShowLookupAnalyze = false; });
+        ShowLookupWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = true; });
         ShowThermoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = true; ShowThermoPi = false; });
         ShowPiWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = false; ShowThermoPi = true; });
+        ToggleFindBarCommand = new RelayCommand(() => { ShowFindBar = !ShowFindBar; if (ShowFindBar) UpdateFindCount(); });
+        ReplaceAllCommand = new RelayCommand(ExecuteReplaceAll);
+        ZoomInCommand = new RelayCommand(() => EditorFontSize += 1.0);
+        ZoomOutCommand = new RelayCommand(() => EditorFontSize -= 1.0);
+        ImportLookupCsvCommand = new AsyncRelayCommand(ImportLookupCsvAsync);
+        PlotLookupTableCommand = new RelayCommand(PlotSelectedLookupTable);
         ExitCommand = new RelayCommand(() =>
         {
             if (Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d)
@@ -599,6 +683,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             SolverSettings = BuildActiveSolverSettings(),
             BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath),
+            LookupTables = _activeLookupTables.HasTables ? _activeLookupTables : null,
             AutoUnits = AutoUnitsEnabled,
             InitialUnitSystem = BuildCustomUnitSystem()
         };
@@ -646,7 +731,10 @@ public partial class MainWindowViewModel : ViewModelBase
                             string.Join(", ", b.Variables.Take(10)), string.Join(" · ", metaParts)));
                     }
                     foreach (var er in res.SolveReport.Residuals)
-                        ResidualRows.Add(new ResidualRowItem(er.Line, er.Residual.ToString("E2"), er.Equation));
+                    {
+                        string blkLbl = er.BlockIndex >= 0 ? $"#{er.BlockIndex}" : "Exp";
+                        ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
+                    }
                 }
 
                 SyncVariableInfoRows(res.Store, opts.SolverSettings);
@@ -914,6 +1002,177 @@ public partial class MainWindowViewModel : ViewModelBase
             }
         }
         BuildArraysTableText(store);
+        SyncParameterSliders(store);
+    }
+
+    private void SyncParameterSliders(VariableStore store)
+    {
+        if (_suppressSliderSolve) return;
+        // Discover direct scalar constant assignments `Var = number` in the current Equations text
+        var src = EquationsVM.EquationText ?? "";
+        var rx = new System.Text.RegularExpressions.Regex(@"(?m)^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*([+\-]?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)\s*(?:\[[^\]]+\])?\s*(?:""[^""]*""|\{[^}]*\})?\s*;?\s*$");
+        var matches = rx.Matches(src);
+        var existing = ParameterSliders.ToDictionary(s => s.Name, StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        _suppressSliderSolve = true;
+        try
+        {
+            foreach (System.Text.RegularExpressions.Match m in matches)
+            {
+                string name = m.Groups[1].Value;
+                if (!seen.Add(name)) continue;
+                if (!double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val)) continue;
+                string unit = store.GetUnit(name);
+                double lo = Math.Abs(val) < 1e-9 ? -10.0 : (val > 0 ? val * 0.2 : val * 2.0);
+                double hi = Math.Abs(val) < 1e-9 ? 10.0 : (val > 0 ? val * 2.0 : val * 0.2);
+                if (lo > hi) (lo, hi) = (hi, lo);
+
+                if (existing.TryGetValue(name, out var item))
+                {
+                    item.Units = unit;
+                    if (Math.Abs(item.Value - val) > 1e-9) item.Value = val;
+                }
+                else if (ParameterSliders.Count < 16)
+                {
+                    ParameterSliders.Add(new ParameterSliderItem
+                    {
+                        Name = name,
+                        Units = unit,
+                        Min = lo,
+                        Max = hi,
+                        Value = val,
+                        OnChanged = OnParameterSliderChanged
+                    });
+                }
+            }
+            for (int i = ParameterSliders.Count - 1; i >= 0; i--)
+                if (!seen.Contains(ParameterSliders[i].Name)) ParameterSliders.RemoveAt(i);
+        }
+        finally
+        {
+            _suppressSliderSolve = false;
+        }
+    }
+
+    private void OnParameterSliderChanged(string varName, double newVal)
+    {
+        if (_suppressSliderSolve) return;
+        string src = EquationsVM.EquationText ?? "";
+        var rx = new System.Text.RegularExpressions.Regex($@"(?m)^(\s*{System.Text.RegularExpressions.Regex.Escape(varName)}\s*=\s*)([+\-]?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)");
+        string updated = rx.Replace(src, $"$1{newVal.ToString("G6", CultureInfo.InvariantCulture)}", 1);
+        if (updated != src)
+        {
+            _suppressSliderSolve = true;
+            try
+            {
+                EquationsVM.EquationText = updated;
+                RunFile();
+            }
+            finally
+            {
+                _suppressSliderSolve = false;
+            }
+        }
+    }
+
+    private void UpdateFindCount()
+    {
+        string q = _findText ?? "";
+        if (string.IsNullOrEmpty(q)) { FindCountText = ""; return; }
+        string src = EquationsVM.EquationText ?? "";
+        int count = 0, idx = 0;
+        while ((idx = src.IndexOf(q, idx, StringComparison.OrdinalIgnoreCase)) >= 0) { count++; idx += q.Length; }
+        FindCountText = count == 0 ? "0 matches" : $"{count} match(es)";
+    }
+
+    private void ExecuteReplaceAll()
+    {
+        string q = _findText ?? "";
+        if (string.IsNullOrEmpty(q)) return;
+        string src = EquationsVM.EquationText ?? "";
+        string updated = System.Text.RegularExpressions.Regex.Replace(
+            src, System.Text.RegularExpressions.Regex.Escape(q), _replaceText ?? "",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (updated != src)
+        {
+            EquationsVM.EquationText = updated;
+            UpdateFindCount();
+            StatusText = $"Replaced all occurrences of '{q}'.";
+        }
+    }
+
+    private void RefreshLookupTableList()
+    {
+        LookupTableNames.Clear();
+        foreach (var t in _activeLookupTables.GetAllTables())
+            LookupTableNames.Add(t.Name);
+        SelectedLookupTableName = LookupTableNames.FirstOrDefault();
+        RefreshLookupTableText();
+    }
+
+    private void RefreshLookupTableText()
+    {
+        if (string.IsNullOrEmpty(_selectedLookupTableName) || !_activeLookupTables.TryGetTable(_selectedLookupTableName, out var tbl))
+        {
+            LookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+            return;
+        }
+        var sb = new StringBuilder();
+        sb.AppendLine($"Table: {tbl.Name}  ({tbl.Rows.Count} rows x {tbl.Columns.Count} cols)");
+        sb.Append($"{"Row",5}");
+        foreach (var col in tbl.Columns) sb.Append($"  {col,14}");
+        sb.AppendLine();
+        sb.AppendLine(new string('-', 5 + tbl.Columns.Count * 16));
+        for (int r = 0; r < Math.Min(tbl.Rows.Count, 400); r++)
+        {
+            sb.Append($"{r + 1,5}");
+            for (int c = 0; c < tbl.Columns.Count; c++)
+                sb.Append($"  {tbl.Rows[r][c],14:G6}");
+            sb.AppendLine();
+        }
+        LookupTableText = sb.ToString();
+    }
+
+    private async Task ImportLookupCsvAsync()
+    {
+        if (_window == null) return;
+        var files = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Import Lookup Table (CSV / TSV / EES LKT)",
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("Lookup Table (*.csv, *.lkt, *.txt)") { Patterns = new[] { "*.csv", "*.lkt", "*.txt", "*.tsv" } }
+            }
+        });
+        if (files.Count == 0) return;
+        string? path = files[0].TryGetLocalPath();
+        if (string.IsNullOrEmpty(path)) return;
+        var tbl = LookupTableStore.LoadCsv(path);
+        _activeLookupTables.AddTable(tbl);
+        RefreshLookupTableList();
+        SelectedLookupTableName = tbl.Name;
+        StatusText = $"Imported Lookup Table '{tbl.Name}' ({tbl.Rows.Count} rows x {tbl.Columns.Count} cols).";
+    }
+
+    private void PlotSelectedLookupTable()
+    {
+        if (string.IsNullOrEmpty(_selectedLookupTableName) || !_activeLookupTables.TryGetTable(_selectedLookupTableName, out var tbl)) return;
+        if (tbl.Columns.Count < 2 || tbl.Rows.Count == 0) return;
+        double[] xs = tbl.Rows.Select(r => r[0]).ToArray();
+        double[] ys = tbl.Rows.Select(r => r[1]).ToArray();
+        var plt = new Plot();
+        var sp = plt.Add.Scatter(xs, ys);
+        sp.Color = ScottPlot.Color.FromHex("#2563EB");
+        sp.LineWidth = 2.0f;
+        sp.MarkerSize = 5.5f;
+        plt.Title($"Lookup Table: {tbl.Name}");
+        plt.XLabel(tbl.Columns[0]);
+        plt.YLabel(tbl.Columns[1]);
+        PlotViewModels.Insert(0, new ScottPlotViewModel { Title = tbl.Name, Plot = plt });
+        OnPropertyChanged(nameof(PlotsTabHeader));
+        SelectedTabIndex = 1;
     }
 
     private void BuildArraysTableText(VariableStore store)
@@ -1016,15 +1275,18 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         FilteredFunctionRefs.Clear();
         string q = (_funcSearchText ?? "").Trim();
+        string cat = _selectedRefCategory ?? "All";
         foreach (var item in _allFunctionRefs)
         {
-            if (string.IsNullOrEmpty(q)
+            bool catOk = cat == "All" || item.Category.Contains(cat, StringComparison.OrdinalIgnoreCase);
+            bool qOk = string.IsNullOrEmpty(q)
                 || item.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || item.Category.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || item.Signature.Contains(q, StringComparison.OrdinalIgnoreCase))
+                || item.Signature.Contains(q, StringComparison.OrdinalIgnoreCase);
+            if (catOk && qOk)
             {
                 FilteredFunctionRefs.Add(item);
-                if (FilteredFunctionRefs.Count >= 120) break;
+                if (FilteredFunctionRefs.Count >= 150) break;
             }
         }
     }
@@ -1034,6 +1296,10 @@ public partial class MainWindowViewModel : ViewModelBase
         _filePath = path;
         var doc = EesBinaryCodec.ReadFile(path);
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
+        _activeLookupTables = new LookupTableStore();
+        foreach (var tbl in doc.EmbeddedLookupTables.GetAllTables())
+            _activeLookupTables.AddTable(tbl);
+        RefreshLookupTableList();
         VariableInfoRows.Clear();
         if (doc.IsBinarySource)
         {

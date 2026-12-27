@@ -676,7 +676,7 @@ public static class DimensionalUnits
         result = DimensionVector.Dimensionless;
         part = part.Trim();
         if (part.StartsWith('(') && part.EndsWith(')') && IsBalancedParens(part[1..^1]))
-            part = part[1..^1].Trim();
+            return TryParse(part[1..^1], out result);
 
         var factors = SplitFactors(part);
         if (factors.Count == 0) return false;

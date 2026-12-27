@@ -26,7 +26,7 @@ public sealed record BlockDiagnostic(
     string? Warning = null,
     IReadOnlyList<int>? DependsOnBlocks = null);
 
-public sealed record EquationResidual(int Line, string Equation, double Residual);
+public sealed record EquationResidual(int Line, string Equation, double Residual, int BlockIndex = -1, double RelativeResidual = 0.0);
 
 public sealed class SolveReport
 {

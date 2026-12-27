@@ -250,12 +250,14 @@ public class StatementExecutor
         // Also re-check if any equations remain (for consistency verification)
         if (_algebraicEquations.Count == 0 && unknowns.Count == 0)
         {
-            LastSolveReport = new SolveReport { Converged = true, TotalEquations = 0, TotalUnknowns = 0 };
+            LastSolveReport = new SolveReport { Converged = true, TotalEquations = _allExpandedEquations.Count, TotalUnknowns = 0 };
+            PopulateAllEquationResiduals(LastSolveReport);
             return true;
         }
 
         var solver = new TarjanBlockSolver(_variableStore, _evaluator, _solverSettings);
         LastSolveReport = solver.Solve(_algebraicEquations, unknowns.OrderBy(u => u, StringComparer.OrdinalIgnoreCase).ToList(), CollectVars);
+        PopulateAllEquationResiduals(LastSolveReport);
 
         if (!LastSolveReport.Converged && !string.IsNullOrEmpty(LastSolveReport.DiagnosticsMessage))
             _executionErrors.Add(LastSolveReport.DiagnosticsMessage);
@@ -271,6 +273,37 @@ public class StatementExecutor
         }
 
         return LastSolveReport.Converged && !HasErrors;
+    }
+
+    private void PopulateAllEquationResiduals(SolveReport report)
+    {
+        report.Residuals.Clear();
+        var lineToBlock = new Dictionary<int, int>();
+        foreach (var b in report.Blocks)
+            foreach (int ln in b.EquationLines)
+                lineToBlock[ln] = b.BlockIndex;
+
+        double maxRes = 0.0;
+        foreach (var eq in _allExpandedEquations)
+        {
+            if (eq.LeftHandSide is VariableNode lv && lv.Name.EndsWith('$')) continue;
+            try
+            {
+                double lhs = _evaluator.Evaluate(eq.LeftHandSide);
+                double rhs = _evaluator.Evaluate(eq.RightHandSide);
+                double absRes = double.IsFinite(lhs) && double.IsFinite(rhs) ? Math.Abs(lhs - rhs) : double.NaN;
+                double scale = Math.Max(1.0, Math.Max(Math.Abs(lhs), Math.Abs(rhs)));
+                double relRes = double.IsFinite(absRes) ? absRes / scale : double.NaN;
+                if (double.IsFinite(absRes) && absRes > maxRes) maxRes = absRes;
+                int blk = lineToBlock.TryGetValue(eq.Line, out int bi) ? bi : -1;
+                report.Residuals.Add(new EquationResidual(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", absRes, blk, relRes));
+            }
+            catch
+            {
+                // Skip non-numeric or string equations
+            }
+        }
+        if (maxRes > report.MaxResidual) report.MaxResidual = maxRes;
     }
 
     // =========================================================================
