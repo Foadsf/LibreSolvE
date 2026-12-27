@@ -42,7 +42,11 @@ public sealed class CoupledOdeSolver
     private int[][] _stateToAffectedHelpers = Array.Empty<int[]>();
     private int[][] _stateToAffectedDerivs = Array.Empty<int[]>();
     private bool _hasImplicitHelpers;
+    private readonly IReadOnlySet<string> _constants;   // solved before the integration, not varying along it
     private SolverSettings? _implicitSettings;
+
+    /// <summary>The last point at which the algebraic equations could not be solved, for the error message.</summary>
+    public string? AlgebraicFailure { get; private set; }
 
     // $IntegralAutoStep parameters
     public bool VaryStepSize { get; set; } = true;
@@ -62,8 +66,10 @@ public sealed class CoupledOdeSolver
         SolverSettings solverSettings,
         List<IntegralStateSpec> states,
         List<EquationNode> helperEquations,
-        Func<ExpressionNode, HashSet<string>> collectVars)
+        Func<ExpressionNode, HashSet<string>> collectVars,
+        IReadOnlySet<string>? constants = null)
     {
+        _constants = constants ?? new HashSet<string>();
         _store = store;
         _evaluator = evaluator;
         _solverSettings = solverSettings;
@@ -139,7 +145,20 @@ public sealed class CoupledOdeSolver
         else if (fixedDt > 0 && mode != OdeIntegrationMethod.Rk45)
         {
             ActiveMethod = "RK4";
-            y = IntegrateFixedRk4(indVar, t0, t1, y, dir * Math.Abs(fixedDt), allTracked);
+            var start = (double[])y.Clone();
+            y = IntegrateFixedRk4(indVar, t0, t1, y, dir * Math.Abs(fixedDt), allTracked, out bool unstable);
+            if (unstable && mode == OdeIntegrationMethod.Auto)
+            {
+                // The step the model asks for is outside the stability limit of an explicit method. EES's implicit rule has none.
+                ActiveMethod = "BDF2-Sparse";
+                TimeHistory.Clear();
+                foreach (var column in Trajectory.Values) column.Clear();
+                _implicitSettings = null;
+                AlgebraicFailure = null;
+                EvaluateDerivatives(indVar, t0, start);
+                RecordPoint(indVar, t0, start, allTracked);
+                y = IntegrateImplicitBdf2(indVar, t0, t1, start, fixedDt, allTracked);
+            }
         }
         else
         {
@@ -168,7 +187,7 @@ public sealed class CoupledOdeSolver
         {
             foreach (var v in _collectVars(eq.LeftHandSide).Concat(_collectVars(eq.RightHandSide)))
             {
-                if (!stateVarSet.Contains(v) && !_store.IsExplicitlySet(v))
+                if (!stateVarSet.Contains(v) && !_store.IsExplicitlySet(v) && !_constants.Contains(v))
                     helperUnknowns.Add(v);
             }
         }
@@ -347,16 +366,19 @@ public sealed class CoupledOdeSolver
         return yCorr;
     }
 
-    private double[] IntegrateFixedRk4(string indVar, double t0, double t1, double[] y, double dt, HashSet<string> allTracked)
+    private double[] IntegrateFixedRk4(string indVar, double t0, double t1, double[] y, double dt, HashSet<string> allTracked, out bool unstable)
     {
         double dir = Math.Sign(t1 - t0);
         double t = t0;
-        int guard = 0;
+        int guard = 0, stiffSteps = 0;
+        unstable = false;
         while (dir * (t1 - t) > 1e-12 && ++guard <= 200_000)
         {
             if (dir * (t + dt - t1) > 0) dt = t1 - t;
-            y = StepRk4(indVar, t, y, dt);
+            y = StepRk4(indVar, t, y, dt, out double stiffness);
             t += dt;
+            stiffSteps = stiffness > 2.785 ? stiffSteps + 1 : 0;      // the real stability limit of RK4
+            if (stiffSteps >= 5 || y.Any(v => !double.IsFinite(v))) { unstable = true; return y; }
             EvaluateDerivatives(indVar, t, y);
             RecordPoint(indVar, t, y, allTracked);
         }
@@ -742,7 +764,7 @@ public sealed class CoupledOdeSolver
         return entries;
     }
 
-    private double[] StepRk4(string indVar, double t, double[] y, double dt)
+    private double[] StepRk4(string indVar, double t, double[] y, double dt, out double stiffness)
     {
         int n = y.Length;
         var k1 = EvaluateDerivatives(indVar, t, y);
@@ -755,6 +777,15 @@ public sealed class CoupledOdeSolver
         var y4 = new double[n];
         for (int i = 0; i < n; i++) y4[i] = y[i] + dt * k3[i];
         var k4 = EvaluateDerivatives(indVar, t + dt, y4);
+
+        // |k3 - k2| / |y3 - y2| estimates the largest eigenvalue in play.
+        double df = 0, dy = 0;
+        for (int i = 0; i < n; i++)
+        {
+            df += (k3[i] - k2[i]) * (k3[i] - k2[i]);
+            dy += (y3[i] - y2[i]) * (y3[i] - y2[i]);
+        }
+        stiffness = dy > 0 ? Math.Abs(dt) * Math.Sqrt(df / dy) : 0;
 
         var yNext = new double[n];
         for (int i = 0; i < n; i++)
@@ -820,6 +851,8 @@ public sealed class CoupledOdeSolver
             else
             {
                 // A step into a region without a solution is rejected by the step control.
+                AlgebraicFailure = $"at {indVar} = {t:G6} the algebraic equations do not solve: " + (report.DiagnosticsMessage
+                    ?? string.Join("; ", report.Blocks.Where(b => !b.Converged).Take(2).Select(b => $"{string.Join(", ", b.Variables.Take(6))} (line {string.Join(", ", b.EquationLines.Distinct().Take(6))}), residual {b.MaxResidual:G3}")));
                 return Enumerable.Repeat(double.NaN, _states.Count).ToArray();
             }
         }

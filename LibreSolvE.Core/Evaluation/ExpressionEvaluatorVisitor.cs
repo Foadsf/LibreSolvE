@@ -37,7 +37,7 @@ public class ExpressionEvaluatorVisitor
     public Dictionary<string, ProcedureDefNode> UserProcedures { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (int Calls, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Calls, string Arguments, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
     public LookupTableStore LookupTables { get; set; } = new();
     public string? BaseDirectory { get; set; }
 
@@ -750,21 +750,24 @@ public class ExpressionEvaluatorVisitor
         if (inputExprs.Count != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputExprs.Count}.");
 
-        // Honor EES $maxCalls directive (e.g. Beer.EES SetDiameters/SetPositions with Random())
+        // $MaxCalls=N: after N evaluations the results are frozen. The outputs of one call are read one by one, so equal
+        // arguments count once; this also makes them come from the same draw of Random().
         int maxCalls = 0;
         foreach (var st in proc.Body)
         {
             if (st is DirectiveNode dn)
             {
-                var m = System.Text.RegularExpressions.Regex.Match(dn.Text, @"^\$maxCalls\s+(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var m = System.Text.RegularExpressions.Regex.Match(dn.Text, @"^\$maxCalls\s*=?\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                 if (m.Success && int.TryParse(m.Groups[1].Value, out int mc) && mc > 0)
                     maxCalls = mc;
             }
         }
-        if (maxCalls > 0 && _procMaxCallsCache.TryGetValue(proc.Name, out var entry) && entry.Calls >= 1)
+        string callKey = "";
+        if (maxCalls > 0)
         {
-            // Return cached store so stochastic procedures (Random) remain smooth & deterministic across ODE/Newton steps
-            return entry.CachedStore;
+            callKey = string.Join("|", inputExprs.Select((e, i) => proc.Inputs[i].EndsWith('$') ? EvaluateString(e) : Evaluate(e).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+            if (_procMaxCallsCache.TryGetValue(proc.Name, out var entry) && (entry.Calls >= maxCalls || entry.Arguments == callKey))
+                return entry.CachedStore;
         }
 
         var localStore = _variableStore.NewScope();
@@ -780,7 +783,7 @@ public class ExpressionEvaluatorVisitor
         if (maxCalls > 0)
         {
             int prev = _procMaxCallsCache.TryGetValue(proc.Name, out var e) ? e.Calls : 0;
-            _procMaxCallsCache[proc.Name] = (prev + 1, localStore);
+            _procMaxCallsCache[proc.Name] = (prev + 1, callKey, localStore);
         }
         return localStore;
     }

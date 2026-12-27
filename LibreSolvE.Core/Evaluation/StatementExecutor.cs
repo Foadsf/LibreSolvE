@@ -255,7 +255,7 @@ public class StatementExecutor
         if (_integralSpecs.Count > 0)
         {
             for (int i = 0; i < _integralSpecs.Count; i++) _integralSpecs[i] = _integralSpecs[i] with { IntegralCall = NestInnerIntegrals(_integralSpecs[i].IntegralCall) };
-            if (_innerIntegrals.Count > 0) AssignInnerHelpers();
+            foreach (var inner in _innerIntegrals.ToList()) AssignInnerHelpers(inner);
 
             // An undefined coefficient must stop the run here: the integrator would read its guess value.
             if (!CloseOpenSystem(includeIntegrals: true)) return;
@@ -263,6 +263,8 @@ public class StatementExecutor
             var fixedVariables = _integralSpecs.Select(s => s.IntegralCall.Arguments.ElementAtOrDefault(1)).OfType<VariableNode>().Select(v => v.Name)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Where(_variableStore.IsUserExplicitlySet).ToDictionary(v => v, _variableStore.GetVariable);
             SolveStandaloneEquationsBeforeOde();
+            MakeOpenIntegralsAlgebraic();
+            if (_integralSpecs.Count == 0) { ProcessPlotCommands(); return; }
             ExecuteCoupledOdeIntegration();
             foreach (var (name, value) in fixedVariables)
             {
@@ -1010,8 +1012,10 @@ public class StatementExecutor
                 .Where(v => ExternalInputSource(v) != null && !v.IsStringVariable && unknowns.Contains(v.Name) && v.SolvedValue is { } x && double.IsFinite(x) && Math.Abs(x) < 1e50)
                 .Select(v => new InputBinding(v.Name, v.SolvedValue!.Value, ExternalInputSource(v)!)));
 
+        // EES marks computed constants like inputs, so variables with an equation of their own come last.
+        var defined = new HashSet<string>(_algebraicEquations.Select(e => e.LeftHandSide).OfType<VariableNode>().Select(v => v.Name), StringComparer.OrdinalIgnoreCase);
         var bound = new List<InputBinding>();
-        foreach (var c in candidates.DistinctBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
+        foreach (var c in candidates.OrderBy(c => defined.Contains(c.Name)).DistinctBy(c => c.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (unknowns.Count <= eqs.Count) break;
             unknowns.Remove(c.Name);
@@ -1287,6 +1291,21 @@ public class StatementExecutor
             }
         }
 
+        // Variables settled before the integration do not vary along it; neither do the equations between them.
+        var constants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool Settled(string v) => !indVars.Contains(v) && !depVars.Contains(v) && (_variableStore.IsExplicitlySet(v) || constants.Contains(v) || IsStringVarName(v));
+        for (bool more = true; more;)
+        {
+            more = false;
+            foreach (var eq in _algebraicEquations)
+            {
+                var open = CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Where(v => !Settled(v)).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+                if (open.Count == 1 && !indVars.Contains(open[0]) && !depVars.Contains(open[0]) && _variableStore.IsSolvedSet(open[0]))
+                    more |= constants.Add(open[0]);
+            }
+        }
+        helperIdx.RemoveWhere(i => CollectVars(_algebraicEquations[i].LeftHandSide).Concat(CollectVars(_algebraicEquations[i].RightHandSide)).All(Settled));
+
         var helperEqs = new List<EquationNode>();
         for (int i = _algebraicEquations.Count - 1; i >= 0; i--)
         {
@@ -1298,7 +1317,7 @@ public class StatementExecutor
         }
         _odeHelperEquations.AddRange(helperEqs);
 
-        var odeSolver = new CoupledOdeSolver(_variableStore, _evaluator, _solverSettings, stateSpecs, helperEqs, CollectVars)
+        var odeSolver = new CoupledOdeSolver(_variableStore, _evaluator, _solverSettings, stateSpecs, helperEqs, CollectVars, constants)
         {
             VaryStepSize = _varyStepSize,
             MinSteps = _minSteps,
@@ -1312,7 +1331,13 @@ public class StatementExecutor
         foreach (var eq in helperEqs)
             if (eq.LeftHandSide is VariableNode lv) tracked.Add(lv.Name);
 
-        odeSolver.Solve(tracked.ToList());
+        try { odeSolver.Solve(tracked.ToList()); }
+        catch (InvalidOperationException ex) when (odeSolver.AlgebraicFailure != null)
+        {
+            throw new InvalidOperationException($"{ex.Message.TrimEnd('.')}; {odeSolver.AlgebraicFailure}.", ex);
+        }
+        if (stateSpecs.Any(st => !double.IsFinite(_variableStore.GetVariable(st.DependentVar))))
+            throw new InvalidOperationException($"The integration over {stateSpecs[0].IndependentVar} broke down{(odeSolver.AlgebraicFailure is { } why ? $"; {why}" : "")}.");
 
         string mainIndVar = string.IsNullOrEmpty(_integralTableIndVar) ? stateSpecs[0].IndependentVar : _integralTableIndVar;
         double outStep = _integralTableOutputStep;
@@ -1470,40 +1495,82 @@ public class StatementExecutor
         return new FunctionCallNode(outer.FunctionName, outer.Arguments.Skip(1).Prepend(integrand).ToList()) { Line = outer.Line };
     }
 
-    /// <summary>Gives each inner integral the equations that depend on its variable; the outer system does not contain them.</summary>
-    private void AssignInnerHelpers()
+    /// <summary>
+    /// An integral whose limits, start value or result are not known beforehand (find a with L = Integral(x^2, x, 0, a)) becomes a
+    /// function in the algebraic system, which then finds the unknowns. This works for plain quadratures; where the integrand depends
+    /// on the integral itself, the unknowns are reported instead of guessed.
+    /// </summary>
+    private void MakeOpenIntegralsAlgebraic()
     {
-        foreach (var inner in _innerIntegrals)
+        var states = new HashSet<string>(_integralSpecs.Select(s => s.DepVar), StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < _integralSpecs.Count; i++)
         {
-            var varying = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { inner.Variable };
+            var (depVar, call, offset, line) = _integralSpecs[i];
+            if (call.Arguments.Count < 4 || call.Arguments[1] is not VariableNode variable) continue;
+            var open = CollectVars(call.Arguments[2]);
+            open.UnionWith(CollectVars(call.Arguments[3]));
+            if (offset != null) open.UnionWith(CollectVars(offset));
+            open.RemoveWhere(v => IsKnown(v) || IsStringVarName(v));
+            bool resultKnown = _variableStore.IsUserExplicitlySet(depVar);
+            if (open.Count == 0 && !resultKnown) continue;
+
+            var reached = CollectVars(call.Arguments[0]);
             for (bool grew = true; grew;)
             {
                 grew = false;
-                for (int i = 0; i < _algebraicEquations.Count; i++)
-                {
-                    var eq = _algebraicEquations[i];
-                    if (!CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Any(varying.Contains)) continue;
-                    if (eq.LeftHandSide is not VariableNode defined || CollectVars(eq.RightHandSide).Contains(defined.Name))
-                        throw new InvalidOperationException($"Line {eq.Line}: equations that depend on {inner.Variable}, the variable of an inner Integral(), must define their variable explicitly.");
-                    inner.Helpers.Add(eq);
-                    varying.Add(defined.Name);
-                    _algebraicEquations.RemoveAt(i--);
-                    grew = true;
-                }
+                foreach (var eq in _algebraicEquations)
+                    if (eq.LeftHandSide is VariableNode lv && reached.Contains(lv.Name))
+                        foreach (var v in CollectVars(eq.RightHandSide)) grew |= reached.Add(v);
             }
-            // Order them so that each one follows those it uses.
-            var ordered = new List<EquationNode>();
-            var open = new HashSet<string>(inner.Helpers.Select(h => ((VariableNode)h.LeftHandSide).Name), StringComparer.OrdinalIgnoreCase);
-            while (inner.Helpers.Count > 0)
-            {
-                int k = inner.Helpers.FindIndex(h => !CollectVars(h.RightHandSide).Any(open.Contains));
-                if (k < 0) throw new InvalidOperationException($"The equations inside the integral over {inner.Variable} depend on each other in a circle.");
-                open.Remove(((VariableNode)inner.Helpers[k].LeftHandSide).Name);
-                ordered.Add(inner.Helpers[k]);
-                inner.Helpers.RemoveAt(k);
-            }
-            inner.Helpers.AddRange(ordered);
+            if (reached.Overlaps(states))
+                throw new InvalidOperationException(open.Count > 0
+                    ? $"Line {line}: the integral over {variable.Name} needs {string.Join(", ", open)}, which cannot be determined before the integration."
+                    : $"Line {line}: {depVar} is fixed by another equation and also by the integral over {variable.Name}.");
+
+            _innerIntegrals.Add(new InnerIntegral(call.Arguments[0], variable.Name, new List<EquationNode>()));
+            AssignInnerHelpers(_innerIntegrals[^1]);
+            var args = new List<ExpressionNode> { new NumberNode(_innerIntegrals.Count - 1) };
+            args.AddRange(call.Arguments.Skip(2));
+            ExpressionNode value = new FunctionCallNode(InnerIntegralFunction, args) { Line = line };
+            if (offset != null) value = new BinaryOperationNode(offset, BinaryOperator.Add, value) { Line = line };
+            var equation = new EquationNode(new VariableNode(depVar) { Line = line }, value) { Line = line };
+            _algebraicEquations.Add(equation);
+            _allExpandedEquations.Add(equation);
+            _integralSpecs.RemoveAt(i--);
         }
+    }
+
+    /// <summary>Gives each inner integral the equations that depend on its variable; the outer system does not contain them.</summary>
+    private void AssignInnerHelpers(InnerIntegral inner)
+    {
+        var varying = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { inner.Variable };
+        for (bool grew = true; grew;)
+        {
+            grew = false;
+            for (int i = 0; i < _algebraicEquations.Count; i++)
+            {
+                var eq = _algebraicEquations[i];
+                if (!CollectVars(eq.LeftHandSide).Concat(CollectVars(eq.RightHandSide)).Any(varying.Contains)) continue;
+                if (eq.LeftHandSide is not VariableNode defined || CollectVars(eq.RightHandSide).Contains(defined.Name))
+                    throw new InvalidOperationException($"Line {eq.Line}: equations that depend on {inner.Variable}, the variable of an inner Integral(), must define their variable explicitly.");
+                inner.Helpers.Add(eq);
+                varying.Add(defined.Name);
+                _algebraicEquations.RemoveAt(i--);
+                grew = true;
+            }
+        }
+        // Order them so that each one follows those it uses.
+        var ordered = new List<EquationNode>();
+        var open = new HashSet<string>(inner.Helpers.Select(h => ((VariableNode)h.LeftHandSide).Name), StringComparer.OrdinalIgnoreCase);
+        while (inner.Helpers.Count > 0)
+        {
+            int k = inner.Helpers.FindIndex(h => !CollectVars(h.RightHandSide).Any(open.Contains));
+            if (k < 0) throw new InvalidOperationException($"The equations inside the integral over {inner.Variable} depend on each other in a circle.");
+            open.Remove(((VariableNode)inner.Helpers[k].LeftHandSide).Name);
+            ordered.Add(inner.Helpers[k]);
+            inner.Helpers.RemoveAt(k);
+        }
+        inner.Helpers.AddRange(ordered);
     }
 
     /// <summary>Gauss-Legendre quadrature with five points per panel; a step given in the model sets the panel width.</summary>
