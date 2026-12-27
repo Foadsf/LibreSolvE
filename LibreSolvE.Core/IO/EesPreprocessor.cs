@@ -43,7 +43,8 @@ public sealed class EesPreprocessResult
 public static class EesPreprocessor
 {
     private static readonly Regex IncludeRegex =
-        new(@"^\s*\$Include\s+'([^']+)'\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        new(@"^\s*\$Include\b\s*(?:'(?<file>[^']+)'|(?<file>[^'""{\s](?:[^'""{]*[^'""{\s])?))?(?<rest>.*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex OnlyCommentsRegex = new(@"^\s*(?:;|""[^""]*""|\{[^}]*\}|\s)*(?://.*)?$", RegexOptions.Compiled);
     private static readonly Regex StringAssignRegex =
         new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*(?:""[^""]*""|\{[^}]*\})?\s*$", RegexOptions.Compiled);
     private static readonly Regex EndWithTrailerRegex = new(@"^(\s*END)\s+(?!IF\b|CASE\b)[^""{}]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -423,35 +424,61 @@ public static class EesPreprocessor
         };
     }
 
+    /// <summary>The path of an included file. Names come from Windows: either slash separates folders and capitals make no difference.</summary>
+    private static string FindIncluded(string name, string baseDir, int line)
+    {
+        const string library = "$USERLIB";
+        var roots = new List<string> { baseDir };
+        string relative = name.Replace('\\', '/');
+        if (relative.StartsWith(library, StringComparison.OrdinalIgnoreCase))
+        {
+            relative = relative[library.Length..].TrimStart('/');
+            roots = UserlibLoader.GetSearchDirectories(baseDir).ToList();
+        }
+        foreach (string root in roots)
+        {
+            string full = Path.GetFullPath(Path.Combine(root, relative));
+            if (File.Exists(full)) return full;
+            string? folder = Path.GetDirectoryName(full);
+            if (folder != null && Directory.Exists(folder)
+                && Directory.EnumerateFiles(folder).FirstOrDefault(f => Path.GetFileName(f).Equals(Path.GetFileName(full), StringComparison.OrdinalIgnoreCase)) is { } other) return other;
+        }
+        throw new FileNotFoundException($"Line {line}: the $Include file '{name}' was not found{(roots.Count == 0 ? "; " + UserlibLoader.Hint : " in " + string.Join(", ", roots) + ".")}");
+    }
+
+    /// <summary>
+    /// Puts the equations of $Include files in place: text, .EES, .EEZ and .LIB files, with or without quotes around the name.
+    /// Macro files (.EMF) hold no equations and are passed over.
+    /// </summary>
     private static string ExpandIncludes(string sourceText, string? baseDir, HashSet<string> visited)
     {
-        if (string.IsNullOrEmpty(baseDir)) return sourceText;
-
+        if (string.IsNullOrEmpty(baseDir)) baseDir = Directory.GetCurrentDirectory();
         var lines = sourceText.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
         var sb = new StringBuilder(sourceText.Length);
         for (int i = 0; i < lines.Length; i++)
         {
             var m = IncludeRegex.Match(lines[i]);
-            if (m.Success)
-            {
-                string rel = m.Groups[1].Value;
-                string full = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(baseDir, rel));
-                if (!File.Exists(full))
-                    throw new FileNotFoundException($"$Include file not found: '{rel}' (resolved to '{full}').");
-                if (!visited.Add(full))
-                {
-                    sb.AppendLine($"{{ Skipped cyclic $Include '{rel}' }}");
-                    continue;
-                }
-                var incDoc = EesBinaryCodec.ReadFile(full);
-                string expanded = ExpandIncludes(incDoc.EquationsText, Path.GetDirectoryName(full), visited);
-                sb.AppendLine(expanded);
-            }
-            else
+            if (!m.Success)
             {
                 if (i < lines.Length - 1) sb.AppendLine(lines[i]);
                 else sb.Append(lines[i]);
+                continue;
             }
+            string name = m.Groups["file"].Value;
+            if (name.Length == 0 || !OnlyCommentsRegex.IsMatch(m.Groups["rest"].Value))
+                throw new InvalidDataException($"Line {i + 1}: $Include needs the name of one file: {lines[i].Trim()}");
+            string extension = Path.GetExtension(name).ToLowerInvariant();
+            if (extension == ".emf") { sb.AppendLine(); continue; }
+            if (extension is ".lkt" or ".csv") throw new InvalidDataException($"Line {i + 1}: '{name}' is a lookup table. Open it with $OpenLookup.");
+
+            string full = FindIncluded(name, baseDir, i + 1);
+            if (!visited.Add(full))
+            {
+                sb.AppendLine($"{{ '{Path.GetFileName(full)}' is included already }}");
+                continue;
+            }
+            string text = extension == ".lib" ? EesLibraryFiles.ReadLibrary(full) : EesBinaryCodec.ReadFile(full).EquationsText;
+            sb.AppendLine(ExpandIncludes(text, Path.GetDirectoryName(full), visited));
         }
         return sb.ToString();
     }

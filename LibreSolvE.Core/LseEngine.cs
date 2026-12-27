@@ -115,9 +115,6 @@ public sealed class PreparedLseModel
 /// </summary>
 public static partial class LseEngine
 {
-    private static readonly Regex IncludeRegex =
-        new(@"(?mi)^\s*\$Include\s+'?([^'\r\n]+?)'?\s*$", RegexOptions.Compiled);
-
     public static EesFileNode ParseToAst(string sourceText)
     {
         var inputStream = new AntlrInputStream(sourceText);
@@ -152,23 +149,6 @@ public static partial class LseEngine
         if (root is not EesFileNode fileNode)
             throw new InvalidOperationException("AST root was not EesFileNode.");
         return fileNode;
-    }
-
-    public static string PreprocessIncludes(string sourceText, string? baseDir, HashSet<string>? visited = null)
-    {
-        if (string.IsNullOrEmpty(baseDir)) return sourceText;
-        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        return IncludeRegex.Replace(sourceText, m =>
-        {
-            string rel = m.Groups[1].Value;
-            string full = Path.GetFullPath(Path.IsPathRooted(rel) ? rel : Path.Combine(baseDir, rel));
-            if (!File.Exists(full))
-                throw new FileNotFoundException($"$Include file not found: '{rel}' (resolved to '{full}').");
-            if (!visited.Add(full)) return $"{{ Skipped cyclic $Include '{rel}' }}";
-            string included = EesBinaryCodec.ReadFile(full).EquationsText;
-            return PreprocessIncludes(included, Path.GetDirectoryName(full), visited);
-        });
     }
 
     /// <summary>The version of LibreSolvE, as every frontend shows it.</summary>
