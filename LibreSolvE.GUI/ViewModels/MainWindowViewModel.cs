@@ -571,7 +571,7 @@ public partial class MainWindowViewModel : ViewModelBase
         NewCommand = new AsyncRelayCommand(NewFileAsync);
         OpenCommand = new AsyncRelayCommand(OpenFileAsync);
         SaveCommand = new AsyncRelayCommand(SaveFileAsync);
-        SaveAsCommand = new AsyncRelayCommand(SaveFileAsAsync);
+        SaveAsCommand = new AsyncRelayCommand(() => SaveFileAsAsync());
         ImportRisCommand = new AsyncRelayCommand(ImportRisAsync);
         RunCommand = new RelayCommand(RunFile);
         SolveOrStopCommand = new RelayCommand(() => { if (IsSolving) Stop(); else RunFile(); });
@@ -1638,20 +1638,31 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         else
         {
+            if (!await MaySaveTextAsync()) return;
             await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
             StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? $"; its {(HasDiagram ? "Diagram window" : "tables")} can only be saved in an .ees file" : "")}";
         }
         MarkSaved();
     }
 
-    private async Task SaveFileAsAsync()
+    /// <summary>A text file holds only equations. False when the user saves changed tables or a changed Diagram as .ees instead, or not at all.</summary>
+    private async Task<bool> MaySaveTextAsync()
+    {
+        bool diagram = _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
+        if (_window == null || !_tablesChanged && !diagram) return true;
+        int choice = await AskAsync("Save", $"A text file holds only the equations, not the {(diagram ? _tablesChanged ? "tables and the Diagram window" : "Diagram window" : "tables")}.\nAn .ees file holds everything.", "Save as .ees...", "Equations only", "Cancel");
+        if (choice == 0) await SaveFileAsAsync(asEes: true);
+        return choice == 1;
+    }
+
+    private async Task SaveFileAsAsync(bool asEes = false)
     {
         if (_window == null) return;
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save LibreSolvE (.lse) or Native EES (.ees) Model",
-            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
-            DefaultExtension = ".lse",
+            SuggestedFileName = asEes && !string.IsNullOrEmpty(_filePath) ? Path.GetFileNameWithoutExtension(_filePath) + ".ees" : string.IsNullOrEmpty(_filePath) ? HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
+            DefaultExtension = asEes ? ".ees" : ".lse",
             FileTypeChoices = new[]
             {
                 new FilePickerFileType("LibreSolvE Model (*.lse)") { Patterns = new[] { "*.lse" } },
@@ -1661,6 +1672,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (file != null)
         {
             string? local = file.TryGetLocalPath();
+            if (!IsEesPath(local ?? file.Name) && !await MaySaveTextAsync()) return;
             _filePath = local ?? file.Name;
             if (local != null) Core.Session.RecentFiles.Add(local);
             string note = "";

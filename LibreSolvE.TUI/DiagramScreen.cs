@@ -17,7 +17,7 @@ internal sealed partial class WorkbenchWindow
     /// <summary>The Diagram that is on the screen and what it does with keys.</summary>
     private (Toplevel Screen, Func<Key, bool> Keys)? _screen;
 
-    private void MarkSaved() => (_saved, _savedDiagram) = (Source, _doc.Diagram?.Version ?? 0);
+    private void MarkSaved() => (_saved, _savedDiagram, _tablesChanged) = (Source, _doc.Diagram?.Version ?? 0, false);
 
     private void ShowDiagram(int window)
     {

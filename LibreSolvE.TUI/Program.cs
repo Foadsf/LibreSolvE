@@ -165,7 +165,8 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { _editor!.SetFocus(); _editor.Cut(); }),
             ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { _editor!.SetFocus(); _editor.Copy(); }),
             ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { _editor!.SetFocus(); _editor.Paste(); }),
-            ("_Edit", "Select _All", Key.Null, "Ctrl+T", () => { _editor!.SetFocus(); _editor.SelectAll(); }),
+            ("_Edit", "Select _All", Key.Null, "", () => { _editor!.SetFocus(); _editor.SelectAll(); }),
+            ("_Edit", "Array _Editor...", Key.Null, "", EditArray),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
@@ -174,6 +175,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
             ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
             ("_Options", "_Constants", Key.Null, "", ShowConstants),
+            ("_Options", "_Purge Unused Variables...", Key.Null, "", PurgeUnused),
             ("_Options", "Unit _System...", Key.Null, "", ChooseUnitSystem),
             ("_Options", "Stop C_riteria...", Key.Null, "", ChooseStopCriteria),
             ("_Options", "Solver: _Newton (default)", Key.Null, "", () => SetSolver(SolverType.HybridNewton)),
@@ -191,18 +193,29 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Calculate", "_Reset Guesses", Key.Null, "", ResetGuesses),
             ("_Calculate", "Reset _Limits", Key.Null, "", ResetLimits),
             ("_Calculate", "Sto_p", Key.Esc, "Esc", Stop),
+            ("_Tables", "_New Parametric Table...", Key.Null, "", NewParametric),
+            ("_Tables", "_Edit Parametric Table...", Key.CtrlMask | Key.T, "Ctrl+T", () => { if (_doc.ParametricTables.Count == 0) NewParametric(); else OnTable(EditParametric); }),
+            ("_Tables", "_Retrieve Parametric Table...", Key.Null, "", RetrieveParametric),
+            ("_Tables", "_Store Parametric Table...", Key.Null, "", StoreParametric),
+            ("_Tables", "_Delete Parametric Table...", Key.Null, "", DeleteParametric),
+            ("_Tables", "New _Lookup Table...", Key.Null, "", NewLookup),
+            ("_Tables", "Edit Loo_kup Table...", Key.Null, "", () => OnLookup(EditLookup)),
+            ("_Tables", "_Open Lookup Table...", Key.Null, "", OpenLookup),
+            ("_Tables", "S_ave Lookup Table...", Key.Null, "", SaveLookup),
+            ("_Tables", "Delete Look_up Table...", Key.Null, "", DeleteLookup),
             ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", () => _editor!.SetFocus()),
             ("_Windows", "_Formatted Equations", Key.F10, "F10", () => ShowTab(_formattedView)),
             ("_Windows", "_Solution", Key.CtrlMask | Key.U, "Ctrl+U", () => ShowTab(_solutionView)),
             ("_Windows", "_Arrays", Key.CtrlMask | Key.Y, "Ctrl+Y", () => ShowTab(_arraysView)),
             ("_Windows", "_Residuals", Key.F11, "F11", () => ShowTab(_blocksView)),
+            ("_Windows", "_Computational Flow", Key.Null, "", ShowFlow),
             ("_Windows", "_Units", Key.Null, "", () => ShowTab(_unitsView)),
             ("_Windows", "_Tables", Key.Null, "", () => ShowTab(_tableView)),
             ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
             ("_Windows", "_Diagram", Key.CtrlMask | Key.D, "Ctrl+D", () => ShowDiagram(0)),
             ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
-            ("_Tools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
-            ("_Tools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
+            ("Too_ls", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
+            ("Too_ls", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
             ("_Help", "_Keys and Syntax", Key.F1, "F1", ShowHelp),
             ("_Help", "_Functions and Fluids", Key.Null, "", ShowFunctions),
         };
@@ -371,11 +384,13 @@ internal sealed partial class WorkbenchWindow : Window
     /// <summary>False when the user wants to go on editing.</summary>
     private bool MayDiscard()
     {
-        if (Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram) return true;
+        if (IsSaved) return true;
         int choice = MessageBox.Query("Unsaved changes", $"Save the changes to {(_currentFile == null ? "this model" : Path.GetFileName(_currentFile))}?", "Save", "Don't save", "Cancel");
-        if (choice == 0) { Save(_currentFile); return Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram; }
+        if (choice == 0) { Save(_currentFile); return IsSaved; }
         return choice == 1;
     }
+
+    private bool IsSaved => Source == _saved && !_tablesChanged && (_doc.Diagram?.Version ?? 0) == _savedDiagram;
 
     private void Quit() { if (MayDiscard()) Application.RequestStop(); }
 
@@ -420,7 +435,14 @@ internal sealed partial class WorkbenchWindow : Window
             if (dialog.Canceled || string.IsNullOrWhiteSpace(dialog.FileName?.ToString())) return;
             path = dialog.FilePath!.ToString()!;
             if (Path.GetExtension(path).Length == 0) path += ".lse";
+            if (!MaySaveText(ref path)) return;
             if (File.Exists(path) && MessageBox.Query("Save As", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
+        }
+        else
+        {
+            string given = path;
+            if (!MaySaveText(ref path)) return;
+            if (path != given && File.Exists(path) && MessageBox.Query("Save", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
         }
         string? note = null;
         try
@@ -450,6 +472,17 @@ internal sealed partial class WorkbenchWindow : Window
         MarkSaved();
         Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
+    }
+
+    /// <summary>A text file holds only equations. Changed tables or a changed Diagram go to an .ees file next to it if the user wants; false after Cancel.</summary>
+    private bool MaySaveText(ref string path)
+    {
+        bool diagram = (_doc.Diagram?.Version ?? 0) != _savedDiagram;
+        if (IsEesPath(path) || !_tablesChanged && !diagram) return true;
+        string ees = Path.ChangeExtension(path, ".ees");
+        int choice = MessageBox.Query("Save", $"A text file holds only the equations, not the {(diagram ? _tablesChanged ? "tables and the Diagram window" : "Diagram window" : "tables")}.\nAn .ees file holds everything.", "Save as " + Path.GetFileName(ees), "Equations only", "Cancel");
+        if (choice == 0) path = ees;
+        return choice is 0 or 1;
     }
 
     // ----- Solving -----
@@ -806,7 +839,7 @@ internal sealed partial class WorkbenchWindow : Window
     private void ShowStoredTables()
     {
         if (_doc.ParametricTables.Count > 0)
-            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (as saved; F3 solves it)\n\n" + TextGrid.Of(t)));
+            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (F3 solves it, Ctrl+T edits it)\n\n" + TextGrid.Of(t)));
     }
 
     private void OnTable(Action<EesParametricTable> run)
@@ -1111,7 +1144,8 @@ internal sealed partial class WorkbenchWindow : Window
         "F11 Residuals            F12 Find Next\n" +
         "Ctrl+E Equations         Ctrl+U Solution\n" +
         "Ctrl+Y Arrays            Ctrl+D Diagram\n" +
-        "Ctrl+1 Plots             Ctrl+K Check/Format\n" +
+        "Ctrl+T Parametric Table  Ctrl+K Check/Format\n" +
+        "Ctrl+1 Plots\n" +
         "Ctrl+G Update Guesses    Ctrl+F Find, Ctrl+R Replace\n" +
         "Ctrl+N New  Ctrl+O Open  Ctrl+S Save  Ctrl+Q Quit\n" +
         "Esc stops a calculation; Alt opens the menus\n\n" +

@@ -591,7 +591,14 @@ public sealed partial class ModelSession
         DataTable table = Table(arguments[0]);
         var (row, lastRow) = command.Option("R") is { Length: > 0 } r ? Scope.Range(r) : (1, table.Rows.Count);
         var (column, lastColumn) = command.Option("C") is { Length: > 0 } c ? Scope.Range(c) : (1, table.Columns.Count);
-        table = table.Part(row, column, lastRow, lastColumn);
+        SaveTable(table.Part(row, column, lastRow, lastColumn), file, command.Has("N"), command.Has("T"), command.Has("E"), !command.Has("Q"), command.Has("A"));
+    }
+
+    /// <summary>Save Lookup Table, with names and units: .lkt, .csv, or the .txt that EES opens as a Lookup table.</summary>
+    public void SaveLookup(LookupTable table, string file) => SaveTable(DataTable.Of(table), file, names: true, transposed: false, lookup: true, quotes: false, append: false);
+
+    private void SaveTable(DataTable table, string file, bool names, bool transposed, bool lookup, bool quotes, bool append)
+    {
         string extension = Path.GetExtension(file).ToLowerInvariant();
         if (extension == ".lkt")
         {
@@ -600,7 +607,7 @@ public sealed partial class ModelSession
             return;
         }
         if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. {(extension == ".lkt64" ? "A .lkt file holds the same and opens in EES as a Lookup table." : "StoreParametric writes a .txt file that Retrieve Parametric Table of EES reads.")}");
-        Write(file, table.ToText(extension == ".csv" ? ',' : '\t', command.Has("N"), command.Has("T"), command.Has("E") && extension == ".txt", !command.Has("Q")), command.Has("A"));
+        Write(file, table.ToText(extension == ".csv" ? ',' : '\t', names, transposed, lookup && extension == ".txt", quotes), append);
     }
 
     /// <summary>The Solution window as text.</summary>

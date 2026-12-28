@@ -273,7 +273,7 @@
                 Padding="14,8">
             <DockPanel>
                 <Button DockPanel.Dock="Right" Classes="ghost" Content="✕" Command="{Binding ToggleShortcutsCommand}" Padding="6,2" FontSize="11.5" VerticalAlignment="Center" />
-                <TextBlock Text="As in EES:  F2 Solve  ·  F3 Solve Table  ·  F4 Min/Max  ·  F5 Min/Max Table  ·  F6 Uncertainty Propagation  ·  F7 Uncertainty Table  ·  F8 Check Units  ·  F9 Variable Info  ·  F10 Formatted Equations  ·  F11 Residuals  ·  F12 Find Next  ·  Ctrl+E Equations  ·  Ctrl+U Solution  ·  Ctrl+Y Arrays  ·  Ctrl+I Integral Table  ·  Ctrl+1 Plots  ·  Ctrl+G Update Guesses  ·  Ctrl+K Check/Format  ·  Ctrl+F Find  ·  Ctrl+R Replace  ·  Ctrl+Alt+F Function Info  ·  Ctrl+Alt+U Unit System  ·  Ctrl+Shift+Z Redo.  Also:  Esc Stop  ·  Ctrl+/ Comment  ·  Ctrl+± Zoom"
+                <TextBlock Text="As in EES:  F2 Solve  ·  F3 Solve Table  ·  F4 Min/Max  ·  F5 Min/Max Table  ·  F6 Uncertainty Propagation  ·  F7 Uncertainty Table  ·  F8 Check Units  ·  F9 Variable Info  ·  F10 Formatted Equations  ·  F11 Residuals  ·  F12 Find Next  ·  Ctrl+E Equations  ·  Ctrl+U Solution  ·  Ctrl+Y Arrays  ·  Ctrl+I Integral Table  ·  Ctrl+1 Plots  ·  Ctrl+G Update Guesses  ·  Ctrl+K Check/Format  ·  Ctrl+F Find  ·  Ctrl+R Replace  ·  Ctrl+Alt+F Function Info  ·  Ctrl+Alt+U Unit System  ·  Ctrl+T Parametric Table  ·  Ctrl+Alt+A Array Editor  ·  Ctrl+F11 Computational Flow  ·  Ctrl+Shift+Z Redo.  Also:  Esc Stop  ·  Ctrl+/ Comment  ·  Ctrl+± Zoom"
                            Foreground="{DynamicResource TextPrimary}"
                            TextWrapping="Wrap"
                            FontSize="11.5"

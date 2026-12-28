@@ -27,13 +27,13 @@ internal sealed partial class WorkbenchWindow
     }
 
     /// <summary>Lets the user pick one line; null when none was chosen.</summary>
-    private static int? Choose(string title, IReadOnlyList<string> lines)
+    private static int? Choose(string title, IReadOnlyList<string> lines, string button = "Open")
     {
         int? chosen = null;
         var dialog = new Dialog(title, 76, Math.Min(lines.Count, 14) + 5);
         var list = new ListView(lines.ToList()) { X = 1, Y = 0, Width = Dim.Fill(1), Height = Dim.Fill(2) };
         list.OpenSelectedItem += e => { chosen = e.Item; Application.RequestStop(); };
-        var open = new Button("Open", true);
+        var open = new Button(button, true);
         open.Clicked += () => { chosen = list.SelectedItem; Application.RequestStop(); };
         var cancel = new Button("Cancel");
         cancel.Clicked += () => Application.RequestStop();
