@@ -20,7 +20,16 @@ public sealed class UnitSystemConfig
     public string EnergyUnit { get; set; } = "kJ";       // J, kJ, MJ, Btu
     public string MassBasis { get; set; } = "mass";      // mass, molar
     public bool TrigInDegrees { get; set; } = false;     // Rad default for corpus compat; $UnitSystem Deg switches to Deg
-    public bool NasaMode { get; set; } = false;          // Enabled by $Load NASA (JANAF absolute formation enthalpy/Gibbs)
+
+    /// <summary>Reference states chosen with $Reference: fluid key → DFT, NBP, ASH or IIR.</summary>
+    public Dictionary<string, string> ReferenceStates { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public UnitSystemConfig Copy()
+    {
+        var copy = new UnitSystemConfig { IsSI = IsSI, TemperatureUnit = TemperatureUnit, PressureUnit = PressureUnit, EnergyUnit = EnergyUnit, MassBasis = MassBasis, TrigInDegrees = TrigInDegrees };
+        foreach (var (fluid, state) in ReferenceStates) copy.ReferenceStates[fluid] = state;
+        return copy;
+    }
 
     public void ApplyDirective(string directiveLine)
     {
@@ -81,6 +90,18 @@ public sealed class UnitSystemConfig
                   || string.Equals(q, PressureUnit, StringComparison.OrdinalIgnoreCase)
                   || string.Equals(q, EnergyUnit, StringComparison.OrdinalIgnoreCase)
         };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex Directive = new(@"(?im)^[ \t]*\$UnitSystem\b[^\r\n{""/]*?(?=[ \t]*(?:[\r\n{""/]|\z))");
+
+    /// <summary>True when the equations choose the units themselves, which then counts more than what the file says.</summary>
+    public static bool IsChosenIn(string equations) => Directive.IsMatch(equations);
+
+    /// <summary>The equations with these units in their (last) $UnitSystem line, or in a new first line.</summary>
+    public string WriteInto(string equations)
+    {
+        var last = Directive.Matches(equations).LastOrDefault();
+        return last == null ? $"$UnitSystem {this}\n{equations}" : equations[..last.Index] + $"$UnitSystem {this}" + equations[(last.Index + last.Length)..];
     }
 
     public override string ToString()
@@ -249,16 +270,50 @@ public static class DimensionalUnits
             ["yd"] = new(1, 0, 0, 0, 0, 0, 0, 0.9144),
             ["mi"] = new(1, 0, 0, 0, 0, 0, 0, 1609.344),
             ["mile"] = new(1, 0, 0, 0, 0, 0, 0, 1609.344),
+            ["miles"] = new(1, 0, 0, 0, 0, 0, 0, 1609.344),
+            ["Angstrom"] = new(1, 0, 0, 0, 0, 0, 0, 1e-10),
+            ["micron"] = new(1, 0, 0, 0, 0, 0, 0, 1e-6),
+            ["micrometer"] = new(1, 0, 0, 0, 0, 0, 0, 1e-6),
+            ["millimeter"] = new(1, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["nanometer"] = new(1, 0, 0, 0, 0, 0, 0, 1e-9),
+            ["meter"] = new(1, 0, 0, 0, 0, 0, 0, 1.0),
+            ["metre"] = new(1, 0, 0, 0, 0, 0, 0, 1.0),
+            ["inch"] = new(1, 0, 0, 0, 0, 0, 0, 0.0254),
+            ["mil"] = new(1, 0, 0, 0, 0, 0, 0, 2.54e-5),
+            ["yd"] = new(1, 0, 0, 0, 0, 0, 0, 0.9144),
+            ["yard"] = new(1, 0, 0, 0, 0, 0, 0, 0.9144),
+            ["fathom"] = new(1, 0, 0, 0, 0, 0, 0, 1.8288),
+            ["rod"] = new(1, 0, 0, 0, 0, 0, 0, 5.0292),
+            ["furlong"] = new(1, 0, 0, 0, 0, 0, 0, 201.168),
+            ["league"] = new(1, 0, 0, 0, 0, 0, 0, 5556.0),
 
             // Area & Volume
             ["ha"] = new(2, 0, 0, 0, 0, 0, 0, 1e4),
+            ["hectare"] = new(2, 0, 0, 0, 0, 0, 0, 1e4),
             ["acre"] = new(2, 0, 0, 0, 0, 0, 0, 4046.8564224),
+            ["barn"] = new(2, 0, 0, 0, 0, 0, 0, 1e-28),
             ["L"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
             ["l"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["liter"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["liters"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["litre"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
+            ["litres"] = new(3, 0, 0, 0, 0, 0, 0, 1e-3),
             ["mL"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
             ["ml"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
+            ["milliliter"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
+            ["microliter"] = new(3, 0, 0, 0, 0, 0, 0, 1e-9),
             ["cc"] = new(3, 0, 0, 0, 0, 0, 0, 1e-6),
             ["gal"] = new(3, 0, 0, 0, 0, 0, 0, 0.003785411784),
+            ["gallon"] = new(3, 0, 0, 0, 0, 0, 0, 0.003785411784),
+            ["quart"] = new(3, 0, 0, 0, 0, 0, 0, 0.000946352946),
+            ["pint"] = new(3, 0, 0, 0, 0, 0, 0, 0.000473176473),
+            ["ozv"] = new(3, 0, 0, 0, 0, 0, 0, 2.95735296e-5),
+            ["bbl"] = new(3, 0, 0, 0, 0, 0, 0, 0.158987294928),
+            ["Bu"] = new(3, 0, 0, 0, 0, 0, 0, 0.03523907),
+            ["cfm"] = new(3, 0, -1, 0, 0, 0, 0, 0.028316846592 / 60.0),
+            ["gpm"] = new(3, 0, -1, 0, 0, 0, 0, 0.003785411784 / 60.0),
+            ["gph"] = new(3, 0, -1, 0, 0, 0, 0, 0.003785411784 / 3600.0),
+            ["lpm"] = new(3, 0, -1, 0, 0, 0, 0, 1e-3 / 60.0),
 
             // Mass
             ["kg"] = new(0, 1, 0, 0, 0, 0, 0, 1.0),
@@ -329,6 +384,14 @@ public static class DimensionalUnits
             ["psia"] = new(-1, 1, -2, 0, 0, 0, 0, 6894.757293168),
             ["psig"] = new(-1, 1, -2, 0, 0, 0, 0, 6894.757293168),
             ["mmHg"] = new(-1, 1, -2, 0, 0, 0, 0, 133.322387415),
+            ["inHg"] = new(-1, 1, -2, 0, 0, 0, 0, 3386.3886666667),
+            ["inH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 249.08891),
+            ["in.H2O"] = new(-1, 1, -2, 0, 0, 0, 0, 249.08891),
+            ["mmH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 9.80665),
+            ["mH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 9806.65),
+            ["ftH2O"] = new(-1, 1, -2, 0, 0, 0, 0, 2989.06692),
+            ["psf"] = new(-1, 1, -2, 0, 0, 0, 0, 47.88025898),
+            ["ksi"] = new(-1, 1, -2, 0, 0, 0, 0, 6894757.293168),
             ["torr"] = new(-1, 1, -2, 0, 0, 0, 0, 133.322368421),
 
             // Energy
@@ -338,12 +401,27 @@ public static class DimensionalUnits
             ["MJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e6),
             ["GJ"] = new(2, 1, -2, 0, 0, 0, 0, 1e9),
             ["Wh"] = new(2, 1, -2, 0, 0, 0, 0, 3600.0),
+            ["Whr"] = new(2, 1, -2, 0, 0, 0, 0, 3600.0),
             ["kWh"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e6),
-            ["cal"] = new(2, 1, -2, 0, 0, 0, 0, 4.184),
-            ["kcal"] = new(2, 1, -2, 0, 0, 0, 0, 4184.0),
+            ["kWhr"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e6),
+            ["MWh"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e9),
+            ["MWhr"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e9),
+            ["GWh"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e12),
+            ["GWhr"] = new(2, 1, -2, 0, 0, 0, 0, 3.6e12),
+            ["cal"] = new(2, 1, -2, 0, 0, 0, 0, 4.1868),
+            ["kcal"] = new(2, 1, -2, 0, 0, 0, 0, 4186.8),
             ["Btu"] = new(2, 1, -2, 0, 0, 0, 0, 1055.05585262),
             ["BTU"] = new(2, 1, -2, 0, 0, 0, 0, 1055.05585262),
+            ["kBtu"] = new(2, 1, -2, 0, 0, 0, 0, 1055055.85262),
+            ["MBtu"] = new(2, 1, -2, 0, 0, 0, 0, 1055055852.62),
+            ["MMBtu"] = new(2, 1, -2, 0, 0, 0, 0, 1055055852.62),
+            ["therm"] = new(2, 1, -2, 0, 0, 0, 0, 105505585.262),
+            ["therms"] = new(2, 1, -2, 0, 0, 0, 0, 105505585.262),
+            ["quad"] = new(2, 1, -2, 0, 0, 0, 0, 1.05505585262e18),
+            ["quads"] = new(2, 1, -2, 0, 0, 0, 0, 1.05505585262e18),
             ["eV"] = new(2, 1, -2, 0, 0, 0, 0, 1.602176634e-19),
+            ["keV"] = new(2, 1, -2, 0, 0, 0, 0, 1.602176634e-16),
+            ["MeV"] = new(2, 1, -2, 0, 0, 0, 0, 1.602176634e-13),
             ["erg"] = new(2, 1, -2, 0, 0, 0, 0, 1e-7),
 
             // Power
@@ -354,16 +432,69 @@ public static class DimensionalUnits
             ["GW"] = new(2, 1, -3, 0, 0, 0, 0, 1e9),
             ["hp"] = new(2, 1, -3, 0, 0, 0, 0, 745.69987158227),
             ["ton_ref"] = new(2, 1, -3, 0, 0, 0, 0, 3516.852842),
+            ["tons"] = new(2, 1, -3, 0, 0, 0, 0, 3516.852842),
 
             // Velocity & Viscosity
             ["mph"] = new(1, 0, -1, 0, 0, 0, 0, 0.44704),
             ["kph"] = new(1, 0, -1, 0, 0, 0, 0, 1.0 / 3.6),
             ["knot"] = new(1, 0, -1, 0, 0, 0, 0, 0.5144444444),
             ["cP"] = new(-1, 1, -1, 0, 0, 0, 0, 1e-3),
+            ["centipoise"] = new(-1, 1, -1, 0, 0, 0, 0, 1e-3),
+            ["micropoise"] = new(-1, 1, -1, 0, 0, 0, 0, 1e-7),
             ["P"] = new(-1, 1, -1, 0, 0, 0, 0, 0.1),
             ["Poise"] = new(-1, 1, -1, 0, 0, 0, 0, 0.1),
+            ["Reyn"] = new(-1, 1, -1, 0, 0, 0, 0, 6894.757),
             ["cSt"] = new(2, 0, -1, 0, 0, 0, 0, 1e-6),
+            ["centiStoke"] = new(2, 0, -1, 0, 0, 0, 0, 1e-6),
             ["St"] = new(2, 0, -1, 0, 0, 0, 0, 1e-4),
+            ["Stoke"] = new(2, 0, -1, 0, 0, 0, 0, 1e-4),
+
+            // Non-dimensional & Percentage (canonical EES Convert(, %))
+            ["%"] = new(0, 0, 0, 0, 0, 0, 0, 0.01),
+            ["Percent"] = new(0, 0, 0, 0, 0, 0, 0, 0.01),
+            ["ppm"] = new(0, 0, 0, 0, 0, 0, 0, 1e-6),
+            ["ppb"] = new(0, 0, 0, 0, 0, 0, 0, 1e-9),
+            ["space"] = new(0, 0, 0, 0, 0, 0, 0, 1.0),
+            ["rev"] = new(0, 0, 0, 0, 0, 0, 0, 2.0 * Math.PI),
+            ["revs"] = new(0, 0, 0, 0, 0, 0, 0, 2.0 * Math.PI),
+            ["cycle"] = new(0, 0, 0, 0, 0, 0, 0, 2.0 * Math.PI),
+            ["cycles"] = new(0, 0, 0, 0, 0, 0, 0, 2.0 * Math.PI),
+            ["radian"] = new(0, 0, 0, 0, 0, 0, 0, 1.0),
+            ["radians"] = new(0, 0, 0, 0, 0, 0, 0, 1.0),
+            ["degree"] = new(0, 0, 0, 0, 0, 0, 0, Math.PI / 180.0),
+            ["degrees"] = new(0, 0, 0, 0, 0, 0, 0, Math.PI / 180.0),
+            ["Coulomb"] = new(0, 0, 1, 1, 0, 0, 0, 1.0),
+            ["Faraday"] = new(0, 0, 1, 1, 0, 0, 0, 96485.3321),
+            ["Farad"] = new(-2, -1, 4, 2, 0, 0, 0, 1.0),
+            ["pF"] = new(-2, -1, 4, 2, 0, 0, 0, 1e-12),
+            ["Amp"] = new(0, 0, 0, 1, 0, 0, 0, 1.0),
+            ["Ampere"] = new(0, 0, 0, 1, 0, 0, 0, 1.0),
+            ["Volt"] = new(2, 1, -3, -1, 0, 0, 0, 1.0),
+            ["Henry"] = new(2, 1, -2, -2, 0, 0, 0, 1.0),
+            ["Tesla"] = new(0, 1, -2, -1, 0, 0, 0, 1.0),
+            ["Gauss"] = new(0, 1, -2, -1, 0, 0, 0, 1e-4),
+            ["Weber"] = new(2, 1, -2, -1, 0, 0, 0, 1.0),
+            ["kgmol"] = new(0, 0, 0, 0, 0, 1, 0, 1000.0),
+            ["kgmole"] = new(0, 0, 0, 0, 0, 1, 0, 1000.0),
+            ["kmole"] = new(0, 0, 0, 0, 0, 1, 0, 1000.0),
+            ["lbmole"] = new(0, 0, 0, 0, 0, 1, 0, 453.59237),
+            ["gmol"] = new(0, 0, 0, 0, 0, 1, 0, 1.0),
+            ["gmole"] = new(0, 0, 0, 0, 0, 1, 0, 1.0),
+            ["grain"] = new(0, 1, 0, 0, 0, 0, 0, 6.479891e-5),
+            ["stone"] = new(0, 1, 0, 0, 0, 0, 0, 6.35029318),
+            ["amu"] = new(0, 1, 0, 0, 0, 0, 0, 1.66053907e-27),
+            ["mt"] = new(0, 1, 0, 0, 0, 0, 0, 1000.0),
+            ["cps"] = new(0, 0, -1, 0, 0, 0, 0, 1.0),
+            ["cpm"] = new(0, 0, -1, 0, 0, 0, 0, 1.0 / 60.0),
+            ["second"] = new(0, 0, 1, 0, 0, 0, 0, 1.0),
+            ["minute"] = new(0, 0, 1, 0, 0, 0, 0, 60.0),
+            ["hour"] = new(0, 0, 1, 0, 0, 0, 0, 3600.0),
+            ["days"] = new(0, 0, 1, 0, 0, 0, 0, 86400.0),
+            ["week"] = new(0, 0, 1, 0, 0, 0, 0, 604800.0),
+            ["weeks"] = new(0, 0, 1, 0, 0, 0, 0, 604800.0),
+            ["year"] = new(0, 0, 1, 0, 0, 0, 0, 31556952.0),
+            ["years"] = new(0, 0, 1, 0, 0, 0, 0, 31556952.0),
+            ["fortnight"] = new(0, 0, 1, 0, 0, 0, 0, 1209600.0),
 
             // Electrical, Magnetic & Amount of substance
             ["A"] = new(0, 0, 0, 1, 0, 0, 0, 1.0),
@@ -508,15 +639,16 @@ public static class DimensionalUnits
             return true;
         }
 
-        // Split on top-level '/' - EES convention: num / denom1 / denom2 ...
-        var slashParts = SplitTopLevel(s, '/');
-        if (slashParts.Count == 0) return false;
+        // Split on top-level '*' and '/' left-to-right; hyphen '-' binds tighter than '/'
+        // so `W/m^2-K` = W/(m^2*K) while `ft^3/lb_m*psia` = (ft^3/lb_m)*psia (canonical EES precedence).
+        var terms = SplitTopLevelMulDiv(s);
+        if (terms.Count == 0) return false;
 
-        if (!TryParseProduct(slashParts[0], out var acc)) return false;
-        for (int i = 1; i < slashParts.Count; i++)
+        if (!TryParseProduct(terms[0].Term, out var acc)) return false;
+        for (int i = 1; i < terms.Count; i++)
         {
-            if (!TryParseProduct(slashParts[i], out var denom)) return false;
-            acc = acc.Divide(denom);
+            if (!TryParseProduct(terms[i].Term, out var rhs)) return false;
+            acc = terms[i].Op == '/' ? acc.Divide(rhs) : acc.Multiply(rhs);
         }
 
         // Compound units are never affine temperatures
@@ -570,7 +702,7 @@ public static class DimensionalUnits
         result = DimensionVector.Dimensionless;
         part = part.Trim();
         if (part.StartsWith('(') && part.EndsWith(')') && IsBalancedParens(part[1..^1]))
-            part = part[1..^1].Trim();
+            return TryParse(part[1..^1], out result);
 
         var factors = SplitFactors(part);
         if (factors.Count == 0) return false;
@@ -655,6 +787,27 @@ public static class DimensionalUnits
         if (BaseUnits.TryGetValue(name, out vec)) return true;
         if (CaseInsensitiveUnits.TryGetValue(name, out vec)) return true;
         return false;
+    }
+
+    private static List<(char Op, string Term)> SplitTopLevelMulDiv(string s)
+    {
+        var list = new List<(char Op, string Term)>();
+        int depth = 0, start = 0;
+        char currentOp = '*';
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '(') depth++;
+            else if (c == ')') depth--;
+            else if (depth == 0 && (c == '/' || c == '*'))
+            {
+                list.Add((currentOp, s[start..i]));
+                currentOp = c;
+                start = i + 1;
+            }
+        }
+        list.Add((currentOp, s[start..]));
+        return list;
     }
 
     private static int FindTopLevelChar(string s, char target)
@@ -1000,6 +1153,23 @@ public static class UnitChecker
 
             case FunctionCallNode fn:
                 string name = fn.FunctionName.ToUpperInvariant();
+                if (fn.ToldUnits is { } told)
+                {
+                    for (int i = 0; i < Math.Min(told.Arguments.Length, fn.Arguments.Count); i++)
+                    {
+                        if (InferDimension(fn.Arguments[i], dims, unitSystem, issues, contextEq) is not { } given
+                            || told.Arguments[i] is not { } wantedUnit || !DimensionalUnits.TryParse(wantedUnit, out var wanted)) continue;
+                        bool same = given.HasSameDimensions(wanted);
+                        if (same && (given.IsDimensionless || given.HasSameScale(wanted) && (!given.IsAffineTemperature || !wanted.IsAffineTemperature || given.OffsetToKelvin == wanted.OffsetToKelvin))) continue;
+                        issues?.Add(new UnitCheckIssue(
+                            fn.Line > 0 ? fn.Line : (contextEq?.Line ?? 0),
+                            contextEq?.ToString() ?? fn.ToString() ?? "",
+                            $"{fn.FunctionName} expects its argument {fn.Arguments[i]} in [{wantedUnit}], but it is in [{DimensionalUnits.FormatCanonicalUnit(given)}].",
+                            null,
+                            same ? UnitIssueSeverity.Warning : UnitIssueSeverity.Error));
+                    }
+                    return told.Result != null && DimensionalUnits.TryParse(told.Result, out var result) ? result : null;
+                }
                 if (name == "CONVERT" && fn.Arguments.Count == 2)
                 {
                     string? fStr = ExtractUnitArgText(fn.Arguments[0]);
@@ -1132,8 +1302,30 @@ public static class UnitChecker
             StringLiteralNode sl => sl.Value,
             VariableNode v => v.Name,
             NumberNode n => n.Value.ToString(CultureInfo.InvariantCulture),
-            BinaryOperationNode b => $"({ExtractUnitArgText(b.Left)}{(b.Operator switch { BinaryOperator.Divide => "/", BinaryOperator.Multiply => "*", BinaryOperator.Power => "^", BinaryOperator.Subtract => "-", BinaryOperator.Add => "+", _ => "" })}{ExtractUnitArgText(b.Right)})",
+            BinaryOperationNode b => FormatBinaryUnitArg(b),
             _ => null
         };
+    }
+
+    private static string? FormatBinaryUnitArg(BinaryOperationNode b)
+    {
+        string? left = ExtractUnitArgText(b.Left);
+        string? right = ExtractUnitArgText(b.Right);
+        if (left == null || right == null) return null;
+        string op = b.Operator switch
+        {
+            BinaryOperator.Divide => "/",
+            BinaryOperator.Multiply => "*",
+            BinaryOperator.Power => "^",
+            BinaryOperator.Subtract => "-",
+            BinaryOperator.Add => "+",
+            _ => ""
+        };
+        if (b.Operator == BinaryOperator.Power && b.Left is BinaryOperationNode)
+            left = $"({left})";
+        if (b.Operator == BinaryOperator.Divide && b.Right is BinaryOperationNode rb &&
+            rb.Operator is BinaryOperator.Multiply or BinaryOperator.Divide or BinaryOperator.Subtract)
+            right = $"({right})";
+        return $"{left}{op}{right}";
     }
 }

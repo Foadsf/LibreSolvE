@@ -10,7 +10,7 @@ namespace LibreSolvE.Conformance;
 
 /// <summary>
 /// Comprehensive NIST/EES thermophysical accuracy &amp; capability test suite:
-///   - IAPWS-IF97 Water/Steam + IAPWS-95 surface tension + Phase$ classification
+///   - IAPWS-95 water/steam + surface tension + Phase$ classification
 ///   - All 18 EES state input pairs including (T,s), (P,u), (v,u), (h,s), (T,v), (P,h), (P,s)
 ///   - 28 Real refrigerants/HFOs/ORC fluids + Fluid$ string variable dispatch
 ///   - $UnitSystem molar basis + JANAF enthalpies of formation + CH4 adiabatic flame temperature
@@ -42,10 +42,10 @@ public class ThermodynamicsSuiteTests
         Assert.InRange(hFus, 333.0, 334.0);
 
         // Phase$ string classification across all 4 regimes
-        Assert.Contains("subcooled", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 50, ["P"] = 500 }, us));
-        Assert.Contains("saturated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["P"] = 101.325, ["x"] = 0.4 }, us));
-        Assert.Contains("superheated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 300, ["P"] = 500 }, us));
-        Assert.Contains("supercritical", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 450, ["P"] = 25000 }, us));
+        Assert.Equal("liquid", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 50, ["P"] = 500 }, us));
+        Assert.Equal("saturated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["P"] = 101.325, ["x"] = 0.4 }, us));
+        Assert.Equal("superheated", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 300, ["P"] = 500 }, us));
+        Assert.Equal("supercritical", ThermophysicalProperties.EvaluatePhaseString("Water", new() { ["T"] = 450, ["P"] = 25000 }, us));
     }
 
     [Fact]
@@ -99,8 +99,8 @@ hf_CO2 = Enthalpy_formation(CO2)
         // Exact textbook stoichiometric CH4-air adiabatic flame temp (no dissociation): ~2328 K
         double tAd = res.Store!.GetVariable("T_ad");
         Assert.InRange(tAd, 2240.0, 2400.0);
-        // Exact JANAF CO2 enthalpy of formation: -393,520 kJ/kmol
-        Assert.InRange(Math.Abs(res.Store.GetVariable("hf_CO2") - (-393520.0)), 0.0, 1.0);
+        // CO2 enthalpy of formation in the NASA Glenn tables that EES documents: -393,510 kJ/kmol
+        Assert.InRange(Math.Abs(res.Store.GetVariable("hf_CO2") - (-393510.0)), 0.0, 1.0);
     }
 
     [Fact]

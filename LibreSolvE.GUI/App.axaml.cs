@@ -71,9 +71,7 @@ public partial class App : Application
                 Log.Debug("Creating MainWindowViewModel...");
                 var viewModel = new MainWindowViewModel(); // Create VM
                 Log.Debug("Creating MainWindow...");
-                var mainWindow = new MainWindow { DataContext = viewModel }; // Set DC
-                Log.Debug("Setting window reference in ViewModel...");
-                viewModel.SetWindow(mainWindow);
+                var mainWindow = new MainWindow(viewModel);
 
                 Log.Debug("Setting desktop.MainWindow...");
                 desktop.MainWindow = mainWindow;

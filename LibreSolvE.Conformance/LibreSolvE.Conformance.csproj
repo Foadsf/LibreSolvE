@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <!-- net8.0, not the SDK-default net10.0 the scaffold picked: this must
@@ -32,6 +32,8 @@
          copy them into the test output directory rather than reading via a
          relative "../../.." path guess. -->
     <None Include="..\examples\**\*.lse" Link="examples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Data\*.gz" />
+    <None Update="Data\*.txt;Data\*.c" CopyToOutputDirectory="PreserveNewest" />
     <None Include="conformance-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

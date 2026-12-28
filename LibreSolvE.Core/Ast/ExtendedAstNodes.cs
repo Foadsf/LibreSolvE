@@ -36,20 +36,76 @@ public class ArrayAccessNode : ExpressionNode
     public override string ToString() => $"{BaseName}[{string.Join(", ", Indices)}]";
 }
 
+/// <summary>The second and further ranges in X[1..2,1..3].</summary>
+public class IndexRangeNode : ExpressionNode
+{
+    public ExpressionNode Start { get; }
+    public ExpressionNode End { get; }
+    public IndexRangeNode(ExpressionNode start, ExpressionNode end) => (Start, End) = (start, end);
+    public override string ToString() => $"{Start}..{End}";
+}
+
 public class ArrayRangeNode : ExpressionNode
 {
     public string BaseName { get; }
     public ExpressionNode Start { get; }
     public ExpressionNode End { get; }
+    public List<ExpressionNode> PrefixIndices { get; }
+    public List<ExpressionNode> SuffixIndices { get; }
 
-    public ArrayRangeNode(string baseName, ExpressionNode start, ExpressionNode end)
+    public ArrayRangeNode(
+        string baseName,
+        ExpressionNode start,
+        ExpressionNode end,
+        List<ExpressionNode>? prefixIndices = null,
+        List<ExpressionNode>? suffixIndices = null)
     {
         BaseName = baseName;
         Start = start;
         End = end;
+        PrefixIndices = prefixIndices ?? new List<ExpressionNode>();
+        SuffixIndices = suffixIndices ?? new List<ExpressionNode>();
     }
 
-    public override string ToString() => $"{BaseName}[{Start}..{End}]";
+    /// <summary>The elements in order: X[1..2,1..2] is X[1,1], X[1,2], X[2,1] and X[2,2].</summary>
+    public IEnumerable<string> ElementNames(System.Func<ExpressionNode, double> value)
+    {
+        int Whole(ExpressionNode e) => (int)System.Math.Round(value(e));
+        var chosen = new List<IEnumerable<int>>();
+        foreach (var p in PrefixIndices) chosen.Add(new[] { Whole(p) });
+        int first = Whole(Start), last = Whole(End);
+        chosen.Add(Enumerable.Range(first, System.Math.Max(0, last - first + 1)));
+        foreach (var s in SuffixIndices)
+            if (s is IndexRangeNode more) { int from = Whole(more.Start), to = Whole(more.End); chosen.Add(Enumerable.Range(from, System.Math.Max(0, to - from + 1))); }
+            else chosen.Add(new[] { Whole(s) });
+        IEnumerable<string> names = new[] { "" };
+        foreach (var indices in chosen)
+        {
+            var all = indices.ToList();
+            names = names.SelectMany(n => all.Select(i => (n.Length > 0 ? n + "," : "") + i.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToList();
+        }
+        return names.Select(n => $"{BaseName}[{n}]");
+    }
+
+    public string FormatElementName(IReadOnlyList<int> prefixVals, int rangeIdx, IReadOnlyList<int> suffixVals)
+    {
+        if (prefixVals.Count == 0 && suffixVals.Count == 0)
+            return $"{BaseName}[{rangeIdx}]";
+        var parts = new List<string>(prefixVals.Count + 1 + suffixVals.Count);
+        foreach (int p in prefixVals) parts.Add(p.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        parts.Add(rangeIdx.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        foreach (int s in suffixVals) parts.Add(s.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return $"{BaseName}[{string.Join(",", parts)}]";
+    }
+
+    public override string ToString()
+    {
+        var parts = new List<string>();
+        foreach (var p in PrefixIndices) parts.Add(p.ToString()!);
+        parts.Add($"{Start}..{End}");
+        foreach (var s in SuffixIndices) parts.Add(s.ToString()!);
+        return $"{BaseName}[{string.Join(", ", parts)}]";
+    }
 }
 
 public class NamedArgNode : ExpressionNode
@@ -263,4 +319,55 @@ public class LogicalNotNode : ExpressionNode
     }
 
     public override string ToString() => $"(NOT {Operand})";
+}
+
+public class ArrayLiteralNode : ExpressionNode
+{
+    public List<ExpressionNode> Elements { get; }
+    public ArrayLiteralNode(List<ExpressionNode> elements) { Elements = elements; }
+    public override string ToString() => $"[{string.Join(", ", Elements)}]";
+}
+
+public class EmptyArgNode : ExpressionNode
+{
+    public static readonly EmptyArgNode Instance = new();
+    public override string ToString() => string.Empty;
+}
+
+public sealed record CaseBranchNode(ExpressionNode? MatchValue, List<StatementNode> Body);
+
+public class CaseStatementNode : StatementNode
+{
+    public ExpressionNode Selector { get; }
+    public List<CaseBranchNode> Branches { get; }
+    public CaseStatementNode(ExpressionNode selector, List<CaseBranchNode> branches)
+    {
+        Selector = selector;
+        Branches = branches;
+    }
+    public override string ToString() => $"CASE ({Selector}) ({Branches.Count} branches)";
+}
+
+public class PrintStatementNode : StatementNode
+{
+    public string? TargetFile { get; }
+    public List<ExpressionNode> Expressions { get; }
+    public PrintStatementNode(string? targetFile, List<ExpressionNode> expressions)
+    {
+        TargetFile = targetFile;
+        Expressions = expressions;
+    }
+    public override string ToString() => $"PRINT {TargetFile ?? ""} ({Expressions.Count} exprs)";
+}
+
+public class LookupAssignNode : StatementNode
+{
+    public FunctionCallNode TargetCall { get; }
+    public ExpressionNode Value { get; }
+    public LookupAssignNode(FunctionCallNode targetCall, ExpressionNode value)
+    {
+        TargetCall = targetCall;
+        Value = value;
+    }
+    public override string ToString() => $"{TargetCall} := {Value}";
 }

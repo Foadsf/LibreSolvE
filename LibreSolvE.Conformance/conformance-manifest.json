@@ -217,12 +217,17 @@
     {
       "file": "038_AdiabaticFlameTemp_CH4_JANAF_Molar.lse",
       "expectSucceed": true,
-      "expectedValues": { "hf_CO2": -393520.0, "hf_H2O": -241820.0, "hf_CH4": -74850.0 }
+      "expectedValues": { "hf_CO2": -393510.0, "hf_H2O": -241826.0, "hf_CH4": -74600.0 }
     },
     {
       "file": "039_ExergyAndOrganicRankineCycle_R245fa.lse",
       "expectSucceed": true,
       "expectedValues": { "T_cond": 30.0, "T_evap": 110.0 }
+    },
+    {
+      "file": "040_3DRoomConduction_VariableConductivity.lse",
+      "expectSucceed": true,
+      "expectedValues": { "Tr[9,7,1]": 305.0, "Tr[1,7,6]": 283.0, "x[17]": 4.0 }
     }
   ]
 }

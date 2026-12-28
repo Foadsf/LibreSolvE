@@ -30,7 +30,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Install what macros connect to (GNU Octave, OctaLab, a virtual serial cable) and what Windows DLLs need (Wine, a compiler for Windows)
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends octave socat wine wine32:i386 wine64 gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
+          git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/Foadsf/octalab "$RUNNER_TEMP/octalab"
       - name: Run full EES conformance & feature test suite
+        env:
+          LSE_TEST_DLL: 1
+          LSE_TEST_OCTAVE: octave-cli
+          LSE_TEST_OCTALAB: ${{ runner.temp }}/octalab
         run: dotnet test LibreSolvE.Conformance/LibreSolvE.Conformance.csproj -c Release --nologo
 
   build:
@@ -70,6 +80,7 @@ jobs:
             -r ${{ matrix.rid }} \
             --self-contained true \
             -p:PublishSingleFile=true \
+            -p:PublishReadyToRun=true \
             -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:IncludeAllContentForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true \
@@ -85,6 +96,7 @@ jobs:
             -r ${{ matrix.rid }} \
             --self-contained true \
             -p:PublishSingleFile=true \
+            -p:PublishReadyToRun=true \
             -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:IncludeAllContentForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true \
@@ -101,6 +113,7 @@ jobs:
             -r ${{ matrix.rid }} \
             --self-contained true \
             -p:PublishSingleFile=true \
+            -p:PublishReadyToRun=true \
             -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:IncludeAllContentForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true \
@@ -203,13 +216,17 @@ jobs:
           tui="./dist/lse-tui-${{ matrix.rid }}${{ matrix.ext }}"
           gui="./dist/lse-gui-${{ matrix.rid }}${{ matrix.ext }}"
 
-          echo "--- CLI valid Rankine cycle (IAPWS-97) ---"
+          echo "--- CLI valid Rankine cycle (IAPWS-95) ---"
           "$cli" -i examples/025_RankineCycle_Steam_IAPWS97.lse -q
+
+          echo "--- CLI Min/Max with a free variable ---"
+          printf 'V = pi*r^2*h\nV = 1000\nA = 2*pi*r^2 + 2*pi*r*h\n' > box.lse
+          "$cli" box.lse --minimize "A:r=1..50"
 
           echo "--- CLI valid 1D Fin PDE (DUPLICATE arrays) ---"
           "$cli" -i examples/027_HeatTransfer1D_DuplicateArrays.lse -q
 
-          echo "--- CLI valid Burgers Nonlinear PDE (MOL + BDF2) ---"
+          echo "--- CLI valid Burgers Nonlinear PDE (method of lines) ---"
           "$cli" -i examples/031_BurgersNonlinearPDE_ColeHopf.lse -q
 
           echo "--- CLI valid 2D Coupled Nonlinear Elliptic PDE (450 unknowns, SparseNewton-RCM) ---"
@@ -224,6 +241,7 @@ jobs:
           "$cli" -i examples/037_VaporCompressionCycle_R134a_PhDiagram.lse -q
           "$cli" -i examples/038_AdiabaticFlameTemp_CH4_JANAF_Molar.lse -q
           "$cli" -i examples/039_ExergyAndOrganicRankineCycle_R245fa.lse -q
+          "$cli" -i examples/040_3DRoomConduction_VariableConductivity.lse -q
           "$cli" prop Water T=500 P=8000 --json > /dev/null
 
           echo "--- CLI Native Binary .EES / .EEZ Export, Run, Extract & Lossless Patch ---"

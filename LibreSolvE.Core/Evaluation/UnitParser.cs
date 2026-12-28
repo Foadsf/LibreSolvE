@@ -12,18 +12,23 @@ namespace LibreSolvE.Core.Evaluation;
 /// <summary>
 /// Utility class to extract units from source text and parse unit strings.
 /// </summary>
-public static class UnitParser
+public static partial class UnitParser
 {
     #region Static Data
 
     // Regex to find assignment start (ID or array element followed by = or :=)
-    private static readonly Regex AssignmentRegex =
-        new Regex(@"^\s*(?<var>[a-zA-Z_][a-zA-Z0-9_]*(?:\[[^\]]+\])?)\s*(?::=|=)(?<rhs>.*)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"^\s*(?<var>[a-zA-Z_][a-zA-Z0-9_]*(?:\[[^\]]+\])?)\s*(?::=|=)(?<rhs>.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex AssignmentRegexPattern();
+    private static readonly Regex AssignmentRegex = AssignmentRegexPattern();
 
     // Regex to find unit annotations [unit] (never array subscripts like h[5] or P[1])
-    private static readonly Regex UnitInBracketsRegex = new Regex(@"(?<![a-zA-Z0-9_])\[([^\]]+)\]", RegexOptions.Compiled);
+    [GeneratedRegex(@"(?<![a-zA-Z0-9_])\[([^\]]+)\]")]
+    private static partial Regex UnitInBracketsRegexPattern();
+    private static readonly Regex UnitInBracketsRegex = UnitInBracketsRegexPattern();
     // Regex to find units within standard EES comments brackets
-    private static readonly Regex UnitInCommentRegex = new Regex(@"(?:\{|\""|//).*?(?<![a-zA-Z0-9_])\[([^\]]+)\]", RegexOptions.Compiled);
+    [GeneratedRegex(@"(?:\{|\""|//).*?(?<![a-zA-Z0-9_])\[([^\]]+)\]")]
+    private static partial Regex UnitInCommentRegexPattern();
+    private static readonly Regex UnitInCommentRegex = UnitInCommentRegexPattern();
 
 
     // Dictionary mapping quantity Types TO THEIR UNIT ENUM TYPES
@@ -177,7 +182,7 @@ public static class UnitParser
                     IQuantity quantity = Quantity.From(1.0, unitEnum);
                     return (unitEnum, quantity.QuantityInfo);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Should generally not happen if TryParse succeeded, but catch defensively
                     Console.WriteLine($"    Warning: Parsed '{unitToParse}' to {unitEnum} but failed QuantityInfo step: {ex.Message}");

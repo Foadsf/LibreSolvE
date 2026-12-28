@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using LibreSolvE.Core.Properties;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.IO;
@@ -34,7 +35,7 @@ public class NativeEesCompatibilityTests
         Array.Copy(vBytes, 0, header, 1, vBytes.Length);
 
         string combined = equations + trailingMeta;
-        string payload = asRtf ? EesFileCodec.PlainTextToRtf(combined) : combined.Replace("\n", "\r\n");
+        string payload = asRtf ? EesBinaryCodec.TextToRtf(combined) : combined.Replace("\n", "\r\n");
         byte[] payloadBytes = Encoding.Latin1.GetBytes(payload);
         uint payloadLen = (uint)(payloadBytes.Length + 1); // trailing NUL
 
@@ -49,11 +50,21 @@ public class NativeEesCompatibilityTests
         return ms.ToArray();
     }
 
+    private static byte[] ReadZipEntry(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        using var ms = new MemoryStream();
+        using (var es = zip.Entries.Single().Open()) es.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static byte[] EesTail(byte[] ees) => ees[(20 + (int)BinaryPrimitives.ReadUInt32LittleEndian(ees.AsSpan(16, 4)))..];
+
     [Fact]
     public void BinaryEes_V12Rtf_ReadRunModifyAndLosslessRoundTrip()
     {
         // Tail encodes implicit Eng / F / psia / mass + synthetic diagram/plot binary workspace payload
-        byte[] tail = new byte[] { 0x01, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99, 0x11, 0x77 };
+        byte[] tail = new byte[] { 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x42, 0x99, 0x11, 0x77 };
         string eqs = """
             "Synthetic F-Chart v12 binary .EES model"
             P = 100 [psia]
@@ -68,12 +79,12 @@ public class NativeEesCompatibilityTests
             File.WriteAllBytes(tmpPath, originalBytes);
 
             // 1. Detect & Load natively
-            Assert.True(EesFileCodec.IsBinaryEes(originalBytes));
-            var env = EesFileCodec.Load(tmpPath);
-            Assert.Equal(EesContainerKind.BinaryEes, env.Kind);
-            Assert.Equal("X12.196", env.EesVersion);
-            Assert.True(env.BinaryPayloadWasRtf);
-            Assert.Contains("Eng", env.ImplicitUnitSystemDirective);
+            Assert.True(EesBinaryCodec.IsBinaryEes(originalBytes));
+            var env = EesBinaryCodec.ReadFile(tmpPath);
+            Assert.Equal(EesContainerKind.BinaryEes, env.Container);
+            Assert.Equal("X12.196", env.VersionTag);
+            Assert.True(env.WasRtfEncoded);
+            Assert.False(env.UnitSystem.IsSI);
 
             // 2. Run directly via LseEngine.RunFile
             var res1 = LseEngine.RunFile(tmpPath);
@@ -83,15 +94,15 @@ public class NativeEesCompatibilityTests
 
             // 3. Modify equations and save losslessly back to binary .EES
             env.EquationsText = env.EquationsText.Replace("T = 500 [F]", "T = 700 [F]");
-            EesFileCodec.Save(env, tmpPath);
+            EesBinaryCodec.WriteFile(env, tmpPath);
 
             // 4. Reload and verify binary header, workspace tail, metadata, and new physics
             byte[] savedBytes = File.ReadAllBytes(tmpPath);
-            Assert.True(EesFileCodec.IsBinaryEes(savedBytes));
-            var env2 = EesFileCodec.Load(tmpPath);
-            Assert.Equal("X12.196", env2.EesVersion);
-            Assert.Equal(tail, env2.BinaryTail);
-            Assert.Equal("{$NC$0}{$PX$144}{$ST$ON}", env2.BinaryTrailingMetaComments);
+            Assert.True(EesBinaryCodec.IsBinaryEes(savedBytes));
+            var env2 = EesBinaryCodec.ReadFile(tmpPath);
+            Assert.Equal("X12.196", env2.VersionTag);
+            Assert.Equal(tail, EesTail(savedBytes));
+            Assert.Equal("{$NC$0}{$PX$144}{$ST$ON}", env2.TrailingMetaComments);
 
             var res2 = LseEngine.RunFile(tmpPath);
             Assert.True(res2.Succeeded, res2.FailureMessage);
@@ -108,7 +119,7 @@ public class NativeEesCompatibilityTests
     public void BinaryEes_V11PlainCp1252_AndCompressedEez_LosslessRoundTrip()
     {
         // Tail encodes SI / C / kPa / mass + opaque binary tables/plots
-        byte[] tail = new byte[] { 0x00, 0x00, 0x00, 0x00, 0x10, 0x20, 0x30, 0x40, 0x55, 0xAA };
+        byte[] tail = new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x10, 0x20, 0x30, 0x40, 0x55, 0xAA };
         string eqs = """
             T = 200 [C]
             P = 500 [kPa]
@@ -128,11 +139,11 @@ public class NativeEesCompatibilityTests
                 es.Write(innerEes, 0, innerEes.Length);
             }
 
-            var env = EesFileCodec.Load(eezPath);
-            Assert.Equal(EesContainerKind.CompressedEez, env.Kind);
-            Assert.Equal("X11.926", env.EesVersion);
-            Assert.Equal("Ex9_5.EES", env.EezInnerEntryName);
-            Assert.False(env.BinaryPayloadWasRtf);
+            var env = EesBinaryCodec.ReadFile(eezPath);
+            Assert.Equal(EesContainerKind.CompressedEez, env.Container);
+            Assert.Equal("X11.926", env.VersionTag);
+            Assert.Equal("Ex9_5.EES", env.EezEntryName);
+            Assert.False(env.WasRtfEncoded);
 
             var res1 = LseEngine.RunFile(eezPath);
             Assert.True(res1.Succeeded, res1.FailureMessage);
@@ -140,12 +151,12 @@ public class NativeEesCompatibilityTests
 
             // Modify & re-save as .EEZ
             env.EquationsText = env.EquationsText.Replace("T = 200 [C]", "T = 300 [C]");
-            EesFileCodec.Save(env, eezPath);
+            EesBinaryCodec.WriteFile(env, eezPath);
 
-            var env2 = EesFileCodec.Load(eezPath);
-            Assert.Equal(EesContainerKind.CompressedEez, env2.Kind);
-            Assert.Equal("Ex9_5.EES", env2.EezInnerEntryName);
-            Assert.Equal(tail, env2.BinaryTail);
+            var env2 = EesBinaryCodec.ReadFile(eezPath);
+            Assert.Equal(EesContainerKind.CompressedEez, env2.Container);
+            Assert.Equal("Ex9_5.EES", env2.EezEntryName);
+            Assert.Equal(tail, EesTail(ReadZipEntry(eezPath)));
 
             var res2 = LseEngine.RunFile(eezPath);
             Assert.True(res2.Succeeded, res2.FailureMessage);
@@ -365,19 +376,46 @@ public class NativeEesCompatibilityTests
         Assert.InRange(res.Store.GetVariable("c"), 0.01, 0.25);
     }
 
+    // Liquid volumes and enthalpies that EES's NH3H2O procedure gives (states of its absorption cycle example).
+    [Theory]
+    [InlineData(300.15, 13.5, 0.908539103419976, 60.449936, 0.42959503, 0.0015534699)]
+    [InlineData(300.15, 13.5, 0.307368430847276, -75.581394, 0.32078984, 0.0011228607)]
+    [InlineData(388.15, 13.5, 0.307368430847276, 312.13337, 1.4518303, 0.0012406668)]
+    public void AmmoniaWater_LiquidStatesMatchEes(double T, double P, double x, double h, double s, double v)
+    {
+        var state = AmmoniaWater.FromTPX(T, P, x);
+        Assert.Equal(h, state.H, 0.1);
+        Assert.Equal(s, state.S, 0.0005);
+        Assert.Equal(v, state.V, 3e-7);
+    }
+
+    [Theory]
+    [InlineData(1.7)]
+    [InlineData(13.5)]
+    [InlineData(40)]
+    public void AmmoniaWater_BubbleAndDewTemperaturesExistAtEveryComposition(double P)
+    {
+        foreach (double x in new[] { 0.0, 0.1, 0.3, 0.5, 0.9, 0.99, 1.0 })
+        {
+            double bubble = AmmoniaWater.BubbleTemperature(P, x), dew = AmmoniaWater.DewTemperature(P, x);
+            Assert.True(x is 0 or 1 ? Math.Abs(dew - bubble) < 1e-6 : dew > bubble, $"P={P}, x={x}: {bubble} .. {dew}");
+            Assert.Equal(P, AmmoniaWater.BubblePressure(bubble, x), P * 1e-6);
+        }
+    }
+
     [Fact]
     public void BinaryMixtures_Nh3H2O_And_LiBrH2O_ThermodynamicParity()
     {
         string code = """
             $UnitSystem SI C kPa kJ mass
-            "Ammonia-Water (Patek & Klomfar 1995)"
+            "Ammonia-Water (Ibrahim & Klein 1993)"
             P_cond = Pressure(NH3H2O, T=40, x=0.99, Q=0)
             P_evap = Pressure(NH3H2O, T=-10, x=0.99, Q=0.975)
             h_cond = Enthalpy(NH3H2O, T=40, x=0.99, Q=0)
             h_evap = Enthalpy(NH3H2O, T=-10, x=0.99, Q=0.975)
             x_abs  = MassFraction(NH3H2O, T=40, P=P_evap, Q=0)
             T_sup  = Temperature(NH3H2O, P=P_evap, h=h_evap + 140, x=0.99)
-            CALL NH3H2O(128, 40, P_evap, 0 : T_p, P_p, x_p, h_p, s_p, u_p, v_p, q_p)
+            CALL NH3H2O(128, 313.15, P_evap/100, 0 : T_p, P_p, x_p, h_p, s_p, u_p, v_p, q_p)
 
             "Lithium Bromide-Water (ASHRAE)"
             P_libr = Pressure(LiBrH2O, T=90, x=0.60)
@@ -401,63 +439,33 @@ public class NativeEesCompatibilityTests
     }
 
     [Fact]
-    public void BinaryEes_TailVariableInfoDecoder_ExtractsGuessesBoundsUnitsAndTables()
+    public void BinaryEes_UneditedDocument_IsReproducedByteForByte_AndEditsTouchOnlyWhatChanged()
     {
-        // Build a synthetic binary .EES tail with the exact F-Chart 30-byte sentinel at tail[2046..2075]
-        // and a 338-byte Variable Info record at tail[2076] encoding x: guess=2.5, lower=1.0, upper=10.0, units='m'
-        byte[] tail = new byte[2076 + 338 + 128];
-        tail[0] = 0; // SI, C, kPa, mass
-        byte[] sentinel10 = { 0xC7, 0x79, 0x07, 0xEA, 0xE3, 0x1B, 0x3C, 0xA4, 0x12, 0xB3 };
-        Array.Copy(sentinel10, 0, tail, 2046, 10);
-        Array.Copy(sentinel10, 0, tail, 2056, 10);
-        Array.Copy(sentinel10, 0, tail, 2066, 10);
+        var doc = new EesDocument { VersionTag = "X10.561", EquationsText = "x^2 = 9\ny = 2*x\n", RawPostVarTrailer = Encoding.ASCII.GetBytes("opaque tables, plots, diagram") };
+        doc.Variables.Add(new EesVariableInfo { Name = "x", SolvedValue = 3, GuessValue = 2.5, LowerBound = 1, UpperBound = 10, Units = "m" });
+        doc.Variables.Add(new EesVariableInfo { Name = "y", SolvedValue = 6, GuessValue = 1.0 / 3.0 });
+        byte[] original = EesBinaryCodec.WriteBinary(doc);
 
-        static void WriteExt80(byte[] buf, int off, double val)
-        {
-            if (val == 0.0) return;
-            ushort sign = val < 0 ? (ushort)0x8000 : (ushort)0;
-            double av = Math.Abs(val);
-            int e2 = (int)Math.Floor(Math.Log2(av));
-            double norm = av / Math.Pow(2.0, e2); // in [1, 2)
-            ulong mant = (ulong)(norm * (1UL << 63));
-            ushort se = (ushort)(sign | (ushort)(e2 + 16383));
-            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(off, 8), mant);
-            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(off + 8, 2), se);
-        }
+        var loaded = EesBinaryCodec.ReadBinary(original);
+        Assert.Equal(original, EesBinaryCodec.WriteBinary(loaded));
 
-        int rec = 2076;
-        tail[rec] = 1;
-        tail[rec + 1] = (byte)'x';
-        WriteExt80(tail, rec + 31, 3.0);  // stored
-        WriteExt80(tail, rec + 41, 2.5);  // guess
-        WriteExt80(tail, rec + 51, 1.0);  // lower (selects positive root of x^2 = 9!)
-        WriteExt80(tail, rec + 61, 10.0); // upper
-        tail[rec + 77] = 1;
-        tail[rec + 78] = (byte)'m';
+        // Changing one guess changes only the 10 bytes of that guess.
+        loaded.Variables[0].GuessValue = 4;
+        byte[] edited = EesBinaryCodec.WriteBinary(loaded);
+        Assert.Equal(original.Length, edited.Length);
+        Assert.InRange(original.Zip(edited, (a, b) => a == b ? 0 : 1).Sum(), 1, 10);
 
-        // Embedded "Table 1" marker after record
-        int tPos = rec + 338 + 62;
-        byte[] tBytes = Encoding.ASCII.GetBytes("Table 1");
-        tail[tPos] = (byte)tBytes.Length;
-        Array.Copy(tBytes, 0, tail, tPos + 1, tBytes.Length);
+        // New variables are appended, because embedded tables refer to existing ones by position.
+        loaded.Variables.Insert(0, new EesVariableInfo { Name = "aaa", SolvedValue = 1 });
+        var reread = EesBinaryCodec.ReadBinary(EesBinaryCodec.WriteBinary(loaded));
+        Assert.Equal(new[] { "x", "y", "aaa" }, reread.Variables.Select(v => v.Name));
+        Assert.Equal(doc.RawPostVarTrailer, reread.RawPostVarTrailer);
+        Assert.Equal(1.0 / 3.0, reread.Variables[1].GuessValue);
 
-        byte[] eesBytes = BuildSyntheticFChartBinaryEes("X12.203", "x^2 = 9\n", asRtf: true, tail);
-        var env = EesFileCodec.LoadFromBytes(eesBytes, "root.ees");
-
-        Assert.Single(env.VariableInfos);
-        var vi = env.VariableInfos[0];
-        Assert.Equal("x", vi.Name);
-        Assert.Equal(2.5, vi.Guess, 6);
-        Assert.Equal(1.0, vi.Lower, 6);
-        Assert.Equal(10.0, vi.Upper, 6);
-        Assert.Equal("m", vi.Units);
-        Assert.Contains("Table 1", env.EmbeddedTableNames);
-
+        // Variable Info drives the solve: the lower bound selects the positive root.
         var opts = new LseRunOptions();
-        env.ApplyToRunOptions(opts);
-        var res = LseEngine.Run(env.GetEffectiveSource(), opts);
-        Assert.True(res.Succeeded, res.FailureMessage);
-        Assert.Equal(3.0, res.Store!.GetVariable("x"), 6); // positive root guaranteed by decoded lower=1.0
-        Assert.Equal("m", res.Store.GetUnit("x"));
+        doc.ApplyToOptions(opts);
+        var res = LseEngine.Run(doc.EquationsText, opts);
+        Assert.Equal(3.0, res.Store!.GetVariable("x"), 6);
     }
 }

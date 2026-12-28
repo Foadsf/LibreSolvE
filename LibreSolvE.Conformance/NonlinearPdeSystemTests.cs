@@ -10,11 +10,11 @@ namespace LibreSolvE.Conformance;
 /// <summary>
 /// Canonical verification suite for systems of non-linear Partial Differential Equations (PDEs):
 ///   1. Analytical 1D nonlinear diffusion BVP + formal O(dx^2) spatial grid-convergence order proof
-///   2. Analytical 1D viscous Burgers' equation (exact Cole-Hopf travelling shock wave, MOL + BDF2)
+///   2. Analytical 1D viscous Burgers' equation (exact Cole-Hopf travelling shock wave, method of lines)
 ///   3. Coupled 1D nonlinear reaction-diffusion system (Brusselator PDE, Dirichlet &amp; Neumann BCs)
 ///   4. Coupled 2D nonlinear elliptic PDE system (Method of Manufactured Solutions, 450 unknowns)
 ///   5. 2D conservative FVM DIV_GRAD nonlinear conduction k(T) + T^4 radiation
-///   6. 2D transient coupled nonlinear reaction-diffusion PDE system (MOL + stiff BDF2)
+///   6. 2D transient coupled nonlinear reaction-diffusion PDE system (MOL + SDIRK4)
 ///   7. 100% Pure EES syntax (zero superset directives): nested 2D DUPLICATE nonlinear PDE +
 ///      pure EES DUPLICATE + INTEGRAL stiff MOL transient heat PDE with $IntegralTable T[1..N]
 ///   8. Nonlinear Robin convection+T^4 radiation BC, periodic 1D advection-diffusion, and 2D mixed PD(u,x,y).
@@ -94,7 +94,7 @@ f = (1 + sin(pi*x)) * pi^2 * sin(pi*x) - pi^2 * cos(pi*x)^2 + sin(pi*x)^3
     {
         string src = @"
 {$PDE domain x=[0, 1] N=41}
-{$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+{$PDE time t=[0, 0.5] dt=0.05 method=stiff}
 
 nu = 0.05
 x0 = 0.25
@@ -132,7 +132,7 @@ PD(u, t) + u * PD(u, x) = nu * PD(u, x, 2)
         // In stable regime B < 1 + A^2 (A=1, B=1.5), perturbed profile must decay to (u=1.0, v=1.5).
         string src = @"
 {$PDE domain x=[0, 1] N=25}
-{$PDE time t=[0, 8.0] dt=0.5 method=BDF2}
+{$PDE time t=[0, 8.0] dt=0.5 method=stiff}
 
 D_u = 0.02
 D_v = 0.04
@@ -239,12 +239,12 @@ DIV_GRAD(k, T) = (2 / th) * eps * sigma * (T^4 - T_inf^4)
     }
 
     [Fact]
-    public void Pde2D_TransientCoupledNonlinearSystem_Bdf2SparseMol()
+    public void Pde2D_TransientCoupledNonlinearSystem_StiffSparseMol()
     {
         // 2D transient nonlinear decay-diffusion on 9x9 grid (2 fields => 98 coupled interior ODE states)
         string src = @"
 {$PDE domain x=[0, 1] Nx=9, y=[0, 1] Ny=9}
-{$PDE time t=[0, 0.2] dt=0.05 method=BDF2}
+{$PDE time t=[0, 0.2] dt=0.05 method=stiff}
 
 D = 0.1
 PD(u, t) = D * LAP(u) - 0.5 * u * v
@@ -271,7 +271,7 @@ PD(v, t) = D * LAP(v) + 0.5 * u * v
     {
         // 100% PURE EES SYNTAX (zero {$PDE} directives!):
         // Stiff 1D transient nonlinear heat equation with N=25 (dx = 1/24 => CFL dt_explicit ~ 0.0008,
-        // yet BDF2-Sparse solves t=[0, 0.2] cleanly in milliseconds!)
+        // yet sparse SDIRK4 solves t=[0, 0.2] cleanly in milliseconds!)
         string src = @"
 N = 25
 L = 1.0
@@ -332,7 +332,7 @@ DIV(k, T, x) = 0
         // Exact solution: u(x, t) = exp(-4*pi^2*D*t) * sin(2*pi*(x - c*t))
         string perSrc = @"
 {$PDE domain x=[0, 1] N=32}
-{$PDE time t=[0, 0.25] dt=0.05 method=BDF2}
+{$PDE time t=[0, 0.25] dt=0.05 method=stiff}
 
 c = 1.0
 D = 0.05

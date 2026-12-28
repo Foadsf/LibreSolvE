@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
@@ -16,6 +16,15 @@
       <Package>LibreSolvE.Core.Parsing</Package>
       <Dependency>Grammar\EesLexer.g4</Dependency>
     </Antlr4>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LibreSolvE.Conformance" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\*.gz" />
+    <EmbeddedResource Include="External\helper\*.exe" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

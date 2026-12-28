@@ -1,7 +1,7 @@
 # LibreSolvE / EES Compatibility Contract
 
-**Status:** Normative specification for LibreSolvE v1.0+. Code is measured
-against this contract and `GRAMMAR.ebnf`, never the other way around.
+**Status:** Normative specification. Code is measured against this contract and
+`GRAMMAR.ebnf`, never the other way around. Section 11 says how far it is met.
 
 **Evidence base:**
 - `EES-manual.pdf` (F-Chart Software, 1992–2000, 237 pp.)
@@ -12,24 +12,25 @@ against this contract and `GRAMMAR.ebnf`, never the other way around.
 
 ## 1. The Bidirectional Superset Contract
 
-> **Direction A (Binding):** Every `.lse` file accepted by LibreSolvE must
-> parse and run unmodified in real EES, producing the same numerical values.
+> **Direction A:** every EES file within the supported feature set must parse and run in
+> LibreSolvE and give the same values.
 >
-> **Direction B:** Every standard EES file within the supported feature set
-> must parse and run in LibreSolvE, producing the same numerical values.
+> **Direction B:** a model written with EES's own syntax must stay an EES model. What
+> LibreSolvE adds inside equations files rides in comments, which EES ignores.
 
-**Mechanism ("Superset through Comments"):** Anything LibreSolvE supports
-beyond standard EES rides inside standard EES comments (`{ ... }` or `" ... "`),
-which real EES ignores:
 - `{$PLOT x, y1, y2 WITH TITLE "..." XLABEL "..." YLABEL "..."}`
-- `{$GUESS x = 1.5, y = 2.0}`
-- `{$BOUNDS x = [0, 100]}`
+- `{$GUESS x = 1.5, y = 2.0}`, `{$BOUNDS x = [0, 100]}`
 - `{$PARAMETRIC T = 300..600:11}`
 - `{$SOLVER Newton|LevenbergMarquardt|NelderMead tol=1e-10 maxiter=500}`
+- `{$PDE ...}`, `{$BC ...}`, `{$IC ...}`
+
+A few additions are not in comments, and a model that uses them does not run in EES: the
+operators `PD`, `LAP`, `DIV` of section 8, `$AutoUnits`, the three-argument `IF`, and the
+functions that `lse info functions` lists beyond EES's.
 
 ---
 
-## 2. Rule: Comments: Exactly Two Forms
+## 2. Rule: Comments
 
 > "Comments must be enclosed within braces `{ }` or within quote marks `" "`.
 > Comments may span as many lines as needed. Comments within braces may be
@@ -39,7 +40,11 @@ which real EES ignores:
 
 - `{ ... }` supports arbitrary nesting `{ outer { inner } }`.
 - `" ... "` supports multi-line text and `""` escaped quotes.
-- `//` and `/* ... */` are **strictly rejected** as syntax errors.
+- `//` starts a comment that ends with the line, as in EES since version 9.988.
+- `/* ... */` is a syntax error.
+
+Two equations on one line need a separator between them: `;`, a comment or a new line.
+`x = 1 y = 2` is a syntax error.
 
 ---
 
@@ -50,6 +55,15 @@ which real EES ignores:
 - `FUNCTION` and `PROCEDURE` bodies: statements execute sequentially; `:=` is
   the canonical assignment operator (`=` also permitted inside functions/procedures
   per `EES-manual.pdf` Ch. 5 p. 144).
+
+- `SUBPROGRAM` and `MODULE` bodies are equations like those of the main program: loops, arrays,
+  integrals, texts and further calls work in them. A `$UnitSystem` that differs from the main
+  program's is an error there; `FUNCTION` and `PROCEDURE` may have their own.
+- A `FUNCTION` or `PROCEDURE` can call a `SUBPROGRAM` or `MODULE`: its equations are then solved
+  each time the call is reached. `$Common` works in all four, and `TableRun#` and `Loop#` are known everywhere.
+- Line numbers in messages are those of your own text. An error inside an included file gives the line of the `$Include`,
+  the file and the line in it.
+- The limits of `DUPLICATE` must be known before solving, as in EES. `$DoLast` is the way around it.
 
 ---
 
@@ -85,8 +99,9 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$UnitSystem` | Confirmed | `mep460.pdf`, `Appendix_G.pdf` §G.5 |
 | `$IntegralTable` | Confirmed | `EES-manual.pdf` Ch. 4/7, `Appendix_G.pdf` §G.5 |
 | `$IntegralAutoStep` | **Confirmed** | `Appendix_G.pdf` §G.5 (`$IntegralAutoStep Vary=1 Min=5 Max=2000 Reduce=1e-1 Increase=1e-3`) |
-| `$Include` | Confirmed | `EES-manual.pdf` Ch. 7 p. 157 |
-| `$Export` / `$Import` | Confirmed | `EES-manual.pdf` Ch. 7 pp. 158–159 |
+| `$Include` | Confirmed: text, `.EES`, `.EEZ`, `.LIB`, with or without quotes, `$USERLIB\\...`; `.EMF` macros are passed over; a missing file is an error | `EES-manual.pdf` Ch. 7 p. 157 |
+| `$Export` / `$Import` | Confirmed: `.csv`, `.txt` and other data files, and the clipboard | `EES-manual.pdf` Ch. 7 pp. 158–159 |
+| `$SaveTable` / `$CopyToLookup` / `$StopCriteria` | Confirmed | EES v10.561 |
 | `$Common` | Confirmed | `EES-manual.pdf` Ch. 5 pp. 142–144 |
 | `$Complex` | Confirmed | `EES-manual.pdf` Ch. 2 p. 24, Ch. 3 |
 | `$Warnings` | Confirmed | `EES-manual.pdf` Ch. 3 |
@@ -96,16 +111,51 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
 | `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
+| `$IF` / `$IFNOT` / `$ELSEIF` / `$ELSE` / `$ENDIF` | Confirmed | EES v10.561 (`binspec` + official examples) |
+| `$DoLast` / `$EndDoLast` | Confirmed | EES v10.561 (`DOLAST directive.EES`) |
+| `$RunMacroAfter` / `$EndMacro` | Confirmed: an `.emf` file, or the commands up to `$EndMacro` | EES v10.561 |
+| `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
+| `$CheckUnits` | Confirmed | EES v10.561 |
+
+**Read but without effect**, because they set something that LibreSolvE does not need or does otherwise: `$DefaultArraySize`,
+`$DiagramUpdate`, `$Load`, `$Private`, `$Recompile`, `$Syntax`, and `$Arrays` inside a function. `$ConvertEESREFPROPUnits` gives
+a remark, because REFPROP is not used.
+
+**Units of a model.** Units chosen in the apps are written into the last `$UnitSystem` line of the model, or into a new first line of
+a text file. Such a line counts more than the unit system stored in an `.EES` file.
+
+**Files that a model writes.** The engine (`LseEngine`) only calculates. The command line and the
+two apps carry out `$Export`, `$SaveTable` and `$RunMacroAfter` after a solve and report every file
+they write. A model can write only data files (`.csv`, `.dat`, `.tab`, `.txt`, `.log`, `.var`), and a macro
+inside a model cannot delete or replace other files or start a program. `lse --no-files` writes nothing.
+A path on a Windows drive, or in a folder that does not exist, is taken next to the model.
+
+**Macros.** `lse macro file.emf [model]`, or File > Play Macro in the apps, plays an EES macro:
+opening and saving, solving, tables, Min/Max, uncertainty, lookup tables, plots, property plots,
+`REPEAT`/`UNTIL`, `IF`, `GOTO`, the clipboard, `EXCEL.` on `.xlsx` files and `WORD.` on `.docx` files. A macro starts a
+program only after you agree (`--allow-run` on the command line). `Print` commands print, or write a PDF.
+The serial port commands work on a real port. MATLAB commands run in [GNU Octave](https://octave.org) or
+[OctaLab](https://github.com/Foadsf/octalab) on this computer, and MATLAB itself is not needed.
+
+**External functions and procedures.** EES models can call compiled routines in `.DLL`, `.DLF`, `.DLP` and `.FDL`
+files, and most of those are 32-bit Windows programs, which no 64-bit program can load. LibreSolvE runs them in a small
+separate program: directly on Windows, and with [Wine](https://www.winehq.org) on Linux and macOS (for 32-bit files, a Wine
+that runs 32-bit programs). `$Include 'my.dll'` makes the routines of a file known; files beside an included library, in the
+`Userlib` folder next to the model, or in `LSE_USERLIB_DIR` are found by name. `lse dll my.dll` lists what is in a file. The units
+that a routine states for its arguments and results take part in the unit check. A routine that fails or crashes stops the
+calculation with its message, not the app. A call takes about 1 ms. A DLL is a
+program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, and `LSE_WINEPREFIX`
+another Wine folder; without it LibreSolvE uses a folder of its own.
 
 ---
 
 ## 6a. Native F-Chart Binary `.EES` and Compressed `.EEZ` Container Support
 
-LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart binary files across Core (`EesFileCodec`, `LseEngine.RunFile`), CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`):
+LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart binary files across Core (`EesBinaryCodec`, `LseEngine.RunFile`), CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`):
 
 - **Binary `.EES` (v10/v11 plain CP1252 and v12+ RTF Equations Window)**: Automatically detects the 16-byte Delphi `ShortString[15]` version header (`X12.196`, `X11.926`, etc.), decodes the `uint32 LE` RTF or CP1252 Equations Window payload, extracts implicit unit-system defaults (including Deg/Rad angle mode) and 338-byte binary Variable Info records (Guesses, Lower/Upper Bounds, Display Units) plus embedded Table titles from the binary tail, and preserves the original 16-byte header, trailing F-Chart metadata tags (`{$NC$...}`, `{$PX$...}`, `{$ST$...}`), and binary workspace tail (plots, tables, diagrams) byte-for-byte on save.
 - **Compressed `.EEZ` (PKZIP)**: Transparently extracts and re-compresses the inner binary `.EES` entry while preserving its original archive member name and binary workspace tail.
-- **Built-in `#` Physical Constants, NASA/JANAF, Binary Mixtures & Real-EES Syntax**: Supports `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, `c#`, `h#`, `k#`, `VM#`, `N_A#`, `e#`, `F#`) honoring active `$UnitSystem`, real EES identifier characters (`\`, internal `&`, superscript `|` such as `g|o_CO2` and `DELTAG|o_1`, `%`, `@`, `?`, `!`), trailing-dot floats (`1.`, `10.`), parenthesized compound units in `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments (`X[1..N] = [v1, v2, ...]`), `$Common` and string parameters (`S$`) in `FUNCTION`/`PROCEDURE`, `$Load NASA` / `CALL nasa(S$, T : cp, h, s)`, binary absorption mixtures `NH3H2O` (Patek & Klomfar 1995, incl. `MassFraction` and `CALL NH3H2O`) and `LiBrH2O` (ASHRAE), and full EES string functions (`Concat$`, `SubString$`, `LowerCase$`, `UpperCase$`, `String$`, `StringLen`, `StringPos`, `StringVal`, `UnitSystem$`).
+- **Built-in `#` Physical Constants, NASA/JANAF, Binary Mixtures & Real-EES Syntax**: Supports `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, `c#`, `h#`, `k#`, `VM#`, `N_A#`, `e#`, `F#`) honoring active `$UnitSystem`, real EES identifier characters (`\`, internal `&`, superscript `|` such as `g|o_CO2` and `DELTAG|o_1`, `%`, `@`, `?`, `!`), trailing-dot floats (`1.`, `10.`), parenthesized compound units in `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments (`X[1..N] = [v1, v2, ...]`), `$Common` and string parameters (`S$`) in `FUNCTION`/`PROCEDURE`, `$Load NASA` / `CALL nasa(S$, T : cp, h, s)`, binary absorption mixtures `NH3H2O` (Ziegler & Trepp 1984 with the coefficients of Ibrahim & Klein 1993, incl. `MassFraction` and `CALL NH3H2O`) and `LiBrH2O` (ASHRAE 1989), and EES's string functions (`Concat$`, `SubString$`, `LowerCase$`, `UpperCase$`, `String$`, `StringLen`, `StringPos`, `StringVal`, `UnitSystem$`).
 
 ---
 
@@ -129,20 +179,19 @@ LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart b
 
 ## 8. Systems of Non-Linear Partial Differential Equations (Canonical Superset)
 
-LibreSolvE solves systems of steady-state and transient non-linear PDEs through
-two unified, canonical pathways that share the same SparseNewton-RCM and
-L-stable Implicit BDF2 engines:
+LibreSolvE solves systems of steady and transient nonlinear PDEs in one, two and three
+space dimensions in two ways, which share the sparse Newton solver and the stiff SDIRK4 integrator:
 
 1. **100% Pure EES Syntax (Zero Superset Directives)**:
-   - Steady-state 1D/2D/3D nonlinear elliptic PDEs via nested `DUPLICATE` loops
+   - Steady-state 1D/2D nonlinear elliptic PDEs via nested `DUPLICATE` loops
      and multi-dimensional arrays (`T[i,j]`), solved with structural-sparsity
      Jacobians and RCM bandwidth-reduced Banded LU / BiCGSTAB (`SparseLinearSolver`).
    - Transient 1D/2D nonlinear parabolic/hyperbolic PDEs via Method of Lines
      (`DUPLICATE` + `Integral(...)`) with `$IntegralTable t:dt, T[1..N]` range
-     expansion and automatic L-stable variable-step Implicit BDF1/BDF2 (zero CFL barrier).
+     expansion and the L-stable SDIRK4 method, which has no CFL limit.
 2. **Canonical Continuum PDE Superset (Comment-Channel `{$PDE}`, `{$BC}`, `{$IC}`)**:
-   - Declare 1D or 2D domains (`{$PDE domain x=[0,1] Nx=15, y=[0,1] Ny=15}`),
-     optional time integration (`{$PDE time t=[0,0.5] dt=0.05 method=BDF2}`),
+   - Declare 1D, 2D or 3D domains (`{$PDE domain x=[0,1] Nx=15, y=[0,1] Ny=15, z=[0,1] Nz=15}`),
+     optional time integration (`{$PDE time t=[0,0.5] dt=0.05 method=stiff}`; the older name `BDF2` still selects this method),
      Dirichlet/Neumann/Robin/periodic BCs (`{$BC ...}`), and initial conditions (`{$IC ...}`).
    - Write coupled nonlinear PDEs directly with `PD(u, x)`, `PD(u, x, 2)`,
      `PD(u, x, y)`, `PD(u, t)`, `PD_UPWIND(u, vel, x)`, `DIV(D, u, x)`,
@@ -172,32 +221,82 @@ L-stable Implicit BDF2 engines:
 
 ---
 
-## 10. Full Thermophysical & Thermodynamic Suite (Pure-Managed, Zero Native DLLs)
+## 10. Properties
 
-- **70+ Built-In Substances**: IAPWS-IF97 Water/Steam, ASHRAE Psychrometrics (`AirH2O`),
-  28 Real Fluids/Refrigerants/HFOs/ORC fluids (`R134a`, `R410a`, `R22`, `R32`, `R1234yf`,
-  `R1234ze`, `R245fa`, `R404a`, `R407c`, `Ammonia`/`R717`, `CO2`/`R744`, `Propane`,
-  `Isobutane`, `Isopentane`, `Ethanol`, `Toluene`, ...), 19 JANAF/NASA Ideal & Combustion
-  Gases (`Air`, `N2`, `O2`, `H2`, `He`, `Ar`, `CH4`, `C2H6`, `C3H8`, `C4H10`, `C8H18`,
-  `CO`, `CO2_ig`, `H2O_ig`, `NO`, `NO2`, `SO2`, `H2S`), 12 temperature-dependent Thermal
-  Oils/Brines/Molten Salts (`Therminol_VP1`, `Dowtherm_A`, `Syltherm_800`, `EG_50`, `PG_50`,
-  `NaCl_20`, `SolarSalt`, `LiquidSodium`, `Mercury`), and 17 Engineering Solids.
-- **50 Built-In Property Functions & All 18 EES State Pairs**: `Enthalpy`, `Entropy`,
-  `IntEnergy`, `Volume`, `Density`, `Temperature`, `Pressure`, `Quality`, `Phase$`,
-  `Cp`/`Specheat`, `Cv`, `SoundSpeed`, `CompressibilityFactor`, `IsentropicExponent`,
-  `VolExpCoef`, `IsothermalCompress`, `JouleThomson`, `Fugacity`, `GibbsFreeEnergy`,
-  `HelmholtzFreeEnergy`, `Exergy`, `Viscosity`, `KinematicViscosity`, `Conductivity`,
-  `ThermalDiffusivity`, `Prandtl`, `SurfaceTension`, `T_sat`, `P_sat`, `T_nbp`,
-  `T_crit`, `P_crit`, `V_crit`, `T_triple`, `P_triple`, `AcentricFactor`, `MolarMass`,
-  `Enthalpy_vaporization`, `Enthalpy_fusion`, `Enthalpy_formation`, `Enthalpy_JANAF`,
-  `Entropy_JANAF`, `HHV`/`HigherHeatingValue`, `LHV`/`LowerHeatingValue`, and full
-  psychrometrics (`HumRat`, `RelHum`, `DewPoint`, `WetBulb`, inverse `(T,h)`, `(h,R)`, `(w,h)`).
-- **Molar & Mass Basis**: Full `$UnitSystem SI/Eng mass/molar` support plus `Fluid$`
-  string variables, instant CLI property tables (`lse prop Water T=500 P=8000`), and
-  vapor-dome/cycle Property Plots (`{$PROPPLOT T-s|P-h|h-s|P-v|Psychrometric ...}`).
+| Substances | Source |
+|---|---|
+| 136 real fluids and mixtures | Helmholtz equations of state from CoolProp 8.0.0; IAPWS-95 for water |
+| 107 liquids and brines | CoolProp's incompressible correlations |
+| 2041 ideal gases | NASA Glenn polynomials, with enthalpies of formation |
+| Moist air | ASHRAE |
+| LiBr-water, 40 to 75 % | ASHRAE 1989 (P, T, h), Lee et al. (viscosity), DiGuilio et al. (conductivity) |
+| Ammonia-water | Ziegler and Trepp, with the coefficients of Ibrahim and Klein |
+| Solids | Handbook values |
+
+- As in EES, a chemical formula is the ideal gas and a spelled-out name the real fluid:
+  `N2` against `Nitrogen`. Reference states follow EES's documentation.
+- Any two independent properties fix the state. `$UnitSystem` selects SI or English units,
+  mass or molar basis.
+- An unknown temperature, pressure or quality without a guess starts at an ordinary state (300 K, 1 atm, 0.5) where the
+  default guess of 1 would leave a property function without a value.
+- A property without data for the substance is an error, not an estimate.
+- The routines that EES takes from its own DLLs are built in, with EES's arguments: `PWF`, `NH3H2O`, `NASA`, the library Gen_EOS
+  (`Compress`, `EnthDep`, `EntrDep`, `FugCoef`), the library Peng_Robinson (`AB_PR`, `Z_G_PR`, `H_dep_PR`, `phi_i_PR` and the others)
+  and the library LIBR (`P_LiBr('SI', T, X)`, `Q_LiBr` and the others). A test compares them with the DLLs of an EES installation.
+  They agree to 0.04 %, which is EES's rounding of constants. The exception is ammonia-water with two phases: the
+  composition of the phases differs by up to 0.006, and by more near ammonia's critical point, because the equilibrium in EES's
+  procedure does not follow from its own Gibbs energy. `$Include 'nh3h2o.dlp'` gives EES's numbers.
+- `ek_LJ` and `sigma_LJ` (Lennard-Jones) and `Dipole` come from published tables. `UncertaintyOf`, `Uncert.ParDif` and
+  `Uncert.Percent` give the results of the last uncertainty propagation.
+- `NASA` and `NH3H2O` use K, bar, kJ/kmol and kJ/kg whatever `$UnitSystem` says, as in EES.
 
 ---
 
-## 11. License
+## 11. Agreement with EES
+
+Measured with `lse verify-ees` on EES's 143 example files, against the solution that EES saved
+in each, at a relative tolerance of 0.001 and without EES's libraries. The verdict for each
+file is in `LibreSolvE.Conformance/Data/ees-corpus-baseline.txt`, and a test fails when one
+gets worse. A verdict is only about F2; stored Parametric Tables are compared separately.
+
+| Files | Result | Reason |
+|---|---|---|
+| 81 | Every variable agrees | |
+| 20 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
+| 25 | Not solved with F2 | 17 need a Parametric Table (F3), 4 need Min/Max (F4), 3 take an input from Excel, `$Input` or a table of texts, 1 needs EES's compact heat exchanger library |
+| 13 | Nothing to compare | The file holds no solution |
+| 4 | Saved values are not a solution | They do not satisfy the file's own equations |
+
+The four Min/Max examples were checked against known answers: the shooting problem gives
+y'(0) = 11.95236 (exact), the rotating disk 0.5102 and -0.6159 (White), and the regression
+equals linear least squares.
+
+Of the worked examples in EES's function help, 50 agree, 19 differ and 28 give no value;
+with EES's libraries it is 66, 14 and 17. All 50 of EES's `.LIB` files parse.
+
+**Limits.** An integration stops with an error, not with a partial result, after 2,000,000
+fixed steps. A result whose equations are not satisfied is reported as not solved.
+
+**Not supported**
+
+- `.LKT` lookup files are read and written; `.PAR`, `.LKT64` and `.PAR64` files are not.
+- Viscosity, conductivity and surface tension of ammonia-water.
+- Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
+  and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
+  R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
+- EES's Array Editor, Computational Flow window, Purge Unused Variables and Make Distributable Program.
+- The window app does not work with screen readers on Linux, a limit of Avalonia 11.
+
+Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the others need a library
+(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,289 of the
+27,333 computed cells equal the stored ones. The others are mostly in tables that EES filled in several loops over
+the engine and compressor cycles, use random numbers (`Beer.EES`, `curvefit.ees`), were stored with other
+equations (`DFQ_1.ees`, `DualAxes.EES`), or lie on another solution branch (`nozzle.EES`).
+
+Speed has not been compared with EES, because EES was not run for this comparison.
+
+---
+
+## 12. License
 
 **LGPL-3.0** (`LICENSE`).

@@ -1,5 +1,6 @@
 // LibreSolvE.Core/Evaluation/EngineeringLibraries.cs
 using System;
+using LibreSolvE.Core.Properties;
 
 namespace LibreSolvE.Core.Evaluation;
 
@@ -19,6 +20,44 @@ public static class EngineeringLibraries
         // --- Fluid Mechanics ---
         reg.RegisterFunction("Moody_f", 2, 2, args => MoodyFrictionFactor(args[0], args[1]),
             "Fluid Mechanics", "Moody_f(Re, eps_D)", "Darcy friction factor (laminar 64/Re + exact Colebrook-White)");
+        reg.RegisterFunction("MoodyChart", 2, 2, args => ChurchillFrictionFactor(args[0], args[1]),
+            "Fluid Mechanics", "MoodyChart(Re, eps_D)", "Darcy friction factor from Churchill's relation, as in EES; smooth from laminar to turbulent flow");
+
+        // Crane TP-410 Minor Loss K-factors (EES Fluid Mechanics library parity)
+        reg.RegisterFunction("K_45deg_elbow", 1, 1, args => 16.0 * ChurchillFrictionFactor(1e8, args[0]),
+            "Fluid Mechanics", "K_45deg_elbow(e_D)", "Minor loss K-factor for 45-degree standard elbow (Crane TP-410)");
+        reg.RegisterFunction("K_90deg_elbow", 1, 1, args => 30.0 * ChurchillFrictionFactor(1e8, args[0]),
+            "Fluid Mechanics", "K_90deg_elbow(e_D)", "Minor loss K-factor for 90-degree standard elbow (Crane TP-410)");
+        reg.RegisterFunction("K_tee_line", 1, 1, args => 20.0 * ChurchillFrictionFactor(1e8, args[0]),
+            "Fluid Mechanics", "K_tee_line(e_D)", "Minor loss K-factor for standard tee through-run");
+        reg.RegisterFunction("K_tee_branch", 1, 1, args => 60.0 * ChurchillFrictionFactor(1e8, args[0]),
+            "Fluid Mechanics", "K_tee_branch(e_D)", "Minor loss K-factor for standard tee branch flow");
+        reg.RegisterFunction("K_gate_valve", 1, 1, args => 8.0 * ChurchillFrictionFactor(1e8, args[0]),
+            "Fluid Mechanics", "K_gate_valve(e_D)", "Minor loss K-factor for fully open gate valve");
+        reg.RegisterFunction("K_Sharp_Edged_Pipe_Inlet", 1, 1, _ => 0.5,
+            "Fluid Mechanics", "K_Sharp_Edged_Pipe_Inlet(D)", "Minor loss K-factor for sharp-edged pipe entrance (0.5)");
+        reg.RegisterFunction("K_ReturnBend", 1, 1, args => Math.Max(0.2, 50.0 * ChurchillFrictionFactor(1e8, args[0])),
+            "Fluid Mechanics", "K_ReturnBend(e_D)", "Minor loss K-factor for 180-degree return bend");
+        reg.RegisterFunction("K_Sharp_Edged_Pipe_Exit", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Fluid Mechanics", "K_Sharp_Edged_Pipe_Exit('turbulent')", "Minor loss K-factor for pipe exit (1.0 turbulent, 2.0 laminar)");
+        reg.RegisterFunction("ANGLEDEG", 1, 2, a => a.Length == 2 ? Math.Atan2(a[1], a[0]) * 180.0 / Math.PI : (a[0] >= 0 ? 0.0 : 180.0),
+            "Complex", "ANGLEDEG(z)", "Complex phase angle in degrees");
+        reg.RegisterFunction("Blackbody", 3, 3, args => BlackbodyBandFraction(args[2] * args[0]) - BlackbodyBandFraction(args[1] * args[0]),
+            "Radiation", "Blackbody(T, lambda1, lambda2)", "Fraction of blackbody radiation between lambda1 and lambda2 [um] at T [K]");
+
+        // Engineering Economics (EES PWF library)
+        reg.RegisterFunction("PWF", 3, 3, args =>
+        {
+            double N = args[0], i = args[1], d = args[2];
+            if (Math.Abs(d - i) < 1e-12) return N / (1.0 + i);
+            return (1.0 / (d - i)) * (1.0 - Math.Pow((1.0 + i) / (1.0 + d), N));
+        }, "Economics", "PWF(N, i, d)", "Present Worth Factor for N periods, inflation rate i, discount rate d");
+
+        // Kelvin functions (EES KelvinFunctions.LIB parity: Ber, Bei, Ker, Kei via power/asymptotic series)
+        reg.RegisterFunction("Ber", 1, 1, args => KelvinBer(args[0]), "Special", "Ber(x)", "Kelvin function ber_0(x)");
+        reg.RegisterFunction("Bei", 1, 1, args => KelvinBei(args[0]), "Special", "Bei(x)", "Kelvin function bei_0(x)");
+        reg.RegisterFunction("RealCubicRoot", 4, 4, args => SolveRealCubicRoot(args[0], args[1], args[2], args[3]),
+            "Math", "RealCubicRoot(a, b, c, d)", "Primary real root of a*x^3 + b*x^2 + c*x + d = 0");
 
         // --- Convection Heat Transfer ---
         reg.RegisterFunction("Nu_Pipe_DittusBoelter", 2, 3, args =>
@@ -182,6 +221,95 @@ public static class EngineeringLibraries
             "Complex", "Cmplx_DivRe(a, b, c, d)", "Real part of (a+jb)/(c+jd)");
         reg.RegisterFunction("Cmplx_DivIm", 4, 4, args => (args[1] * args[2] - args[0] * args[3]) / (args[2] * args[2] + args[3] * args[3]),
             "Complex", "Cmplx_DivIm(a, b, c, d)", "Imaginary part of (a+jb)/(c+jd)");
+
+        // --- EES's libraries Gen_EOS and Peng_Robinson ---
+        const string Eos = "Thermodynamics (EOS)";
+        double W(double[] a) => a.Length > 2 ? a[2] : 0.1;
+        reg.RegisterFunction("COMPRESS", 2, 3, a => CubicEquations.Compressibility(a[0], a[1], W(a)), Eos, "COMPRESS(Tr, Pr [,w])", "Compressibility factor, equation of Soave");
+        reg.RegisterFunction("ENTHDEP", 2, 3, a => CubicEquations.EnthalpyDeparture(a[0], a[1], W(a)), Eos, "ENTHDEP(Tr, Pr [,w])", "Enthalpy departure (h_ig - h)/(R Tc), equation of Soave");
+        reg.RegisterFunction("ENTRDEP", 2, 3, a => CubicEquations.EntropyDeparture(a[0], a[1], W(a)), Eos, "ENTRDEP(Tr, Pr [,w])", "Entropy departure (s_ig - s)/R, equation of Soave");
+        reg.RegisterFunction("FUGCOEF", 2, 3, a => CubicEquations.FugacityCoefficient(a[0], a[1], W(a)), Eos, "FUGCOEF(Tr, Pr [,w])", "Fugacity coefficient, equation of Soave");
+        reg.RegisterFunction("Z_G_PR", 2, 2, a => CubicEquations.PengRobinsonZ(a[0], a[1], vapor: true), Eos, "Z_G_PR(A, B)", "Compressibility factor of the vapour, Peng-Robinson");
+        reg.RegisterFunction("Z_L_PR", 2, 2, a => CubicEquations.PengRobinsonZ(a[0], a[1], vapor: false), Eos, "Z_L_PR(A, B)", "Compressibility factor of the liquid, Peng-Robinson");
+        reg.RegisterFunction("H_DEP_PR", 4, 4, a => CubicEquations.PengRobinsonEnthalpyDeparture(a[0], a[1], a[2], a[3]), Eos, "H_DEP_PR(Tr, w, Z, B)", "Enthalpy departure (h_ig - h)/(R Tc), Peng-Robinson");
+        reg.RegisterFunction("S_DEP_PR", 4, 4, a => CubicEquations.PengRobinsonEntropyDeparture(a[0], a[1], a[2], a[3]), Eos, "S_DEP_PR(Tr, w, Z, B)", "Entropy departure (s_ig - s)/R, Peng-Robinson");
+        reg.RegisterFunction("PHI_PR", 3, 3, a => CubicEquations.PengRobinsonFugacity(a[0], a[1], a[2]), Eos, "PHI_PR(Z, A, B)", "Fugacity coefficient, Peng-Robinson");
+        reg.RegisterFunction("PHI_I_PR", 7, -1, CubicEquations.PengRobinsonPartialFugacity, Eos, "PHI_I_PR(N, i, Z, y[1..N], A[1..N], B[1..N], k[1..N,1..N])", "Fugacity coefficient of component i of a mixture, Peng-Robinson");
+        reg.RegisterFunction("DADT_MIX_PR", 7, -1, CubicEquations.PengRobinsonDaDt, Eos, "DADT_MIX_PR(N, T, Tc[1..N], Pc[1..N], w[1..N], y[1..N], k[1..N,1..N])", "da/dT of a mixture [Pa-m^6/kmol^2-K], Peng-Robinson");
+
+        // --- 3D Radiation View Factors (Howell Analytical + Monte Carlo) ---
+        reg.RegisterFunction("F3D_1", 3, 3, a => ViewFactors.F3D_1(a[0], a[1], a[2]),
+            "Radiation", "F3D_1(a, b, c)", "Parallel directly opposed rectangles a x b separated by c");
+        reg.RegisterFunction("F3D_2", 3, 3, a => ViewFactors.F3D_2(a[0], a[1], a[2]),
+            "Radiation", "F3D_2(a, b, c)", "Rectangle of height a to a perpendicular one of height b, common edge c");
+        reg.RegisterFunction("F3D_3", 3, 3, a => ViewFactors.F3D_3(a[0], a[1], a[2]),
+            "Radiation", "F3D_3(r1, r2, h)", "Parallel coaxial circular disks");
+        reg.RegisterFunction("F3D_4", 3, 3, a => ViewFactors.F3D_4(a[0], a[1], a[2]),
+            "Radiation", "F3D_4(r_1, r_2, w)", "Inner to outer coaxial cylinder of length w");
+
+        // --- Heat Transfer Handbook: Fins, Conduction Shape Factors, Transient Conduction ---
+        reg.RegisterFunction("Eta_Fin_Straight_Rect", 4, 4, a => EesHandbookLibraries.EtaFinStraightRect(a[0], a[1], a[2], a[3]),
+            "Heat Transfer", "Eta_Fin_Straight_Rect(t, L, h, k)", "Straight rectangular fin efficiency");
+        reg.RegisterFunction("Eta_Fin_Pin_Cyl", 4, 4, a => EesHandbookLibraries.EtaFinPinCyl(a[0], a[1], a[2], a[3]),
+            "Heat Transfer", "Eta_Fin_Pin_Cyl(D, L, h, k)", "Cylindrical pin fin efficiency");
+        reg.RegisterFunction("Eta_Fin_Annular_Rect", 5, 5, a => EesHandbookLibraries.EtaFinAnnularRect(a[0], a[1], a[2], a[3], a[4]),
+            "Heat Transfer", "Eta_Fin_Annular_Rect(t, r_1, r_2, h, k)", "Annular rectangular-profile fin efficiency");
+        reg.RegisterFunction("SF_1", 2, 2, a => EesHandbookLibraries.ShapeFactor(1, a), "Heat Transfer", "SF_1(D, w)", "Shape factor: buried sphere");
+        reg.RegisterFunction("SF_2", 3, 3, a => EesHandbookLibraries.ShapeFactor(2, a), "Heat Transfer", "SF_2(D, w, L)", "Shape factor: buried horizontal cylinder");
+        reg.RegisterFunction("SF_3", 2, 2, a => EesHandbookLibraries.ShapeFactor(3, a), "Heat Transfer", "SF_3(D, L)", "Shape factor: vertical cylinder in a semi-infinite medium");
+        reg.RegisterFunction("SF_4", 4, 4, a => EesHandbookLibraries.ShapeFactor(4, a), "Heat Transfer", "SF_4(D_1, D_2, w, L)", "Shape factor: two parallel cylinders");
+        reg.RegisterFunction("SF_5", 4, 4, a => EesHandbookLibraries.ShapeFactor(5, a), "Heat Transfer", "SF_5(d_in, d_out, L, N)", "Shape factor: polygon inside a polygon");
+        reg.RegisterFunction("SF_6", 4, 4, a => EesHandbookLibraries.ShapeFactor(6, a), "Heat Transfer", "SF_6(b, a, w, L)", "Shape factor: buried beam");
+        reg.RegisterFunction("SF_7", 3, 3, a => EesHandbookLibraries.ShapeFactor(7, a), "Heat Transfer", "SF_7(b, a, L)", "Shape factor: square tube");
+        reg.RegisterFunction("SF_8", 1, 1, a => EesHandbookLibraries.ShapeFactor(8, a), "Heat Transfer", "SF_8(D)", "Shape factor: disk on the surface");
+        reg.RegisterFunction("SF_9", 4, 4, a => EesHandbookLibraries.ShapeFactor(9, a), "Heat Transfer", "SF_9(d_in, d_out, L, N)", "Shape factor: circle inside a polygon");
+        reg.RegisterFunction("SF_10", 3, 3, a => EesHandbookLibraries.ShapeFactor(10, a), "Heat Transfer", "SF_10(D, w, L)", "Shape factor: cylinder midway between plates");
+        reg.RegisterFunction("Transient_Plane_Wall", 3, 3, a => EesHandbookLibraries.TransientConductionTheta(0, a[0], a[1], a[2]),
+            "Heat Transfer", "Transient_Plane_Wall(x_star, Fo, Bi)", "Exact eigenseries theta* for 1D plane wall");
+        reg.RegisterFunction("Transient_Cylinder", 3, 3, a => EesHandbookLibraries.TransientConductionTheta(1, a[0], a[1], a[2]),
+            "Heat Transfer", "Transient_Cylinder(r_star, Fo, Bi)", "Exact eigenseries theta* for infinite cylinder");
+        reg.RegisterFunction("Transient_Sphere", 3, 3, a => EesHandbookLibraries.TransientConductionTheta(2, a[0], a[1], a[2]),
+            "Heat Transfer", "Transient_Sphere(r_star, Fo, Bi)", "Exact eigenseries theta* for sphere");
+
+        // --- Mechanical Design (Stress Concentration Factors) & Solid-State Physics ---
+        reg.RegisterFunction("SCF_Hole_Plate", 2, 2, a => EesHandbookLibraries.ScfHolePlate(a[0], a[1]),
+            "Mechanical Design", "SCF_Hole_Plate(d, W)", "Pilkey/Peterson Kt for plate with central circular hole");
+        reg.RegisterFunction("SCF_Fillet_Shaft", 3, 3, a => EesHandbookLibraries.ScfFilletShaft(a[0], a[1], a[2]),
+            "Mechanical Design", "SCF_Fillet_Shaft(D, d, r)", "Pilkey/Peterson Kt for stepped shaft fillet in bending");
+        reg.RegisterFunction("SCF_Notch_Plate", 3, 3, a => EesHandbookLibraries.ScfNotchPlate(a[0], a[1], a[2]),
+            "Mechanical Design", "SCF_Notch_Plate(W, w, r)", "Pilkey/Peterson Kt for double edge-notched plate");
+        reg.RegisterFunction("Debye", 1, 1, a => EesHandbookLibraries.Debye(a[0]),
+            "Physics", "Debye(x)", "Debye integral function D_3(x) (16-pt Gauss-Legendre)");
+
+        // --- Evaluator-dispatched String-Argument Engineering Functions (metadata for lse info & Function Builder) ---
+        reg.RegisterFunction("VoltTC", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Thermocouples (ITS-90)", "VoltTC('K', T)", "NIST ITS-90 thermocouple EMF [mV] for Types E,J,K,T,N,R,S,B");
+        reg.RegisterFunction("TempTC", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Thermocouples (ITS-90)", "TempTC('K', mV)", "NIST ITS-90 thermocouple temperature from EMF [mV]");
+        reg.RegisterFunction("FoulingFactor", 1, 1, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "FoulingFactor('Water')", "TEMA fouling resistance R_f [m^2-K/W]");
+        reg.RegisterFunction("Emissivity", 1, 2, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Radiation", "Emissivity('Aluminum_Polished' [, T])", "Engineering surface total hemispherical emissivity");
+        reg.RegisterFunction("Fuller_Diffusion", 4, 4, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Mass Transfer", "Fuller_Diffusion('Air', 'H2O', T, P)", "Fuller-Schettler-Giddings binary gas diffusivity [m^2/s]");
+        reg.RegisterFunction("Nucleate_Boiling", 4, 5, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "Nucleate_Boiling('Water', T_sat, T_w, C_sf)", "Rohsenow pool nucleate boiling heat flux [W/m^2]");
+        reg.RegisterFunction("Boiling_CHF", 2, 2, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "Boiling_CHF('Water', T_sat)", "Zuber pool boiling critical heat flux [W/m^2]");
+        reg.RegisterFunction("Condensation_Vertical_Plate", 4, 4, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "Condensation_Vertical_Plate('Water', T_sat, T_s, L)", "Nusselt film condensation h on vertical plate [W/m^2-K]");
+        reg.RegisterFunction("Condensation_Horizontal_Tube", 4, 4, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "Condensation_Horizontal_Tube('Water', T_sat, T_s, D)", "Nusselt film condensation h on horizontal tube [W/m^2-K]");
+        reg.RegisterFunction("HX", 4, 5, _ => throw new NotImplementedException("Dispatched by evaluator."),
+            "Heat Transfer", "HX('counterflow', NTU, C1, C2, 'epsilon')", "EES effectiveness-NTU heat exchanger library");
+    }
+
+    /// <summary>Churchill (1977), valid for all Reynolds numbers. EES uses it for MoodyChart and, at Re = 1e8, for its minor-loss library.</summary>
+    public static double ChurchillFrictionFactor(double re, double relRough)
+    {
+        if (re <= 0) throw new ArgumentException("Reynolds number must be positive.");
+        double a = Math.Pow(2.457 * Math.Log(1 / (Math.Pow(7 / re, 0.9) + 0.27 * relRough)), 16), b = Math.Pow(37530 / re, 16);
+        return 8 * Math.Pow(Math.Pow(8 / re, 12) + Math.Pow(a + b, -1.5), 1.0 / 12);
     }
 
     public static double MoodyFrictionFactor(double re, double relRough)
@@ -223,5 +351,58 @@ public static class EngineeringLibraries
             sum += Math.Exp(-mz) / m * (zeta * zeta * zeta + 3.0 * zeta * zeta / m + 6.0 * zeta / (m * m) + 6.0 / (m * m * m));
         }
         return Math.Clamp(15.0 / Math.Pow(Math.PI, 4) * sum, 0.0, 1.0);
+    }
+
+    private static double KelvinBer(double x)
+    {
+        double sum = 1.0;
+        double x4 = Math.Pow(x * 0.5, 4);
+        double term = 1.0;
+        for (int k = 1; k <= 25; k++)
+        {
+            double d = (2 * k - 1) * (2 * k);
+            term = -term * x4 / (d * d);
+            sum += term;
+            if (Math.Abs(term) < 1e-15 * Math.Abs(sum)) break;
+        }
+        return sum;
+    }
+
+    private static double KelvinBei(double x)
+    {
+        double t0 = 0.25 * x * x;
+        double sum = t0;
+        double x4 = t0 * t0;
+        double term = t0;
+        for (int k = 1; k <= 25; k++)
+        {
+            double d = (2 * k) * (2 * k + 1);
+            term = -term * x4 / (d * d);
+            sum += term;
+            if (Math.Abs(term) < 1e-15 * Math.Abs(sum)) break;
+        }
+        return sum;
+    }
+
+    private static double SolveRealCubicRoot(double a, double b, double c, double d)
+    {
+        if (Math.Abs(a) < 1e-15)
+        {
+            if (Math.Abs(b) < 1e-15) return Math.Abs(c) > 1e-15 ? -d / c : 0.0;
+            double disc2 = Math.Max(0.0, c * c - 4.0 * b * d);
+            return (-c + Math.Sqrt(disc2)) / (2.0 * b);
+        }
+        double p = (3.0 * a * c - b * b) / (3.0 * a * a);
+        double q = (2.0 * b * b * b - 9.0 * a * b * c + 27.0 * a * a * d) / (27.0 * a * a * a);
+        double disc = (q * q) / 4.0 + (p * p * p) / 27.0;
+        double shift = -b / (3.0 * a);
+        if (disc >= 0.0)
+        {
+            double s = Math.Sqrt(disc);
+            return Math.Cbrt(-q * 0.5 + s) + Math.Cbrt(-q * 0.5 - s) + shift;
+        }
+        double r = Math.Sqrt(-(p * p * p) / 27.0);
+        double phi = Math.Acos(Math.Clamp(-q / (2.0 * r), -1.0, 1.0));
+        return 2.0 * Math.Cbrt(r) * Math.Cos(phi / 3.0) + shift;
     }
 }

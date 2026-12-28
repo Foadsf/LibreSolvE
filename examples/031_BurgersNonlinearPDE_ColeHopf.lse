@@ -1,11 +1,11 @@
 {=============================================================================
   Example 031: 1D Viscous Burgers' Nonlinear PDE (Exact Cole-Hopf Travelling Wave)
   Governing PDE:  d(u)/dt + u * d(u)/dx = nu * d^2(u)/dx^2
-  Solved canonically via Method of Lines + L-stable Implicit BDF2 (SparseNewton)
+  Solved canonically via Method of Lines + L-stable implicit SDIRK4 (SparseNewton)
 =============================================================================}
 
 {$PDE domain x=[0, 1] N=41}
-{$PDE time t=[0, 0.5] dt=0.05 method=BDF2}
+{$PDE time t=[0, 0.5] dt=0.05 method=stiff}
 
 nu = 0.05
 x0 = 0.25

@@ -6,17 +6,18 @@ namespace LibreSolvE.Core.Evaluation;
 
 public enum SolverType
 {
-    HybridNewton,       // Default: Tarjan SCC block decomposition + Sparse/Dense Damped Newton-Raphson / LM
+    HybridNewton,       // Default: Tarjan SCC block decomposition + Sparse/Dense Damped Newton-Raphson / Broyden / LM
     LevenbergMarquardt, // Gradient-based LM
     NelderMead          // Derivative-free simplex method
 }
 
 public enum OdeIntegrationMethod
 {
-    Auto,   // Explicit RK45 with automatic stiffness detection -> L-stable Implicit BDF2
-    Rk45,   // Adaptive Dormand-Prince RK45
-    Rk4,    // Fixed-step classic RK4
-    Bdf2    // L-stable Implicit BDF1/BDF2 with sparse Newton-Raphson (ideal for stiff PDEs)
+    Auto,                 // Explicit RK45 with automatic stiffness detection -> L-stable SDIRK4
+    Rk45,                 // Adaptive Dormand-Prince RK45
+    Rk4,                  // Fixed-step classic RK4
+    Stiff,                // L-stable implicit SDIRK4 with sparse Newton iteration, for stiff systems and PDEs (the name is kept for existing files)
+    TrapezoidalRichardson // EES-faithful adaptive trapezoidal rule with 4th-order Richardson extrapolation (fn_c06370)
 }
 
 public class SolverSettings
@@ -24,7 +25,11 @@ public class SolverSettings
     public SolverType SolverType { get; set; } = SolverType.HybridNewton;
     public OdeIntegrationMethod OdeMethod { get; set; } = OdeIntegrationMethod.Auto;
     public double Tolerance { get; set; } = 1e-9;
+    public double ChangeTolerance { get; set; } = 1e-9;
     public int MaxIterations { get; set; } = 1000;
+    public double MaxTimeSeconds { get; set; } = 60.0;
+    public bool EnableFallbackRetry { get; set; } = true;
+    public bool EnableBroydenUpdates { get; set; } = true;
 
     private readonly Dictionary<string, VariableSettings> _variableSettings =
         new(StringComparer.OrdinalIgnoreCase);
@@ -61,6 +66,12 @@ public class SolverSettings
     public double GetGuessValue(string variableName, double defaultValue = 1.0)
         => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : defaultValue;
 
+    /// <summary>Records the iterations of the main program; not copied, so that functions and subprograms leave no trace.</summary>
+    internal SolverTrace? Trace { get; set; }
+
+    /// <summary>Stops a running solve; the result then reports that it was cancelled.</summary>
+    public System.Threading.CancellationToken Cancellation { get; set; }
+
     public SolverSettings Clone()
     {
         var copy = new SolverSettings
@@ -68,7 +79,12 @@ public class SolverSettings
             SolverType = SolverType,
             OdeMethod = OdeMethod,
             Tolerance = Tolerance,
-            MaxIterations = MaxIterations
+            ChangeTolerance = ChangeTolerance,
+            MaxIterations = MaxIterations,
+            MaxTimeSeconds = MaxTimeSeconds,
+            Cancellation = Cancellation,
+            EnableFallbackRetry = EnableFallbackRetry,
+            EnableBroydenUpdates = EnableBroydenUpdates
         };
         foreach (var kvp in _variableSettings)
         {

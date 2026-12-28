@@ -128,7 +128,7 @@ public static class EngineeringReportGenerator
         sb.AppendLine("body{font-family:'Segoe UI',system-ui,sans-serif;max-width:1040px;margin:28px auto;padding:0 20px;color:#0f172a;background:#f8fafc;line-height:1.5}");
         sb.AppendLine("h1{color:#0c4a6e;border-bottom:2px solid #0284c7;padding-bottom:8px;margin-bottom:6px}");
         sb.AppendLine("h2{color:#1e3a5f;margin-top:26px;font-size:1.15rem;border-left:4px solid #0284c7;padding-left:10px}");
-        sb.AppendLine(".kpi{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0}");
+        sb.AppendLine(".kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0}");
         sb.AppendLine(".card{background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:140px;box-shadow:0 1px 2px rgba(0,0,0,.04)}");
         sb.AppendLine(".card .lbl{font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em}");
         sb.AppendLine(".card .val{font-size:17px;font-weight:700;color:#0f172a}");
@@ -163,10 +163,13 @@ public static class EngineeringReportGenerator
             sb.AppendLine("</div>");
         }
 
+        if (result.Remarks.Any())
+            sb.AppendLine("<h2>Remarks</h2><ul>" + string.Concat(result.Remarks.Select(m => $"<li>{E(m)}</li>")) + "</ul>");
+
         if (result.Store != null)
         {
             sb.AppendLine("<h2>Solution Table</h2><table><thead><tr><th>Variable</th><th style='text-align:right'>Value</th><th>Units</th><th>Source</th></tr></thead><tbody>");
-            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 double val = result.Store.GetVariable(name);
                 string u = result.Store.GetUnit(name);
@@ -194,8 +197,9 @@ public static class EngineeringReportGenerator
         if (result.Plots.Count > 0)
         {
             sb.AppendLine("<h2>Plots &amp; Property Diagrams</h2>");
+            var svg = new SvgPlotRenderer();
             foreach (var plot in result.Plots)
-                sb.AppendLine($"<div class='plotbox'>{RenderInlineSvg(plot)}</div>");
+                sb.AppendLine($"<div class='plotbox'>{svg.RenderToSvg(plot, 720, 420, false)}</div>");
         }
 
         sb.AppendLine($"<h2>Source Model</h2><pre>{E(sourceCode)}</pre>");
@@ -207,52 +211,31 @@ public static class EngineeringReportGenerator
     {
         var sb = new StringBuilder();
         sb.AppendLine($"% LibreSolvE LaTeX Engineering Summary: {title}");
+        foreach (string remark in result.Remarks) sb.AppendLine("% " + remark.ReplaceLineEndings(" "));
         sb.AppendLine("\\begin{align*}");
         foreach (var eq in result.FormattedEquations)
             sb.AppendLine("  " + eq.Replace(" = ", " &= ").Replace("·", " \\cdot ") + " \\\\");
         sb.AppendLine("\\end{align*}");
-        return sb.ToString();
-    }
-
-    private static string RenderInlineSvg(PlotData plot)
-    {
-        const int W = 720, H = 360, ML = 64, MR = 24, MT = 36, MB = 48;
-        var allX = plot.Series.SelectMany(s => s.XValues).Where(double.IsFinite).ToList();
-        var allY = plot.Series.SelectMany(s => s.YValues).Where(double.IsFinite).ToList();
-        if (allX.Count == 0 || allY.Count == 0) return "<p>(Empty plot)</p>";
-
-        double minX = allX.Min(), maxX = allX.Max();
-        double minY = allY.Min(), maxY = allY.Max();
-        if (Math.Abs(maxX - minX) < 1e-12) { minX -= 1; maxX += 1; }
-        if (Math.Abs(maxY - minY) < 1e-12) { minY -= 1; maxY += 1; }
-
-        double MapX(double x) => ML + (x - minX) / (maxX - minX) * (W - ML - MR);
-        double MapY(double y) => H - MB - (y - minY) / (maxY - minY) * (H - MT - MB);
-
-        string[] colors = { "#0284c7", "#dc2626", "#059669", "#d97706", "#7c3aed" };
-        var sb = new StringBuilder();
-        sb.AppendLine($"<svg xmlns='http://www.w3.org/2000/svg' width='{W}' height='{H}' viewBox='0 0 {W} {H}'>");
-        sb.AppendLine($"<rect width='{W}' height='{H}' fill='#ffffff'/>");
-        sb.AppendLine($"<text x='{W / 2}' y='22' text-anchor='middle' font-size='14' font-weight='bold' fill='#0f172a'>{WebUtility.HtmlEncode(plot.Settings.Title)}</text>");
-        sb.AppendLine($"<rect x='{ML}' y='{MT}' width='{W - ML - MR}' height='{H - MT - MB}' fill='none' stroke='#94a3b8'/>");
-
-        for (int sIdx = 0; sIdx < plot.Series.Count; sIdx++)
+        if (result.Store != null)
         {
-            var s = plot.Series[sIdx];
-            var pts = new StringBuilder();
-            for (int i = 0; i < Math.Min(s.XValues.Count, s.YValues.Count); i++)
+            var names = result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
+            if (names.Count > 0)
             {
-                if (!double.IsFinite(s.XValues[i]) || !double.IsFinite(s.YValues[i])) continue;
-                pts.AppendFormat(CultureInfo.InvariantCulture, "{0:F1},{1:F1} ", MapX(s.XValues[i]), MapY(s.YValues[i]));
+                sb.AppendLine();
+                sb.AppendLine("\\begin{tabular}{lll}");
+                sb.AppendLine("\\hline");
+                sb.AppendLine("Variable & Value & Units \\\\");
+                sb.AppendLine("\\hline");
+                foreach (var n in names)
+                {
+                    string vStr = result.Store.GetVariable(n).ToString("G8", CultureInfo.InvariantCulture);
+                    string uStr = result.Store.GetUnit(n);
+                    sb.AppendLine($"{n.Replace("_", "\\_")} & {vStr} & {(string.IsNullOrEmpty(uStr) ? "-" : uStr)} \\\\");
+                }
+                sb.AppendLine("\\hline");
+                sb.AppendLine("\\end{tabular}");
             }
-            string col = colors[sIdx % colors.Length];
-            sb.AppendLine($"<polyline fill='none' stroke='{col}' stroke-width='2.2' points='{pts}'/>");
-            sb.AppendLine($"<text x='{ML + 10 + sIdx * 145}' y='{MT + 16}' font-size='11' fill='{col}' font-weight='bold'>■ {WebUtility.HtmlEncode(s.Name)}</text>");
         }
-
-        sb.AppendLine($"<text x='{ML + (W - ML - MR) / 2}' y='{H - 10}' text-anchor='middle' font-size='12' fill='#334155'>{WebUtility.HtmlEncode(plot.Settings.XLabel)} [{minX:G4} .. {maxX:G4}]</text>");
-        sb.AppendLine($"<text x='16' y='{MT + (H - MT - MB) / 2}' text-anchor='middle' font-size='12' fill='#334155' transform='rotate(-90 16 {MT + (H - MT - MB) / 2})'>{WebUtility.HtmlEncode(plot.Settings.YLabel)} [{minY:G4} .. {maxY:G4}]</text>");
-        sb.AppendLine("</svg>");
         return sb.ToString();
     }
 }

@@ -8,13 +8,15 @@ namespace LibreSolvE.GUI;
 sealed class Program
 {
     public static string? InitialFilePath { get; private set; }
+    /// <summary>A macro named on the command line, played when the window is open.</summary>
+    public static string? InitialMacroPath { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
     {
         if (args.Contains("--version") || args.Contains("-v"))
         {
-            Console.WriteLine("LibreSolvE Studio GUI (lse-gui) v1.0.0");
+            Console.WriteLine($"LibreSolvE GUI (lse-gui) v{LseEngine.Version}");
             return 0;
         }
         if (args.Contains("--smoke-check"))
@@ -25,7 +27,17 @@ sealed class Program
             return 0;
         }
 
-        InitialFilePath = args.FirstOrDefault(a => !a.StartsWith('-') && System.IO.File.Exists(a));
+        var files = args.Where(a => !a.StartsWith('-')).ToList();
+        if (files.FirstOrDefault(f => !System.IO.File.Exists(f)) is { } missing)
+        {
+            Console.Error.WriteLine($"Error: file not found: '{missing}'.");
+            return 2;
+        }
+        InitialMacroPath = files.FirstOrDefault(f => f.EndsWith(".emf", StringComparison.OrdinalIgnoreCase));
+        InitialFilePath = files.FirstOrDefault(f => f != InitialMacroPath);
+        // The files that a macro opens are usually beside it.
+        if (InitialMacroPath != null && InitialFilePath == null)
+            System.IO.Directory.SetCurrentDirectory(System.IO.Path.GetDirectoryName(InitialMacroPath = System.IO.Path.GetFullPath(InitialMacroPath))!);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

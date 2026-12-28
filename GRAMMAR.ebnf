@@ -16,8 +16,8 @@
    Superset Invariant (Bidirectional Compatibility):
      Every non-EES extension (e.g., {$PLOT ...}, {$GUESS ...}, {$BOUNDS ...},
      {$PARAMETRIC ...}, {$SOLVER ...}) rides strictly inside standard EES
-     comments ({ ... } or " ... "), which real EES ignores. Therefore, any
-     valid LibreSolvE file parses cleanly in real EES.
+     comments ({ ... } or " ... "), which real EES ignores. The exceptions,
+     such as the PD() operators and $AutoUnits, are in COMPATIBILITY.md.
 
    Executable realization:
      LibreSolvE.Core/Grammar/EesLexer.g4
@@ -58,7 +58,8 @@ duplicate_stmt   = "DUPLICATE" , identifier , "=" , expression , "," , expressio
 
 call_stmt        = "CALL" , identifier , "(" , [ arg_list ] , [ ":" , arg_list ] , ")" , [ ";" ] ;
 
-equation         = expression , "=" , expression , [ ";" ] ;
+equation         = expression , "=" , expression , separator ;
+separator        = ";" | newline | comment ;   (* "x = 1 y = 2" on one line is an error *)
 
 (* --- Procedural statements (FUNCTION / PROCEDURE bodies only) --- *)
 
@@ -137,13 +138,15 @@ directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
 
 (* Preprocessor directives evaluated prior to parsing (preserving 1-based line numbers):
      $If / $IfNot / $Else / $EndIf (UnitSystem(...), ParametricTable, MinMax, Uncertainty, ...)
-     $Include 'path' (supports plain text, binary .EES, and compressed .EEZ)
+     $Include path | $Include 'path' (text, .EES, .EEZ, .LIB, .DLL, .DLF, .DLP, .FDL; $USERLIB\\... for EES's libraries)
+     Array ranges X[1..N], X[2, 1..N], X[1..M, 1..N] (all elements, the last index first)
      Array literal list assignments: X[1..N] = [v1, v2, ...] [unit]
 *)
 
-(* Comments (ignored by parser; nested braces allowed; NO // line comments) *)
+(* Comments (ignored by parser; nested braces allowed) *)
 comment_brace    = "{" , { comment_brace | ? any char except { or } ? } , "}" ;
 comment_quote    = '"' , { '""' | ? any char except " ? } , '"' ;
+comment_line     = '//' , { ? any char except line end ? } ;
 
 (* --- Newline Statement Termination & Line Continuation (Canonical EES) ---
    Newlines terminate statements at paren/bracket depth 0 after expression-ending
@@ -155,19 +158,20 @@ comment_quote    = '"' , { '""' | ? any char except " ? } , '"' ;
    Embedded inside `{ ... }` comments so legacy EES ignores them cleanly:
      {$PDE domain x=[a, b] N=41}
      {$PDE domain x=[a, b] Nx=15, y=[c, d] Ny=15}
-     {$PDE time t=[t0, t1] dt=0.05 method=BDF2|RK45|RK4|Auto}
+     {$PDE domain x=[a, b] Nx=15, y=[c, d] Ny=15, z=[e, f] Nz=15}
+     {$PDE time t=[t0, t1] dt=0.05 method=stiff|RK45|RK4|Auto}
      {$PDE fields u, v}
      {$BC x=0: u = 1, v = 0} | {$BC x=1: PD(u, x) = 0} | {$BC x=periodic: u} | {$BC boundary: u = 0}
      {$IC t=0: u = sin(pi*x), v = 1}
-     {$GUESS u=1.2} | {$BOUNDS T=[250, 2000]} | {$SOLVER ode=BDF2 tol=1e-10}
+     {$GUESS u=1.2} | {$BOUNDS T=[250, 2000]} | {$SOLVER ode=stiff tol=1e-10}
      {$PARAMETRIC Var=start..end:steps} | {$PLOT ...}
 
    Canonical continuum PDE operators (standard function_call syntax):
      PD(expr, x [, 1|2])       - 1st or 2nd partial derivative
      PD(expr, x, y)            - mixed 2nd partial derivative d^2/(dx dy)
-     PD(u, t)                  - time derivative (lowers to MOL Integral + BDF2)
+     PD(u, t)                  - time derivative (lowers to an Integral, method of lines)
      PD_UPWIND(u, vel, x)      - smooth flux-split upwind advection derivative
      DIV(D, u, x)              - conservative FVM d/dx(D * du/dx)
-     DIV_GRAD(D, u)            - conservative div(D * grad(u)) in 1D/2D
-     LAP(u)                    - Laplacian nabla^2(u) in 1D/2D
+     DIV_GRAD(D, u)            - conservative div(D * grad(u)) in 1D, 2D or 3D
+     LAP(u)                    - Laplacian nabla^2(u) in 1D, 2D or 3D
 *)

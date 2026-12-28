@@ -38,12 +38,51 @@ public class SolutionViewModel : ViewModelBase
         }
     }
 
-    public void UpdateResults(VariableStore? store)
+    public ObservableCollection<string> PrecisionOptions { get; } = new()
+    {
+        "Auto (G8)", "4 sig figs", "6 sig figs", "8 sig figs", "10 sig figs"
+    };
+
+    private string _selectedPrecision = "Auto (G8)";
+    public string SelectedPrecision
+    {
+        get => _selectedPrecision;
+        set
+        {
+            if (SetProperty(ref _selectedPrecision, value))
+                ReformatAllValues();
+        }
+    }
+
+    private string FormatValue(double val)
+    {
+        string fmt = _selectedPrecision switch
+        {
+            "4 sig figs" => "G4",
+            "6 sig figs" => "G6",
+            "8 sig figs" => "G8",
+            "10 sig figs" => "G10",
+            _ => "G8"
+        };
+        return val.ToString(fmt, CultureInfo.InvariantCulture);
+    }
+
+    private void ReformatAllValues()
+    {
+        foreach (var item in _allVariables)
+        {
+            if (item.Source != "String")
+                item.ValueFormatted = FormatValue(item.Value);
+        }
+        ApplyFilter();
+    }
+
+    public void UpdateResults(VariableStore? store, bool withArrays = true)
     {
         var items = new List<VariableResultItem>();
         if (store != null)
         {
-            foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            foreach (var name in store.GetAllVariableNames().Where(n => withArrays || !n.EndsWith(']')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 double val = store.GetVariable(name);
                 string u = store.GetUnit(name);
@@ -54,7 +93,7 @@ public class SolutionViewModel : ViewModelBase
                     Name = name,
                     FormattedSymbol = FormattedEquationRenderer.FormatIdent(name),
                     Value = val,
-                    ValueFormatted = val.ToString("G8", CultureInfo.InvariantCulture),
+                    ValueFormatted = FormatValue(val),
                     Units = string.IsNullOrEmpty(u) ? "-" : $"[{u}]",
                     Source = src
                 });
