@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Analysis;
@@ -69,6 +70,15 @@ public static partial class ParametricTableSolver
             prepared[r] = ModelFor(texts[r]);
         }
 
+        // A value in the table and another one in the equations: the run cannot satisfy both.
+        string? Contradiction(int r)
+        {
+            foreach (var equation in prepared[r].ExecAst.Statements.OfType<EquationNode>())
+                if (equation is { LeftHandSide: VariableNode { Name: var name }, RightHandSide: NumberNode { Value: var value } } && inputs[r].TryGetValue(name, out double cell) && Math.Abs(cell - value) > 1e-9 * Math.Abs(value))
+                    return FormattableString.Invariant($"Line {equation.Line} sets {name} to {value:G6}, but the table gives it the value {cell:G6}. Remove that equation, or put it between {{ }}.");
+            return null;
+        }
+
         var cancel = opts.SolverSettings.Cancellation;
         var results = new LseExecutionResult?[runs];
         LseExecutionResult SolveRun(int r, LseExecutionResult? warm = null)
@@ -130,7 +140,7 @@ public static partial class ParametricTableSolver
             output.Rows.Add(row);
             if (results[r] == null) continue;
             if (results[r]!.Succeeded) output.ConvergedRuns++;
-            else output.Failures[r] = results[r]!.FailureMessage ?? "Did not solve.";
+            else output.Failures[r] = Contradiction(r) ?? results[r]!.FailureMessage ?? "Did not solve.";
         }
         return output;
     }

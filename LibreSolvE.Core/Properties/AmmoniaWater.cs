@@ -33,7 +33,7 @@ public static class AmmoniaWater
     private static readonly double[] E =
     {
         -41.733398, 0.02414, 6.702285, -0.011475, 63.608967, -62.490768, 1.761064, 0.008626,
-        0.387983, 0.004772, -4.648107, 0.836376, -3.553627, 0.000904, 24.361723, -20.736547
+        0.387983, -0.004772, -4.648107, 0.836376, -3.553627, 0.000904, 24.361723, -20.736547
     };
 
     // Reduced Gibbs energy g and its derivatives with respect to reduced T and P.
@@ -124,7 +124,12 @@ public static class AmmoniaWater
     public static double BubbleTemperature(double P, double x)
     {
         double z = MoleFraction(x);
-        return Bisect(T => { var (a, b) = EquilibriumVapor(z, T / TB, P / PB); return a + b - 1; }, TMin, TMax, "P and x");
+        double Excess1(double T) { var (a, b) = EquilibriumVapor(z, T / TB, P / PB); return a + b - 1; }
+        // March up to the first sign change: far above saturation the liquid equation is unphysical.
+        const double step = 5;
+        for (double lo = TMin; lo < TMax; lo += step)
+            if (Excess1(lo) <= 0 && Excess1(lo + step) > 0) return Bisect(Excess1, lo, lo + step, "P and x");
+        throw new ArgumentException($"NH3H2O: no bubble temperature at P={P} bar, x={x} in the range of the property data.");
     }
 
     private static double SolveLogPressure(Func<double, double> f, double lo, double hi, string what)

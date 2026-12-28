@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using LibreSolvE.Core.Properties;
 using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.IO;
@@ -373,6 +374,33 @@ public class NativeEesCompatibilityTests
         Assert.Equal(9.0, res.Store.GetVariable("d"), 4);
         Assert.Equal(8.0, res.Store.GetVariable("b") + res.Store.GetVariable("c"), 4);
         Assert.InRange(res.Store.GetVariable("c"), 0.01, 0.25);
+    }
+
+    // Liquid volumes and enthalpies that EES's NH3H2O procedure gives (states of its absorption cycle example).
+    [Theory]
+    [InlineData(300.15, 13.5, 0.908539103419976, 60.449936, 0.42959503, 0.0015534699)]
+    [InlineData(300.15, 13.5, 0.307368430847276, -75.581394, 0.32078984, 0.0011228607)]
+    [InlineData(388.15, 13.5, 0.307368430847276, 312.13337, 1.4518303, 0.0012406668)]
+    public void AmmoniaWater_LiquidStatesMatchEes(double T, double P, double x, double h, double s, double v)
+    {
+        var state = AmmoniaWater.FromTPX(T, P, x);
+        Assert.Equal(h, state.H, 0.1);
+        Assert.Equal(s, state.S, 0.0005);
+        Assert.Equal(v, state.V, 3e-7);
+    }
+
+    [Theory]
+    [InlineData(1.7)]
+    [InlineData(13.5)]
+    [InlineData(40)]
+    public void AmmoniaWater_BubbleAndDewTemperaturesExistAtEveryComposition(double P)
+    {
+        foreach (double x in new[] { 0.0, 0.1, 0.3, 0.5, 0.9, 0.99, 1.0 })
+        {
+            double bubble = AmmoniaWater.BubbleTemperature(P, x), dew = AmmoniaWater.DewTemperature(P, x);
+            Assert.True(x is 0 or 1 ? Math.Abs(dew - bubble) < 1e-6 : dew > bubble, $"P={P}, x={x}: {bubble} .. {dew}");
+            Assert.Equal(P, AmmoniaWater.BubblePressure(bubble, x), P * 1e-6);
+        }
     }
 
     [Fact]

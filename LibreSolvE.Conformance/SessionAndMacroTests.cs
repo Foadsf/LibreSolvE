@@ -238,6 +238,16 @@ public sealed class SessionAndMacroTests : IDisposable
     }
 
     [Fact]
+    public void Table_NamesTheEquationThatContradictsAnInput()
+    {
+        var session = Session("x=2\ny=x^2");
+        var runner = new MacroRunner(session);
+        Assert.True(runner.Run("NewTable 'T' x y Rows=2\nAlterValues 'T' x First=2 Last=3\nSolveTable 'T'"), runner.Error);
+        Assert.Contains("Line 1 sets x to 2, but the table gives it the value 3", session.TableResult!.Failures[1]);
+        Assert.False(session.TableResult.Failures.ContainsKey(0));
+    }
+
+    [Fact]
     public void Macro_FindsAMaximumAndAnUncertainty()
     {
         var session = Session("y=4*x-x^2");
