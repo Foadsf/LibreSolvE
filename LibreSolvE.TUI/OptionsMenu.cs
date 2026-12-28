@@ -15,7 +15,7 @@ internal sealed partial class WorkbenchWindow
 {
     private void EditorKey(Key key)
     {
-        _editor.SetFocus();
+        ShowEquations();
         _editor.ProcessKey(new KeyEvent(key, new KeyModifiers { Ctrl = true }));
     }
 
@@ -27,11 +27,12 @@ internal sealed partial class WorkbenchWindow
     }
 
     /// <summary>Lets the user pick one line; null when none was chosen.</summary>
-    private static int? Choose(string title, IReadOnlyList<string> lines, string button = "Open")
+    private static int? Choose(string title, IReadOnlyList<string> lines, string button = "Open", int selected = 0)
     {
         int? chosen = null;
         var dialog = new Dialog(title, 76, Math.Min(lines.Count, 14) + 5);
         var list = new ListView(lines.ToList()) { X = 1, Y = 0, Width = Dim.Fill(1), Height = Dim.Fill(2) };
+        if (selected > 0) list.SelectedItem = selected;
         list.OpenSelectedItem += e => { chosen = e.Item; Application.RequestStop(); };
         var open = new Button(button, true);
         open.Clicked += () => { chosen = list.SelectedItem; Application.RequestStop(); };

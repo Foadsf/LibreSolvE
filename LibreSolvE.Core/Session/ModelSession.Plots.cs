@@ -110,6 +110,24 @@ public sealed partial class ModelSession
         return made;
     }
 
+    /// <summary>
+    /// The columns of a table that most likely go over a plot: x as it is there, and a y that it does not have yet.
+    /// On a T-s chart those are s[i] and T[i].
+    /// </summary>
+    public static (int X, int Y) ColumnsFor(DataTable table, SessionPlot? plot)
+    {
+        int count = table.Columns.Count;
+        if (plot == null) return (0, Math.Min(1, count - 1));
+        static string Bare(string s) { int end = s.IndexOfAny(new[] { ' ', '[', ',' }); return (end > 0 ? s[..end] : s).Trim(); }
+        // T[i] is what is wanted, not T_max.
+        int Find(string heading) { string name = Bare(heading); int at = table.Columns.FindIndex(c => Bare(c.Name).Equals(name, StringComparison.Ordinal)); return at >= 0 ? at : table.Columns.FindIndex(c => Bare(c.Name).Equals(name, StringComparison.OrdinalIgnoreCase)); }
+        int x = plot.Data.Series.Select(s => table.IndexOf(s.XName)).Append(Find(plot.Data.Settings.XLabel)).FirstOrDefault(i => i >= 0, 0);
+        bool Drawn(int column) => plot.Data.Series.Any(s => s.Name.Equals(table.Columns[column].Name, StringComparison.OrdinalIgnoreCase));
+        int y = Find(plot.Data.Settings.YLabel);
+        if (y < 0 || y == x || Drawn(y)) y = Enumerable.Range(0, count).FirstOrDefault(i => i != x && !Drawn(i), Math.Min(1, count - 1));
+        return (x, y);
+    }
+
     public void Overlay(SessionPlot plot, CurveRequest request)
     {
         if (plot.Data.IsThreeDimensional) throw new InvalidOperationException($"'{plot.Name}' is a plot in three dimensions; a curve cannot be laid over it.");

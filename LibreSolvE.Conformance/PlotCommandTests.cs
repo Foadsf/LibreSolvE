@@ -2,6 +2,7 @@ using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
+using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Session;
 using Xunit;
 
@@ -250,5 +251,75 @@ public sealed class PlotCommandTests : IDisposable
         // A column that says the same as another gives no answer instead of a wrong one.
         foreach (var (row, i) in table.Rows.Select((r, i) => (r, i))) table.Rows[i][2] = new DataCell(2 * row[1].Number);
         Assert.Throws<InvalidOperationException>(() => Regression.Linear(table, "y", new[] { "a", "b" }, new[] { 1, 1 }, false));
+    }
+
+    [Fact]
+    public void Guesses_TakeLimitsAndExpressions()
+    {
+        var scope = Solved("b=4\n").Scope;
+        var given = Regression.Guesses("a0=b/2, A2 = 5 (0..10)", scope);
+        Assert.Equal((2, double.NegativeInfinity, double.PositiveInfinity), given[0]);
+        Assert.Equal((1, double.NegativeInfinity, double.PositiveInfinity), given[1]);
+        Assert.Equal((5, 0, 10), given[2]);
+        Assert.Throws<FormatException>(() => Regression.Guesses("a7=1", scope));
+        Assert.Throws<FormatException>(() => Regression.Guesses("a0=20 (0..10)", scope));
+    }
+
+    [Fact]
+    public void EveryTypeOfPropertyPlot_SuggestsLinesThatCanBeDrawn()
+    {
+        var session = Solved("a=1\n");
+        foreach (string fluid in new[] { "R134a", "Water", "Air" })
+            foreach (string type in PropertyChart.TypeNames)
+            {
+                var (_, first, _, second) = PropertyChart.Suggested(fluid, type, session.Scope.Store.UnitSystem);
+                Assert.True(first.Length >= 3 && second.Length >= 3, $"{fluid} {type}");
+                Assert.All(first.Concat(second), v => Assert.True(double.IsFinite(v)));
+                Assert.NotEmpty(session.NewPropertyPlot(fluid, type, first, second).Data.Series);
+            }
+    }
+
+    [Fact]
+    public void AnOverlayOnAPropertyPlot_StartsWithTheVariablesOfItsAxes()
+    {
+        var session = Solved("duplicate i=1,3\n P[i]=100*i\n s[i]=1+i/10\n T[i]=20*i\nend\n");
+        var arrays = session.PlottableTables().First(t => t.Word == "ARR").Table;
+        var chart = session.NewPropertyPlot("R134a", "TS", new double[] { 200 }, Array.Empty<double>());
+        var (x, y) = ModelSession.ColumnsFor(arrays, chart);
+        Assert.StartsWith("s[", arrays.Columns[x].Name);
+        Assert.StartsWith("T[", arrays.Columns[y].Name);
+        var own = session.NewPlot(new PlotRequest(new[] { new CurveRequest("ARR", arrays.Columns[0].Name, arrays.Columns[1].Name) }));
+        Assert.Equal((0, 2), ModelSession.ColumnsFor(arrays, own));
+    }
+
+    [Theory]
+    [InlineData("h=enthalpy(R134a,T=20,x=1)", "R134a")]
+    [InlineData("\"about Water\" {Ammonia} h=enthalpy(Air,T=20)", "Air")]
+    [InlineData("F$='Steam'\nQ=enthalpy(Air,T=20)", "Steam")]
+    [InlineData("N2=3", null)]
+    public void ThePropertyPlot_StartsWithTheFluidOfTheModel(string equations, string? fluid) => Assert.Equal(fluid, PropertyChart.FluidOf(equations), ignoreCase: true);
+}
+
+public class MenuTests
+{
+    /// <summary>Alt and a letter must open the menu: an item inside with the letter of its menu would run instead.</summary>
+    [Fact]
+    public void EveryMenuOfTheWindowHasItsOwnLetters()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder != null && !File.Exists(Path.Combine(folder.FullName, "LibreSolvE.sln"))) folder = folder.Parent;
+        Assert.True(folder != null, "The sources are not here.");
+        var window = System.Xml.Linq.XDocument.Load(Path.Combine(folder!.FullName, "LibreSolvE.GUI", "Views", "MainWindow.axaml"));
+        var bar = window.Descendants().First(e => e.Name.LocalName == "Menu");
+        static string Header(System.Xml.Linq.XElement item) => (string?)item.Attribute("Header") ?? "";
+        static char? Letter(string header) => header.IndexOf('_') is >= 0 and var at && at + 1 < header.Length ? char.ToLowerInvariant(header[at + 1]) : null;
+        void Check(IEnumerable<System.Xml.Linq.XElement> items, string where, char? menu)
+        {
+            var list = items.Where(i => i.Name.LocalName == "MenuItem").ToList();
+            var twice = list.Where(i => Letter(Header(i)) != null).GroupBy(i => Letter(Header(i))).Where(g => g.Count() > 1 || g.Key == menu).SelectMany(g => g.Select(Header));
+            Assert.True(!twice.Any(), $"{where}: {string.Join(", ", twice)}");
+            foreach (var item in list) if (item.Elements().Any()) Check(item.Elements(), Header(item), menu == null ? Letter(Header(item)) : null);
+        }
+        Check(bar.Elements(), "The menu bar", null);
     }
 }

@@ -40,7 +40,7 @@
                 BorderBrush="{DynamicResource BorderHairline}"
                 BorderThickness="0,0,0,1"
                 Padding="6,1">
-            <Menu FontSize="12" AutomationProperties.Name="Main Menu Bar" AutomationProperties.AutomationId="MainMenuBar">
+            <Menu x:Name="MenuBar" FontSize="12" AutomationProperties.Name="Main Menu Bar" AutomationProperties.AutomationId="MainMenuBar">
                 <MenuItem Header="_File" SubmenuOpened="OnFileMenuOpened">
                     <MenuItem Header="_New" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
                     <MenuItem Header="_Open... (.ees, .eez, .lse, .ris)" InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
@@ -51,7 +51,7 @@
                     <MenuItem Header="Play _Macro (.emf)..." Command="{Binding PlayMacroCommand}" />
                     <Separator />
                     <MenuItem Header="_Print..." InputGesture="Ctrl+P" Command="{Binding PrintCommand}" />
-                    <MenuItem Header="_Report (HTML)..." Command="{Binding ExportHtmlReportCommand}" />
+                    <MenuItem Header="Report (_HTML)..." Command="{Binding ExportHtmlReportCommand}" />
                     <MenuItem Header="Report (_LaTeX)..." Command="{Binding ExportLatexReportCommand}" />
                     <MenuItem Header="Copy Solution as _CSV" Command="{Binding CopySolutionCsvCommand}" />
                     <Separator />
@@ -69,11 +69,11 @@
                     <MenuItem Header="_Delete" InputGesture="Delete" Click="OnEditMenu" Tag="Delete" />
                     <MenuItem Header="Select _All" InputGesture="Ctrl+A" Click="OnEditMenu" Tag="SelectAll" />
                     <Separator />
-                    <MenuItem Header="Array _Editor..." InputGesture="Ctrl+Alt+A" Click="OnTables" Tag="ArrayEditor" />
+                    <MenuItem Header="Arra_y Editor..." InputGesture="Ctrl+Alt+A" Click="OnTables" Tag="ArrayEditor" />
                     <MenuItem Header="Toggle _Comment" InputGesture="Ctrl+OemQuestion" Command="{Binding ToggleCommentCommand}" />
                     <Separator />
                     <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
-                    <MenuItem Header="Zoom _Out" InputGesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
+                    <MenuItem Header="_Zoom Out" InputGesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Search" SubmenuOpened="OnSearchMenuOpened">
                     <MenuItem Header="_Find..." InputGesture="Ctrl+F" Click="OnFindMenu" />
@@ -95,7 +95,7 @@
                     <MenuItem Header="Light / Dark _Theme" Command="{Binding ToggleThemeCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Calculate">
-                    <MenuItem Header="_Check/Format" InputGesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
+                    <MenuItem Header="Check/_Format" InputGesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
                     <MenuItem Header="_Solve" InputGesture="F2" Command="{Binding RunCommand}" />
                     <MenuItem Header="Solve _Table" InputGesture="F3" Command="{Binding SolveTableCommand}" />
                     <MenuItem Header="_Min/Max" InputGesture="F4" Command="{Binding MinMaxCommand}" />
@@ -115,7 +115,7 @@
                     <MenuItem Header="_Alter Values..." Click="OnTables" Tag="AlterValues" />
                     <MenuItem Header="_Retrieve Parametric Table..." Click="OnTables" Tag="RetrieveParametric" />
                     <MenuItem Header="_Store Parametric Table..." Click="OnTables" Tag="StoreParametric" />
-                    <MenuItem Header="Insert _Runs..." Click="OnTables" Tag="InsertRuns" />
+                    <MenuItem Header="Ins_ert Runs..." Click="OnTables" Tag="InsertRuns" />
                     <MenuItem Header="Delete R_uns" Click="OnTables" Tag="DeleteRuns" />
                     <MenuItem Header="Insert _Variables..." Click="OnTables" Tag="InsertVars" />
                     <MenuItem Header="Delete Var_iables" Click="OnTables" Tag="DeleteVars" />
@@ -127,15 +127,30 @@
                     <MenuItem Header="Delete Lookup Rows" Click="OnTables" Tag="DeleteRows" />
                     <MenuItem Header="Insert Lookup _Columns..." Click="OnTables" Tag="InsertColumns" />
                     <MenuItem Header="Delete Lookup Columns" Click="OnTables" Tag="DeleteColumns" />
-                    <MenuItem Header="Delete Lookup _Table..." Click="OnTables" Tag="DeleteLookup" />
+                    <MenuItem Header="Delete Lookup Ta_ble..." Click="OnTables" Tag="DeleteLookup" />
                     <MenuItem Header="Save Looku_p Table..." Command="{Binding ExportLookupCsvCommand}" />
                     <Separator />
-                    <MenuItem Header="Linear Re_gression (Curve Fit)" Command="{Binding ShowCurveFitWindowCommand}" />
+                    <MenuItem Header="Linear Re_gression..." Click="OnPlots" Tag="Regression" />
+                    <MenuItem Header="Fit Typed Nu_mbers" Command="{Binding ShowCurveFitWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Plots">
-                    <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
-                    <MenuItem Header="_Contour Plot..." Command="{Binding ToggleContourSetupCommand}" />
-                    <MenuItem Header="_Property Plot" Command="{Binding ShowThermoWindowCommand}" />
+                    <MenuItem Header="_Show Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
+                    <MenuItem Header="_New Plot Window">
+                        <MenuItem Header="_X-Y Plot..." Click="OnPlots" Tag="New" />
+                        <MenuItem Header="_Bar Plot..." Click="OnPlots" Tag="NewBars" />
+                        <MenuItem Header="X-Y-_Z Plot..." Click="OnPlots" Tag="NewSurface" />
+                        <MenuItem Header="_Polar Plot..." Click="OnPlots" Tag="NewPolar" />
+                    </MenuItem>
+                    <MenuItem Header="_Overlay Plot..." Click="OnPlots" Tag="Overlay" />
+                    <MenuItem Header="_Modify Plot..." Click="OnPlots" Tag="Modify" />
+                    <MenuItem Header="Modify _Axes..." Click="OnPlots" Tag="Axes" />
+                    <MenuItem Header="_Delete Plot Windows..." Click="OnPlots" Tag="Delete" />
+                    <Separator />
+                    <MenuItem Header="P_roperty Plot..." Click="OnPlots" Tag="Property" />
+                    <MenuItem Header="Curve _Fit..." Click="OnPlots" Tag="Fit" />
+                    <Separator />
+                    <MenuItem Header="_Contours of the Equations..." Command="{Binding ToggleContourSetupCommand}" />
+                    <MenuItem Header="_Thermodynamic Diagrams" Command="{Binding ShowThermoWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Windows">
                     <MenuItem Header="_Equations" InputGesture="Ctrl+E" Click="OnShowEquations" />
@@ -146,12 +161,12 @@
                     <MenuItem Header="_Lookup Table" InputGesture="Ctrl+Shift+D1" Command="{Binding ShowLookupWindowCommand}" />
                     <MenuItem Header="_Integral Table" InputGesture="Ctrl+I" Command="{Binding ShowIntegralWindowCommand}" />
                     <MenuItem Header="_Residuals" InputGesture="F11" Command="{Binding ShowBlocksResidualsWindowCommand}" />
-                    <MenuItem Header="Computational Flo_w" InputGesture="Ctrl+F11" Click="OnTables" Tag="Flow" />
+                    <MenuItem Header="Computational Fl_ow" InputGesture="Ctrl+F11" Click="OnTables" Tag="Flow" />
                     <MenuItem Header="_Diagram" InputGesture="Ctrl+D" Command="{Binding ShowDiagramWindowCommand}" />
-                    <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
+                    <MenuItem Header="Plo_ts" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
                     <Separator />
                     <MenuItem Header="_Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
-                    <MenuItem Header="Parameter S_liders" Command="{Binding ShowLiveSlidersCommand}" />
+                    <MenuItem Header="Para_meter Sliders" Command="{Binding ShowLiveSlidersCommand}" />
                     <MenuItem Header="Fluid Properties" Command="{Binding ShowThermoWindowCommand}" />
                     <MenuItem Header="_Buckingham Pi" Command="{Binding ShowPiWindowCommand}" />
                 </MenuItem>
@@ -813,6 +828,8 @@
                                     <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <CheckBox Content="Grid" IsChecked="{Binding PlotShowGrid}" FontSize="12" Margin="0,0,14,0" VerticalAlignment="Center" />
                                         <CheckBox Content="Log-Y Scale" IsChecked="{Binding PlotLogY}" FontSize="12" Margin="0,0,16,0" VerticalAlignment="Center" />
+                                        <Button Classes="subtle" Content="New Plot..." Click="OnPlots" Tag="New" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
+                                        <Button Classes="subtle" Content="Overlay..." Click="OnPlots" Tag="Overlay" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
                                         <Button Classes="subtle" Content="2D Contour..." Command="{Binding ToggleContourSetupCommand}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
                                         <Button Classes="subtle" Content="Save PNG..." Command="{Binding ExportPlotPngCommand}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
                                         <Button Classes="subtle" Content="Export SVG..." Command="{Binding ExportPlotSvgCommand}" Padding="10,4" FontSize="11.5" />
@@ -844,7 +861,7 @@
                                                 BorderThickness="1"
                                                 CornerRadius="8"
                                                 Padding="20">
-                                            <TextBlock Text="No plots for this model yet. Solve a cycle with {$PROPPLOT}, an ODE/PDE model, run a Parametric Sweep, or plot a saturation dome in Thermo &amp; Π."
+                                            <TextBlock Text="No plots yet. Solve the model or a table, then choose New Plot Window in the Plots menu. A property plot of a fluid needs no solution."
                                                        Foreground="{DynamicResource TextMuted}"
                                                        TextWrapping="Wrap"
                                                        FontSize="12.5" />
@@ -857,10 +874,16 @@
                                                             BorderThickness="1"
                                                             CornerRadius="8"
                                                             Padding="6">
-                                                        <Panel>
-                                                            <views:ScottPlotView PlotSource="{Binding Plot}" Height="400" IsVisible="{Binding IsInteractive}" />
-                                                            <views:PlotSceneView Plot="{Binding Drawing}" IsVisible="{Binding !IsInteractive}" HorizontalAlignment="Center" />
-                                                        </Panel>
+                                                        <DockPanel>
+                                                            <DockPanel DockPanel.Dock="Top" IsVisible="{Binding IsWindow}" Margin="4,0,0,4">
+                                                                <Button DockPanel.Dock="Right" Classes="subtle" Content="Plot ▾" Click="OnPlotMenu" Padding="10,2" FontSize="11.5" AutomationProperties.Name="{Binding Name, StringFormat='Commands for {0}'}" />
+                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimary}" />
+                                                            </DockPanel>
+                                                            <Panel>
+                                                                <views:ScottPlotView PlotSource="{Binding Plot}" Height="400" IsVisible="{Binding IsInteractive}" />
+                                                                <views:PlotSceneView Plot="{Binding Drawing}" IsVisible="{Binding !IsInteractive}" HorizontalAlignment="Center" DoubleTapped="OnPlotDoubleTapped" ContextRequested="OnPlotContext" />
+                                                            </Panel>
+                                                        </DockPanel>
                                                     </Border>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>

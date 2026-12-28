@@ -41,6 +41,18 @@ public sealed class PlotSceneView : Control
         InvalidateVisual();
     }
 
+    /// <summary>What lies at a place: the inside of the axes, or the axis next to it.</summary>
+    public Core.Session.PlotAxisName? AxisAt(Point place)
+    {
+        if (_scene == null || Plot is { IsThreeDimensional: true }) return null;
+        double scale = Scale(Bounds.Width), x = place.X / scale, y = place.Y / scale;
+        var (left, top, right, bottom) = _scene.Axes;
+        if (y > bottom && x > left - 20 && x < right + 20) return Core.Session.PlotAxisName.X;
+        if (x < left) return Core.Session.PlotAxisName.Y;
+        if (x > right) return Core.Session.PlotAxisName.Right;
+        return y < top ? Core.Session.PlotAxisName.Top : null;
+    }
+
     private double Scale(double width) => _scene == null || double.IsInfinity(width) ? 1 : Math.Min(1.6, width / _scene.Width);
 
     protected override Size MeasureOverride(Size available)

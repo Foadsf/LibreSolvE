@@ -101,8 +101,33 @@ public partial class MainWindow : Window
         return null;
     }
 
+    /// <summary>
+    /// A letter in an open menu belongs to that menu. Avalonia would look for it in the menu bar first, so that S in the File menu opens Search.
+    /// </summary>
+    private bool RunMenuLetter(KeyEventArgs e)
+    {
+        if (!MenuBar.IsOpen || e.KeyModifiers != KeyModifiers.None || e.Key is < Key.A or > Key.Z) return false;
+        MenuItem? open = null;
+        for (var items = MenuBar.Items; items.OfType<MenuItem>().FirstOrDefault(i => i.IsSubMenuOpen) is { } next; items = next.Items) open = next;
+        if (open == null) return false;
+        char letter = (char)('a' + (e.Key - Key.A));
+        static char Of(MenuItem item) => item.Header is string h && h.IndexOf('_') is >= 0 and var at && at + 1 < h.Length ? char.ToLowerInvariant(h[at + 1]) : '\0';
+        if (open.Items.OfType<MenuItem>().FirstOrDefault(i => i.IsVisible && i.IsEffectivelyEnabled && Of(i) == letter) is not { } chosen) return true;
+        if (chosen.ItemCount > 0)
+        {
+            open.SelectedItem = chosen;
+            chosen.IsSubMenuOpen = true;
+            chosen.SelectedIndex = 0;
+            return true;
+        }
+        MenuBar.Close();
+        chosen.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        return true;
+    }
+
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
+        if (RunMenuLetter(e)) { e.Handled = true; return; }
         if (DataContext is not MainWindowViewModel vm) return;
         if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && FindBox.IsFocused) FindNext(vm);
         else if (CommandFor(vm, e.Key, e.KeyModifiers) is { } command) command();
@@ -195,6 +220,43 @@ public partial class MainWindow : Window
             case "Purge": vm.PurgeUnusedVariables(); break;
             case "Flow": vm.ShowComputationalFlow(); break;
         }
+    }
+
+    private void OnPlots(object? sender, RoutedEventArgs e) => (DataContext as MainWindowViewModel)?.PlotCommand((sender as Control)?.Tag as string ?? "");
+
+    private static ScottPlotViewModel? PlotOf(object? sender) => (sender as Control)?.DataContext is ScottPlotViewModel { IsWindow: true } plot ? plot : null;
+
+    /// <summary>The commands for one plot: with the right mouse button in EES, and on a button for the keyboard.</summary>
+    private MenuFlyout CommandsFor(ScottPlotViewModel plot)
+    {
+        var menu = new MenuFlyout();
+        foreach (var (header, command) in new[] { ("_Modify Plot...", "Modify"), ("Modify _Axes...", "Axes"), ("_Overlay Plot...", "Overlay"), ("Curve _Fit...", "Fit"), ("-", ""), ("_Rename...", "Rename"), ("D_uplicate", "Duplicate"), ("_Save as Picture...", "Save"), ("_Copy", "Copy"), ("-", ""), ("_Delete...", "DeleteOne") })
+        {
+            if (header == "-") { menu.Items.Add(new Separator()); continue; }
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => (DataContext as MainWindowViewModel)?.PlotCommand(command, plot.Window);
+            menu.Items.Add(item);
+        }
+        return menu;
+    }
+
+    private void OnPlotMenu(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control button && PlotOf(sender) is { } plot) CommandsFor(plot).ShowAt(button);
+    }
+
+    private void OnPlotContext(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control view || PlotOf(sender) is not { } plot) return;
+        CommandsFor(plot).ShowAt(view, true);
+        e.Handled = true;
+    }
+
+    private void OnPlotDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not PlotSceneView view || PlotOf(sender) is not { } plot) return;
+        var axis = view.AxisAt(e.GetPosition(view));
+        (DataContext as MainWindowViewModel)?.PlotCommand(axis == null ? "Modify" : "Axes", plot.Window, axis);
     }
 
     /// <summary>Brings a line of the equations to the front, selected.</summary>

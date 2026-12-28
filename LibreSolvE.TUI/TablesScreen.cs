@@ -407,7 +407,7 @@ internal sealed partial class WorkbenchWindow
             dialog.Loaded += () => { list.SelectedItem = Math.Max(0, lines.FindIndex(l => l.Step.Block is { Converged: false })); list.EnsureSelectedItemVisible(); Describe(); list.SetFocus(); };
             Application.Run(dialog);
             if (line is not int at) return;
-            _editor.SetFocus();
+            ShowEquations();
             _editor.CursorPosition = new Point(0, Math.Min(at - 1, Math.Max(0, _editor.Lines - 1)));
         }
     }

@@ -35,6 +35,11 @@ public class ScottPlotViewModel : ViewModelBase
     /// <summary>A plot that is drawn as EES draws it, in place of <see cref="Plot"/>.</summary>
     public LibreSolvE.Core.Plotting.PlotData? Drawing { get; init; }
     public bool IsInteractive => Drawing == null;
+    /// <summary>Which plot window of the model it is, from 0; -1 for one that is drawn from the solution by itself.</summary>
+    public int Window { get; init; } = -1;
+    public bool IsWindow => Window >= 0;
+    /// <summary>The name on its tab in EES.</summary>
+    public string Name { get; init; } = "";
 
     private string _title = "Plot";
     public string Title { get => _title; set => SetProperty(ref _title, value); }
@@ -1460,10 +1465,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // The plot windows that were saved in the .EES file, brought up to date, and those that a macro made.
         var stored = _session != null ? _session.Plots.Select(p => (p.Name, p.Data)) : (_loadedEesDocument?.CurrentPlots(res, sweepPlot?.Sweep) ?? new()).Select(p => (Name: "", Data: p));
+        int window = 0;
         foreach (var (name, drawing) in stored)
         {
-            string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title);
-            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : name });
+            string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title), shown = name.Length > 0 ? name : title.Length > 0 ? title : $"Plot {window + 1}";
+            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : shown, Name = shown, Window = window++ });
         }
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)

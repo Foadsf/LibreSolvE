@@ -89,6 +89,22 @@ public static class Regression
         return Enumerable.Range(0, m).Select(k => Math.Sqrt(variance) * inverse.Row(k).L2Norm() / size[k]).ToArray();
     }
 
+    /// <summary>Guesses as they are typed: <c>a0=1, a2=5 (0..10)</c>, with the limits in brackets.</summary>
+    public static IReadOnlyList<(double Guess, double Lower, double Upper)> Guesses(string text, ModelScope scope)
+    {
+        var all = Enumerable.Repeat((Guess: 1.0, Lower: double.NegativeInfinity, Upper: double.PositiveInfinity), 7).ToArray();
+        foreach (string part in text.Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(part, @"^(?i:a)([0-6])\s*=\s*(.+?)\s*(?:\((.*?)\.\.(.*)\))?$");
+            if (!m.Success) throw new FormatException($"'{part}' is not a guess. Write a0=1, or a0=1 (0..10) with limits.");
+            double Of(int group, double otherwise) => m.Groups[group].Value.Trim() is { Length: > 0 } s ? scope.Number(s) : otherwise;
+            var one = (Guess: Of(2, 1), Lower: Of(3, double.NegativeInfinity), Upper: Of(4, double.PositiveInfinity));
+            if (!(one.Lower <= one.Guess && one.Guess <= one.Upper)) throw new FormatException($"The guess of a{m.Groups[1].Value} must lie within its limits.");
+            all[m.Groups[1].Value[0] - '0'] = one;
+        }
+        return all;
+    }
+
     /// <summary>
     /// Fits <c>Y = F(X)</c> with the unknowns a0, a1, ... a6 by the method of Levenberg and Marquardt. The equation may
     /// use every function of the language, and variables that have a value in <paramref name="scope"/>.

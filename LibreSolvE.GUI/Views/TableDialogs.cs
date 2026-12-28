@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using LibreSolvE.Core.Session;
 
 namespace LibreSolvE.GUI.Views;
@@ -16,8 +17,13 @@ namespace LibreSolvE.GUI.Views;
 /// <summary>Labelled fields with OK and Cancel, for what is asked in passing.</summary>
 public static class SmallDialog
 {
-    /// <summary>A window with rows of a label and a control. <paramref name="accept"/> throws a FormatException when an entry is wrong, which is then shown.</summary>
-    public static Window Build(string title, double width, IEnumerable<(string Label, Control Field)> rows, Action accept, params Button[] more)
+    /// <summary>
+    /// A window with rows of a label and a control. A button among <paramref name="more"/> does what is in its Tag, or the same as OK without closing.
+    /// <paramref name="accept"/> throws a FormatException when an entry is wrong, which is then shown.
+    /// </summary>
+    public static Window Build(string title, double width, IEnumerable<(string Label, Control Field)> rows, Action accept, params Button[] more) => Build(title, width, "OK", rows, accept, more);
+
+    public static Window Build(string title, double width, string okText, IEnumerable<(string Label, Control Field)> rows, Action accept, params Button[] more)
     {
         var window = new Window { Title = title, Width = width, SizeToContent = SizeToContent.Height, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
         var panel = new StackPanel { Margin = new Thickness(16), Spacing = 8 };
@@ -33,7 +39,7 @@ public static class SmallDialog
         }
         var wrong = new TextBlock { TextWrapping = TextWrapping.Wrap, [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"), IsVisible = false };
         AutomationProperties.SetLiveSetting(wrong, AutomationLiveSetting.Assertive);
-        Button ok = new() { Content = "OK", IsDefault = true }, cancel = new() { Content = "Cancel", IsCancel = true };
+        Button ok = new() { Content = okText, IsDefault = true }, cancel = new() { Content = "Cancel", IsCancel = true };
         void Try(Action action, bool close)
         {
             try { action(); }
@@ -43,13 +49,27 @@ public static class SmallDialog
         }
         ok.Click += (_, _) => Try(accept, true);
         cancel.Click += (_, _) => window.Close(false);
+        // A list keeps Enter for itself and a closed drop-down list opens on it, where the default button should have it.
+        window.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None || e.Source is not Visual at) return;
+            if (at.FindAncestorOfType<ListBox>(true) == null && at.FindAncestorOfType<ComboBox>(true) is not { IsDropDownOpen: false }) return;
+            e.Handled = true;
+            Try(accept, true);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        foreach (var button in more) { button.Click += (_, _) => Try(accept, false); buttons.Children.Add(button); }
+        foreach (var button in more) { button.Click += (_, _) => Try(button.Tag as Action ?? accept, false); buttons.Children.Add(button); }
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(wrong);
         panel.Children.Add(buttons);
         window.Content = panel;
+        // Without this the keys would still go to the equations behind a dialog that focuses nothing itself.
+        window.Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (window.FocusManager?.GetFocusedElement() is Visual focused && TopLevel.GetTopLevel(focused) == window) return;
+            panel.GetVisualDescendants().OfType<InputElement>().FirstOrDefault(c => c is TextBox or ComboBox or ListBox or CheckBox or Button && c.IsEffectivelyVisible && c.IsEffectivelyEnabled && c.Focusable)?.Focus();
+        }, Avalonia.Threading.DispatcherPriority.Input);
         return window;
     }
 

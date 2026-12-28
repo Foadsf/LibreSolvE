@@ -162,10 +162,10 @@ internal sealed partial class WorkbenchWindow : Window
             ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
             ("_Edit", "_Undo", Key.Null, "Ctrl+Z", () => EditorKey(Key.CtrlMask | Key.Z)),
             ("_Edit", "_Redo", Key.Null, "", () => EditorKey(Key.CtrlMask | Key.R)),
-            ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { _editor!.SetFocus(); _editor.Cut(); }),
-            ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { _editor!.SetFocus(); _editor.Copy(); }),
-            ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { _editor!.SetFocus(); _editor.Paste(); }),
-            ("_Edit", "Select _All", Key.Null, "", () => { _editor!.SetFocus(); _editor.SelectAll(); }),
+            ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { ShowEquations(); _editor.Cut(); }),
+            ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { ShowEquations(); _editor.Copy(); }),
+            ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { ShowEquations(); _editor.Paste(); }),
+            ("_Edit", "Select _All", Key.Null, "", () => { ShowEquations(); _editor.SelectAll(); }),
             ("_Edit", "Array _Editor...", Key.Null, "", EditArray),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
@@ -203,7 +203,24 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Tables", "_Open Lookup Table...", Key.Null, "", OpenLookup),
             ("_Tables", "S_ave Lookup Table...", Key.Null, "", SaveLookup),
             ("_Tables", "Delete Look_up Table...", Key.Null, "", DeleteLookup),
-            ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", () => _editor!.SetFocus()),
+            ("_Tables", "Linear Re_gression...", Key.Null, "", LinearRegression),
+            ("_Plots", "New _X-Y Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Curves)),
+            ("_Plots", "New _Bar Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Bars)),
+            ("_Plots", "New X-Y-_Z Plot...", Key.Null, "", NewSurfacePlot),
+            ("_Plots", "New Po_lar Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Polar)),
+            ("_Plots", "_Overlay Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Curves, overlay: true)),
+            ("_Plots", "_Modify Plot...", Key.Null, "", ModifyPlot),
+            ("_Plots", "Modify _Axes...", Key.Null, "", ModifyAxes),
+            ("_Plots", "_Exchange X and Y", Key.Null, "", ExchangePlotAxes),
+            ("_Plots", "Delete _Curve...", Key.Null, "", DeleteCurve),
+            ("_Plots", "_Delete Plot Windows...", Key.Null, "", DeletePlots),
+            ("_Plots", "P_roperty Plot...", Key.Null, "", NewPropertyPlot),
+            ("_Plots", "Curve _Fit...", Key.Null, "", CurveFit),
+            ("_Plots", "_Get Data into a Lookup Table...", Key.Null, "", CurveToLookup),
+            ("_Plots", "Re_name Plot...", Key.Null, "", RenamePlot),
+            ("_Plots", "D_uplicate Plot", Key.Null, "", DuplicatePlot),
+            ("_Plots", "_Save Plot...", Key.Null, "", SavePlot),
+            ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", ShowEquations),
             ("_Windows", "_Formatted Equations", Key.F10, "F10", () => ShowTab(_formattedView)),
             ("_Windows", "_Solution", Key.CtrlMask | Key.U, "Ctrl+U", () => ShowTab(_solutionView)),
             ("_Windows", "_Arrays", Key.CtrlMask | Key.Y, "Ctrl+Y", () => ShowTab(_arraysView)),
@@ -213,7 +230,8 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Windows", "_Tables", Key.Null, "", () => ShowTab(_tableView)),
             ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
             ("_Windows", "_Diagram", Key.CtrlMask | Key.D, "Ctrl+D", () => ShowDiagram(0)),
-            ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
+            ("_Windows", "_Plots Window", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
+            ("_Windows", "Full _Height", Key.CtrlMask | Key.L, "Ctrl+L", () => { _full = !_full; ArrangePanes(_full); }),
             ("Too_ls", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
             ("Too_ls", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
             ("_Help", "_Keys and Syntax", Key.F1, "F1", ShowHelp),
@@ -264,16 +282,16 @@ internal sealed partial class WorkbenchWindow : Window
         _banner = new Label("") { X = 0, Y = 1, Width = Dim.Fill(), Height = 1, AutoSize = false, ColorScheme = BannerScheme };
         Add(_banner);
 
-        var explorer = new FrameView(" Files ") { X = 0, Y = 2, Width = 26, Height = Dim.Fill(1), ColorScheme = StudioBase };
+        var explorer = _explorerFrame = new FrameView(" Files ") { X = 0, Y = 2, Width = 26, Height = Dim.Fill(1), ColorScheme = StudioBase };
         _fileList = new ListView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
         _fileList.OpenSelectedItem += OnFileEntryActivated;
         explorer.Add(_fileList);
 
-        var editorFrame = new FrameView(" Equations ") { X = Pos.Right(explorer), Y = 2, Width = Dim.Fill(), Height = Dim.Percent(46), ColorScheme = StudioBase };
+        var editorFrame = _editorFrame = new FrameView(" Equations ") { X = Pos.Right(explorer), Y = 2, Width = Dim.Fill(), Height = Dim.Percent(46), ColorScheme = StudioBase };
         _editor = new TextView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = EditorScheme };
         editorFrame.Add(_editor);
 
-        var results = new FrameView("") { X = Pos.Right(explorer), Y = Pos.Bottom(editorFrame), Width = Dim.Fill(), Height = Dim.Fill(1), ColorScheme = StudioBase };
+        var results = _resultsFrame = new FrameView("") { X = Pos.Right(explorer), Y = Pos.Bottom(editorFrame), Width = Dim.Fill(), Height = Dim.Fill(1), ColorScheme = StudioBase };
         _tabs = new TabView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
         foreach (var (name, view) in new[] { ("Solution", _solutionView), ("Arrays", _arraysView), ("Formatted", _formattedView), ("Residuals", _blocksView), ("Units", _unitsView), ("Tables", _tableView), ("Plots", _plotView), ("Macro", _macroView), ("Reference", _referenceView) })
             _tabs.AddTab(new TabView.Tab(name, view), view == _solutionView);
@@ -353,8 +371,34 @@ internal sealed partial class WorkbenchWindow : Window
         LoadFile(full);
     }
 
+    private FrameView _explorerFrame = null!, _editorFrame = null!, _resultsFrame = null!;
+    /// <summary>Full Height was chosen, so that the results stay alone on the screen.</summary>
+    private bool _full;
+
+    /// <summary>The results alone, or below the equations and next to the files.</summary>
+    private void ArrangePanes(bool alone)
+    {
+        if (_editorFrame.Visible != alone) return;
+        _explorerFrame.Visible = _editorFrame.Visible = !alone;
+        (_resultsFrame.X, _resultsFrame.Y) = alone ? (0, 2) : (Pos.Right(_explorerFrame), Pos.Bottom(_editorFrame));
+        LayoutSubviews();
+        SetNeedsDisplay();
+        if (alone) _tabs.SelectedTab?.View.SetFocus();
+        if (_plotView.Text.Length > 0) RenderPlots(_lastResult, _plottedSweep); // as wide as the pane is now
+    }
+
+    private void ShowEquations()
+    {
+        _full = false;
+        if (!_editorFrame.Visible) Banner(Path.GetFileName(ModelPath));
+        ArrangePanes(false);
+        _editor.SetFocus();
+    }
+
     private void ShowTab(TextView view)
     {
+        // A plot needs more lines than half of a usual terminal has. Every other window gets the equations back.
+        ArrangePanes(_full || view == _plotView && Application.Driver.Rows < 60);
         _tabs.SelectedTab = _tabs.Tabs.First(t => t.View == view);
         view.SetFocus();
     }
@@ -693,7 +737,7 @@ internal sealed partial class WorkbenchWindow : Window
             _solutionView.Text = $"{(res.ParseSucceeded ? "NOT SOLVED" : "SYNTAX ERROR")}\n\n{Wrap(res.FailureMessage ?? "", 90)}";
             _arraysView.Text = "";
             ShowTab(_solutionView);
-            _editor.SetFocus();
+            if (!_full) _editor.SetFocus();
             return;
         }
 
@@ -943,7 +987,7 @@ internal sealed partial class WorkbenchWindow : Window
     private void FindNext()
     {
         if (_search.Length == 0) { Find(); return; }
-        if (_editor.FindNextText(_search, out _)) _editor.SetFocus();
+        if (_editor.FindNextText(_search, out _)) ShowEquations();
         else Banner($"'{_search}' not found.");
     }
 
@@ -958,7 +1002,7 @@ internal sealed partial class WorkbenchWindow : Window
             Application.RequestStop();
             _editor.CursorPosition = new Point(0, bookmarks[list.SelectedItem].Line);
             _editor.TopRow = bookmarks[list.SelectedItem].Line;
-            _editor.SetFocus();
+            ShowEquations();
         };
         var cancel = new Button("Cancel");
         cancel.Clicked += () => Application.RequestStop();
@@ -1018,14 +1062,17 @@ internal sealed partial class WorkbenchWindow : Window
         _unitsView.Text = sb.ToString();
     }
 
+    private ParametricTableResult? _plottedSweep;
+
     private void RenderPlots(LseExecutionResult? res, ParametricTableResult? sweep)
     {
+        _plottedSweep = sweep;
         var sb = new StringBuilder();
         int columns = _plotView.Bounds.Width > 40 ? _plotView.Bounds.Width - 2 : 78, rows = Math.Clamp(columns * 3 / 10, 16, 40);
         // The plot windows that were saved in the .EES file, brought up to date.
         // Those that a macro made are among them.
-        foreach (PlotData stored in _session?.Plots.Select(p => p.Data) ?? _doc.CurrentPlots(res, sweep))
-            sb.AppendLine(PlotMarkup.Plain(stored.Settings.Title)).AppendLine(BraillePlotter.Render(stored, columns));
+        foreach (var (name, stored) in _session?.Plots.Select(p => (p.Name, p.Data)) ?? _doc.CurrentPlots(res, sweep).Select(p => ("", p)))
+            sb.AppendLine(string.Join("  ", new[] { name.Length > 0 ? $"[{name}]" : "", PlotMarkup.Plain(stored.Settings.Title) }.Where(t => t.Length > 0))).AppendLine(BraillePlotter.Render(stored, columns));
         if (sweep != null && sweep.Rows.Count >= 2 && sweep.Columns.Count >= 2)
         {
             string xCol = sweep.SweepVariable;
@@ -1065,7 +1112,7 @@ internal sealed partial class WorkbenchWindow : Window
         }
 
         if (sb.Length == 0)
-            sb.AppendLine("There is no plot yet.\nAdd a comment directive like {$PLOT t, y} or solve a table with F3.");
+            sb.AppendLine("There is no plot yet.\nThe Plots menu (Alt+P) makes one from arrays and tables, or a chart of a fluid.\n{$PLOT t, y} among the equations draws one, and so does F3 for a table.");
         _plotView.Text = sb.ToString();
     }
 
@@ -1158,7 +1205,7 @@ internal sealed partial class WorkbenchWindow : Window
         "Ctrl+E Equations         Ctrl+U Solution\n" +
         "Ctrl+Y Arrays            Ctrl+D Diagram\n" +
         "Ctrl+T Parametric Table  Ctrl+K Check/Format\n" +
-        "Ctrl+1 Plots\n" +
+        "Ctrl+1 Plots             Ctrl+L Full Height\n" +
         "Ctrl+G Update Guesses    Ctrl+F Find, Ctrl+R Replace\n" +
         "Ctrl+N New  Ctrl+O Open  Ctrl+S Save  Ctrl+Q Quit\n" +
         "Esc stops a calculation; Alt opens the menus\n\n" +
