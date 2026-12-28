@@ -115,7 +115,8 @@ public sealed class ConnectionTests : IDisposable
         {
             for (int i = 0; i < 100 && !(File.Exists(here) && File.Exists(there)); i++) Thread.Sleep(20);
             var heard = new List<string>();
-            var device = Task.Run(() =>
+            // A thread of its own: in a full test run the pool may have none free for seconds.
+            var device = Task.Factory.StartNew(() =>
             {
                 using var line = new SerialLine(there, timeOut: 5000);
                 line.Write("READY\r\n");
@@ -123,7 +124,7 @@ public sealed class ConnectionTests : IDisposable
                 line.Write("4.3E1\r\n");
                 heard.Add(line.ReadLine());
                 line.Write("Q7.25\r\n");
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             var (session, _, error) = Play($"""
                 P$='{here}'
                 NewLookup 'Log' Rows=1 Cols=2
