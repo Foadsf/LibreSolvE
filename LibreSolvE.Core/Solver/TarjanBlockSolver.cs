@@ -100,15 +100,21 @@ public sealed partial class TarjanBlockSolver
         for (int j = 0; j < unknowns.Count; j++) unknownIndex[unknowns[j]] = j;
 
         var eqVars = new List<int>[equations.Count];
+        var rowOf = new int[unknowns.Count];
         for (int i = 0; i < equations.Count; i++)
         {
-            var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            vars.UnionWith(collectVars(equations[i].LeftHandSide));
-            vars.UnionWith(collectVars(equations[i].RightHandSide));
-            eqVars[i] = vars.Where(v => unknownIndex.ContainsKey(v))
-                            .Select(v => unknownIndex[v])
-                            .Distinct()
-                            .ToList();
+            var row = new List<int>();
+            foreach (string v in collectVars(equations[i].LeftHandSide)) Add(v);
+            foreach (string v in collectVars(equations[i].RightHandSide)) Add(v);
+            eqVars[i] = row;
+
+            void Add(string v)
+            {
+                // Each unknown once: rowOf[j] is the last equation that was seen to have it.
+                if (!unknownIndex.TryGetValue(v, out int j) || rowOf[j] == i + 1) return;
+                rowOf[j] = i + 1;
+                row.Add(j);
+            }
         }
 
         // Square vs non-square check

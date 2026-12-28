@@ -216,9 +216,7 @@ public partial class StatementExecutor
         SeedConstantScalars(fileNode.Statements);
 
         // 4. Expand DUPLICATE loops & flatten array accesses into concrete equations
-        var flatStatements = new List<StatementNode>();
-        ExpandStatements(fileNode.Statements, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), flatStatements);
-        flatStatements = InlineSubprograms(flatStatements);
+        var flatStatements = InlineSubprograms(WriteOut(fileNode.Statements));
         if (ComplexUnit != null) _complex = new ComplexMode(ComplexUnit, flatStatements);
 
         // 5. Attach inline NumberNode units (`T = 50 [C]`) to VariableStore
@@ -599,10 +597,10 @@ public partial class StatementExecutor
                 {
                     var startNode = SubstituteExpression(dup.Start, loopEnv);
                     var endNode = SubstituteExpression(dup.End, loopEnv);
-                    if (CollectVars(startNode).Concat(CollectVars(endNode)).FirstOrDefault(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)) is { } open)
+                    if (CollectVars(startNode).Concat(CollectVars(endNode)).FirstOrDefault(v => !IsGiven(v) && !_variableStore.IsSolvedSet(v)) is { } open)
                         throw new InvalidOperationException($"Line {dup.Line}: the limits of DUPLICATE {dup.IndexVar} must be known before solving, and {open} is not.");
-                    int s = (int)Math.Round(_evaluator.Evaluate(startNode));
-                    int e = (int)Math.Round(_evaluator.Evaluate(endNode));
+                    int s = (int)Math.Round(IndexValue(startNode));
+                    int e = (int)Math.Round(IndexValue(endNode));
                     if (e - s > 50_000)
                         throw new InvalidOperationException($"DUPLICATE loop '{dup.IndexVar}={s},{e}' exceeds safety limit (50,000 iterations).");
 
@@ -624,9 +622,9 @@ public partial class StatementExecutor
                     // Expand EES Array-Range assignments: X[1, 1..N] = [1, 2, 3] or B[1..N] = [a, b, c]
                     if (lhs is ArrayRangeNode lRange && rhs is ArrayLiteralNode rLit)
                     {
-                        int sIdx = (int)Math.Round(_evaluator.Evaluate(lRange.Start));
-                        var prefVals = lRange.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
-                        var suffVals = lRange.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        int sIdx = (int)Math.Round(IndexValue(lRange.Start));
+                        var prefVals = lRange.PrefixIndices.Select(p => (int)Math.Round(IndexValue(p))).ToList();
+                        var suffVals = lRange.SuffixIndices.Select(sf => (int)Math.Round(IndexValue(sf))).ToList();
                         for (int k = 0; k < rLit.Elements.Count; k++)
                         {
                             string elem = lRange.FormatElementName(prefVals, sIdx + k, suffVals);
@@ -636,7 +634,7 @@ public partial class StatementExecutor
                     }
                     if (lhs is ArrayRangeNode lr2 && rhs is ArrayRangeNode rr2)
                     {
-                        List<string> to = lr2.ElementNames(_evaluator.Evaluate).ToList(), from = rr2.ElementNames(_evaluator.Evaluate).ToList();
+                        List<string> to = lr2.ElementNames(IndexValue).ToList(), from = rr2.ElementNames(IndexValue).ToList();
                         if (to.Count != from.Count) throw new InvalidOperationException($"Line {eq.Line}: {lr2} has {to.Count} elements and {rr2} has {from.Count}.");
                         for (int k = 0; k < to.Count; k++)
                             output.Add(new EquationNode(new VariableNode(to[k]) { Line = eq.Line }, new VariableNode(from[k]) { Line = eq.Line }) { Line = eq.Line });
@@ -675,14 +673,14 @@ public partial class StatementExecutor
             case ArrayAccessNode arr:
             {
                 var subIndices = arr.Indices.Select(idx => SubstituteExpression(idx, loopEnv)).ToList();
-                bool canFlatten = subIndices.All(idx => CollectVars(idx).All(v => _variableStore.IsExplicitlySet(v)));
+                bool canFlatten = subIndices.All(idx => idx is NumberNode || CollectVars(idx).All(IsGiven));
                 if (!canFlatten)
                     return new ArrayAccessNode(arr.BaseName, subIndices) { Line = arr.Line };
 
                 var idxVals = new List<string>(subIndices.Count);
                 foreach (var subIdx in subIndices)
                 {
-                    int iv = (int)Math.Round(_evaluator.Evaluate(subIdx));
+                    int iv = (int)Math.Round(subIdx is NumberNode whole ? whole.Value : IndexValue(subIdx));
                     idxVals.Add(iv.ToString(CultureInfo.InvariantCulture));
                 }
                 return new VariableNode($"{arr.BaseName}[{string.Join(",", idxVals)}]") { Line = arr.Line };
@@ -719,13 +717,12 @@ public partial class StatementExecutor
                 {
                     var sNode = SubstituteExpression(ser.Value, loopEnv);
                     var eNode = SubstituteExpression(fn.Arguments[2], loopEnv);
-                    if (CollectVars(sNode).All(v => _variableStore.IsExplicitlySet(v)) &&
-                        CollectVars(eNode).All(v => _variableStore.IsExplicitlySet(v)))
+                    if (CollectVars(sNode).All(IsGiven) && CollectVars(eNode).All(IsGiven))
                     {
                         try
                         {
-                            int sVal = (int)Math.Round(_evaluator.Evaluate(sNode));
-                            int eVal = (int)Math.Round(_evaluator.Evaluate(eNode));
+                            int sVal = (int)Math.Round(IndexValue(sNode));
+                            int eVal = (int)Math.Round(IndexValue(eNode));
                             if (eVal >= sVal && eVal - sVal <= 200)
                             {
                                 var op = fnUp == "SUM" ? BinaryOperator.Add : BinaryOperator.Multiply;
@@ -1044,9 +1041,9 @@ public partial class StatementExecutor
 
     private HashSet<string> OpenVariables(EquationNode eq)
     {
-        var vars = CopyVars(eq.LeftHandSide);
-        vars.UnionWith(CollectVars(eq.RightHandSide));
-        vars.RemoveWhere(IsKnown);
+        var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string v in CollectVars(eq.LeftHandSide)) if (!IsKnown(v)) vars.Add(v);
+        foreach (string v in CollectVars(eq.RightHandSide)) if (!IsKnown(v)) vars.Add(v);
         return vars;
     }
 
@@ -1467,13 +1464,14 @@ public partial class StatementExecutor
         _integralTable = odeSolver.BuildIntegralTable(mainIndVar, outStep, expandedCols);
     }
 
+    private static readonly Regex ElementRange = new(@"^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$", RegexOptions.Compiled);
+
     private List<string> ExpandIntegralTableColumns(List<string> rawCols)
     {
         var expanded = new List<string>();
-        var rangeRx = new Regex(@"^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$", RegexOptions.Compiled);
         foreach (var col in rawCols)
         {
-            var m = rangeRx.Match(col);
+            var m = ElementRange.Match(col);
             if (!m.Success || !m.Groups[2].Value.Contains(".."))
             {
                 expanded.Add(col);
@@ -2031,7 +2029,7 @@ public partial class StatementExecutor
     /// <summary>The numeric variables in an expression. The set is shared: copy it before changing it.</summary>
     private IReadOnlySet<string> CollectVars(ExpressionNode node)
     {
-        if (_varsIn.TryGetValue(node, out var known)) return known;
+        if (_varsIn.TryGetValue(node, out var known) || _sharedVariables != null && _sharedVariables.TryGetValue(node, out known)) return known;
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _collectedRange = false;
         CollectVarsInto(node, set);

@@ -138,6 +138,9 @@ public sealed class PreparedLseModel
 
     /// <summary>The unit check of the first table run; the runs of a table differ in values, not in units.</summary>
     internal Tuple<int, UnitCheckReport>? TableUnitCheck { get; set; }
+
+    /// <summary>The equations with their loops written out, from the first run.</summary>
+    internal ExpandedStatements? Expansion { get; set; }
 }
 
 /// <summary>
@@ -623,8 +626,10 @@ public static partial class LseEngine
                 ComplexUnit = model.ComplexUnit, GivenToComplex = model.ComplexUnit == null || overrides == null ? model.GivenNumbers : new Dictionary<string, double>(model.GivenNumbers.Where(g => !overrides.ContainsKey(g.Key)).Concat(overrides), StringComparer.OrdinalIgnoreCase) };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
             if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
+            executor.Expansion = model.Expansion;
 
             executor.Execute(model.ExecAst, null);
+            model.Expansion ??= executor.Expansion;
             if (inTableRun && executor.LastUnitReport != null) model.TableUnitCheck ??= Tuple.Create(executor.ExpandedEquationCount, executor.LastUnitReport);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
