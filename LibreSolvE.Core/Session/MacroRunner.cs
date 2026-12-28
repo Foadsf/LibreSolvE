@@ -461,7 +461,7 @@ public sealed partial class MacroRunner
             case "NEWCONTOURPLOT": Contours(c); break;
             case "PROPPLOT": PropertyPlot(c); break;
             case "MODIFYAXIS": ModifyAxis(c); break;
-            case "MODIFYPLOT": _session.Plot(c.Take("Name") ?? c.Need(0, "the name of a plot")); Skip("the size and grid colour of a plot follow the window"); break;
+            case "MODIFYPLOT": ModifyPlot(c); break;
             case "ADDPLOTTEXT": AddText(c); break;
             case "DELETEPLOT":
                 // Macros delete a plot before they make it again; the first time there is none.
@@ -750,73 +750,46 @@ public sealed partial class MacroRunner
 
     // ------------------------------------------------------------------ plots
 
-    private string NewName(string? word)
-    {
-        string name = word != null ? Scope.Text(word) : $"Plot {_session.Plots.Count + 1}";
-        for (int i = 2; _session.Plots.Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); i++) name = $"{(word != null ? Scope.Text(word) : "Plot")} {i}";
-        return name;
-    }
-
     private int ColorOf(string? word) => word == null ? 0 : word.All(char.IsDigit) ? int.Parse(word, CultureInfo.InvariantCulture) : ModelScope.IsTextExpression(word) ? SessionPlot.ColorCode(Scope.Text(word)) : Scope.Store.HasVariable(word) ? Scope.Integer(word) : SessionPlot.ColorCode(word);
 
-    private static int Column(DataTable table, string name) => table.IndexOf(name) is >= 0 and var i ? i : throw new KeyNotFoundException($"Table '{table.Name}' has no column '{name}'.");
+    /// <summary>The name of a column, which may stand in a text variable.</summary>
+    private string ColumnName(CommandText c, string key)
+    {
+        string name = c.Take(key) ?? throw new FormatException($"{c.Name} needs {key}=.");
+        return ModelScope.IsTextExpression(name) && !name.Contains('[') ? Scope.Text(name) : name;
+    }
+
+    private string? PlotName(CommandText c) => c.Take("Name") is { } word ? Scope.Text(word) : null;
 
     private void Curve(CommandText c, bool isNew)
     {
         string? name = c.Take("Name");
-        DataTable table = _session.Table(c.Take("Table") ?? throw new FormatException($"{c.Name} needs Table=."));
-        string x = c.Take("X") ?? throw new FormatException($"{c.Name} needs X=."), y = c.Take("Y") ?? throw new FormatException($"{c.Name} needs Y=.");
-        x = ModelScope.IsTextExpression(x) && !x.Contains('[') ? Scope.Text(x) : x;
-        y = ModelScope.IsTextExpression(y) && !y.Contains('[') ? Scope.Text(y) : y;
-        int cx = Column(table, x), cy = Column(table, y);
-        var (first, last) = c.Take("Rows") is { } rows ? Scope.Range(rows) : (1, table.Rows.Count);
+        string table = c.Take("Table") ?? throw new FormatException($"{c.Name} needs Table=.");
+        string x = ColumnName(c, "X"), y = ColumnName(c, "Y");
+        var (first, last) = c.Take("Rows") is { } rows ? Scope.Range(rows) : (1, 0);
         int Code(string key, int otherwise) => c.Take(key) is { } word ? Scope.Integer(word) : otherwise;
         int symbol = Code("Symbol", 0);
-        var curve = new EesPlotCurve { Source = table.Kind, TableName = table.Name, FirstRow = Math.Max(1, first), LastRow = Math.Min(last, table.Rows.Count), XName = x, YName = y, Line = Code("Line", symbol > 0 ? 0 : 1), Symbol = symbol, SymbolSize = Code("SymbolSize", 8), Color = ColorOf(c.Take("Color")), OnRightAxis = c.TakeWord("Right") };
-        bool legend = c.TakeWord("Legend"), labels = c.TakeWord("PointLabels");
-        var part = table.Rows.Skip(Math.Max(1, first) - 1).Take(last - Math.Max(1, first) + 1).ToList();
-        double[] xs = part.Select(r => r[cx].Number).ToArray(), ys = part.Select(r => r[cy].Number).ToArray();
-        if (!xs.Zip(ys).Any(p => double.IsFinite(p.First + p.Second))) throw new InvalidOperationException($"Columns {x} and {y} of table '{table.Name}' hold no points in rows {first}..{last}. Solve the table first.");
-        string Heading(int column) => table.Columns[column].Unit is { Length: > 0 } unit ? $"{table.Columns[column].Name} [{unit}]" : table.Columns[column].Name;
-
-        void Add(PlotData plot)
+        var request = new CurveRequest(table, x, y)
         {
-            var series = EesPlot.SeriesOf(curve, xs, ys);
-            plot.Series.Add(series);
-            if (legend) plot.Settings.ShowLegend = true;
-            if (curve.OnRightAxis && plot.Settings.RightAxis == null && plot.Settings.YAxis == null && plot.Settings.YMin == null)
-                plot.Settings.RightAxis = PlotScene.AxisFor(null, null, null, false, false, ys) with { Label = Heading(cy) };
-        }
-        if (isNew)
-        {
-            _session.Plots.Add(new SessionPlot(NewName(name), () => new PlotData { Settings = { XLabel = Heading(cx), YLabel = Heading(cy), ShowGrid = false, ShowLegend = false } }));
-            _session.Plots[^1].Change(Add);
-        }
-        else _session.Plot(name ?? c.Need(0, "the name of a plot")).Change(Add);
-        if (labels) Skip("numbers beside the points are not drawn");
+            FirstRow = first, LastRow = last, Line = Code("Line", symbol > 0 ? 0 : 1), Symbol = symbol, SymbolSize = Code("SymbolSize", 8), Color = ColorOf(c.Take("Color")),
+            OnRightAxis = c.TakeWord("Right"), Legend = c.TakeWord("Legend"), PointLabels = c.TakeWord("PointLabels"), ErrorBars = c.TakeWord("ErrorBars")
+        };
+        if (isNew) _session.NewPlot(new PlotRequest(new[] { request }) { Name = name != null ? Scope.Text(name) : null });
+        else _session.Overlay(_session.Plot(name ?? c.Need(0, "the name of a plot")), request);
     }
 
     private void Contours(CommandText c)
     {
-        DataTable table = _session.Table(c.Take("Table") ?? throw new FormatException("NewContourPlot needs Table=."));
-        string[] names = { "X", "Y", "Z" };
-        int[] at = names.Select(n =>
-        {
-            string column = c.Take(n) ?? throw new FormatException($"NewContourPlot needs {n}=.");
-            return Column(table, ModelScope.IsTextExpression(column) && !column.Contains('[') ? Scope.Text(column) : column);
-        }).ToArray();
-        string type = c.Take("Type") ?? "Isometric";
+        string table = c.Take("Table") ?? throw new FormatException("NewContourPlot needs Table=.");
         double? Number(string key) => c.Take(key) is { } word ? Scope.Number(word) : null;
         (double, double)? Limits(string axis) => Number(axis + "MIN") is { } low && Number(axis + "MAX") is { } high ? (low, high) : null;
-        int resolution = (int)(Number("Resolution") ?? 40);
-        var grid = ScatteredGrid.Fit(table.Rows.Select(r => (r[at[0]].Number, r[at[1]].Number, r[at[2]].Number)).ToList(), resolution, Limits("X"), Limits("Y"));
-        if (Number("ZMIN") is { } zMin) grid = grid with { ZMin = zMin };
-        if (Number("ZMAX") is { } zMax) grid = grid with { ZMax = zMax };
-        if (Number("ZINT") is { } zStep) grid = grid with { ZStep = zStep };
         // Isometric lines are drawn over bands of colour, which name the levels.
-        grid = grid with { Banded = !type.StartsWith("GRAD", StringComparison.OrdinalIgnoreCase), Name = table.Columns[at[2]].Name };
-        string Heading(int i) => table.Columns[at[i]].Unit is { Length: > 0 } unit ? $"{table.Columns[at[i]].Name} [{unit}]" : table.Columns[at[i]].Name;
-        _session.Plots.Add(new SessionPlot(NewName(c.Take("Name")), () => new PlotData { Grid = grid, Settings = { Title = Heading(2), XLabel = Heading(0), YLabel = Heading(1), ShowGrid = false } }));
+        bool gradient = (c.Take("Type") ?? "Isometric").StartsWith("GRAD", StringComparison.OrdinalIgnoreCase);
+        _session.NewSurface(new SurfaceRequest(table, ColumnName(c, "X"), ColumnName(c, "Y"), ColumnName(c, "Z"))
+        {
+            Name = PlotName(c), Kind = gradient ? SurfaceKind.Gradient : SurfaceKind.Bands, Resolution = (int)(Number("Resolution") ?? 40),
+            XLimits = Limits("X"), YLimits = Limits("Y"), ZMin = Number("ZMIN"), ZMax = Number("ZMAX"), ZStep = Number("ZINT")
+        });
     }
 
     private void PropertyPlot(CommandText c)
@@ -832,20 +805,19 @@ public sealed partial class MacroRunner
             return Enumerable.Range(0, count).Select(_ => Scope.Number(c.Need(next++, $"{count} values after the number of lines"))).ToArray();
         }
         double[] first = Values(), second = Values();
-        var units = Scope.Store.UnitSystem;
-        bool air = type.StartsWith("PSY", StringComparison.OrdinalIgnoreCase);
-        var plot = air ? PropertyChart.Psychrometric(first, second, pressure, mollier, units) : PropertyChart.Create(fluid, type, first, second, quality, units);
-        _session.Plots.Add(new SessionPlot(NewName(air ? "'AirH2O'" : $"'{PropertyChart.TitleOf(type)}: {fluid}'"), () => Copied(plot)));
+        _session.NewPropertyPlot(fluid, type, first, second, quality, pressure, mollier);
     }
 
-    /// <summary>A plot that can be changed without changing this one.</summary>
-    private static PlotData Copied(PlotData plot)
+    private void ModifyPlot(CommandText c)
     {
-        var s = plot.Settings;
-        var copy = new PlotData { Settings = { Title = s.Title, XLabel = s.XLabel, YLabel = s.YLabel, ShowGrid = s.ShowGrid, ShowLegend = s.ShowLegend, LogX = s.LogX, LogY = s.LogY, XMin = s.XMin, XMax = s.XMax, YMin = s.YMin, YMax = s.YMax } };
-        copy.Series.AddRange(plot.Series);
-        copy.Texts.AddRange(plot.Texts);
-        return copy;
+        var plot = _session.Plot(c.Take("Name") ?? c.Need(0, "the name of a plot"));
+        // Width=12 cm: the unit is a word of its own.
+        double perUnit = c.TakeWord("in") ? 96 : 96 / 2.54;
+        while (c.TakeWord("cm") || c.TakeWord("in")) { }
+        int? Pixels(string key) => c.Take(key) is { } word ? (int)Math.Round(Scope.Number(word) * perUnit) : null;
+        int? width = Pixels("Width"), height = Pixels("Height");
+        if (width != null || height != null) plot.Resize(width ?? plot.Size.Width, height ?? plot.Size.Height);
+        if (c.Take("GridColor") != null) Skip("grid lines have one colour");
     }
 
     private void ModifyAxis(CommandText c)
@@ -856,19 +828,12 @@ public sealed partial class MacroRunner
         double? min = Number("Min"), max = Number("Max"), step = Number("Int");
         bool linear = c.TakeWord("Linear"), log = c.TakeWord("Log");
         string? grids = c.Take("Grids"), size = c.Take("Size");
-        int? digits = size != null ? Scope.Integer(size) : null;
-        plot.Change(data =>
-        {
-            var s = data.Settings;
-            PlotAxis? old = axis switch { "X" => s.XAxis, "Y" => s.YAxis, "Y2" => s.RightAxis, _ => throw new FormatException($"'{axis}' is not an axis. They are X, Y and Y2.") };
-            bool x = axis == "X", isLog = log || !linear && (old?.IsLog ?? (x ? s.LogX : axis == "Y" && s.LogY));
-            var values = data.Series.Where(q => axis != "Y2" || q.OnRightAxis).SelectMany(q => x ? q.XValues : q.YValues);
-            old ??= PlotScene.AxisFor(null, x ? s.XMin : axis == "Y" ? s.YMin : null, x ? s.XMax : axis == "Y" ? s.YMax : null, isLog, s.ShowGrid, values);
-            PlotAxis changed = old with { Min = min ?? old.Min, Max = max ?? old.Max, Step = step ?? (min == null && max == null ? old.Step : 0), IsLog = isLog, Grid = grids == null ? old.Grid : grids.Equals("on", StringComparison.OrdinalIgnoreCase) };
-            if (!changed.IsUsable) throw new InvalidOperationException($"{ModelFiles.Number(changed.Min)} to {ModelFiles.Number(changed.Max)} are no limits for {(isLog ? "a logarithmic" : "an")} axis.");
-            if (x) s.XAxis = changed; else if (axis == "Y") s.YAxis = changed; else s.RightAxis = changed;
-            if (digits is { } d) s.NumberSize = d;
-        });
+        var which = axis switch { "X" => PlotAxisName.X, "Y" => PlotAxisName.Y, "Y2" => PlotAxisName.Right, "X2" => PlotAxisName.Top, _ => throw new FormatException($"'{axis}' is not an axis. They are X, Y, X2 and Y2.") };
+        PlotAxis old = plot.AxisOf(which) ?? throw new InvalidOperationException($"Plot '{plot.Name}' has no {axis} axis.");
+        bool isLog = log || !linear && old.IsLog;
+        // Limits that were chosen for a linear scale may not suit a logarithmic one.
+        if (isLog && !old.IsLog) old = old with { Min = double.NaN, Max = double.NaN };
+        plot.SetAxis(which, old with { Min = min ?? old.Min, Max = max ?? old.Max, Step = step ?? (min == null && max == null ? old.Step : 0), IsLog = isLog, Grid = grids == null ? old.Grid : grids.Equals("on", StringComparison.OrdinalIgnoreCase) }, null, size != null ? Scope.Integer(size) : null);
     }
 
     private void AddText(CommandText c)

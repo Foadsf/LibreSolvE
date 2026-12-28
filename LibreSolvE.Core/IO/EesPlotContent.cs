@@ -49,7 +49,7 @@ internal static class EesPlotContent
         PlotData? was = stored?.ToPlotData();
         var plot = new Plot { Window = old != null ? (byte[])old.Window.Clone() : NewWindow() };
 
-        PlotFrame frame = now.Frame ?? UsualFrame;
+        PlotFrame frame = now.Frame ?? (now.Settings.Size is { } size ? UsualFrame with { Right = UsualFrame.Left + size.Width, Bottom = UsualFrame.Top + size.Height } : UsualFrame);
         if (was == null || was.Frame != frame)
         {
             Put16(plot.Window, 0, frame.Left); Put16(plot.Window, 2, frame.Top);
@@ -59,18 +59,23 @@ internal static class EesPlotContent
         string title = name.Length > 0 ? name : now.Settings.Title;
         if (was == null ? title.Length > 0 : title != stored!.Title && !(stored.Title.Length == 0 && name.StartsWith("Plot ", StringComparison.Ordinal))) EesBinaryCodec.WriteShortString(title, plot.Window, 0x1BF, 255);
 
-        if (was != null && (stored!.IsThreeDimensional || stored.Curves.Count != was.Series.Count || now.Series.Count < was.Series.Count))
+        var labels = new List<PlotText>();
+        if (was != null && (stored!.IsThreeDimensional || stored.Curves.Count != was.Series.Count))
             // Surfaces, contours and points in space cannot be changed in LibreSolvE beyond their texts.
             plot.Curves.AddRange(old!.Curves);
         else
         {
             AxisSet axes = AxisSet.Of(now), oldAxes = was != null ? AxisSet.Of(was) : axes;
-            if (now.Grid is { } grid && was?.Grid == null) plot.Curves.Add(GridCurve(grid, axes));
+            if (now.Grid is { } grid && was?.Grid == null) plot.Curves.Add(grid.IsSurface ? SurfaceCurve(grid, axes, plot.Window) : GridCurve(grid, axes));
             for (int i = 0; i < now.Series.Count; i++)
             {
-                bool known = was != null && i < was.Series.Count;
-                plot.Curves.AddRange(EncodeCurve(known ? stored!.Curves[i] : null, known ? was!.Series[i] : null, known ? CompanionsOf(old!, i) : Enumerable.Empty<Curve>(), now, now.Series[i], axes, oldAxes, indexOf, numberOf));
-                if (!known) fresh.Add(plot.Curves[^1]);
+                // Curves may have been deleted since the plot was read.
+                int at = now.Series[i].Curve?.Index ?? -1;
+                bool known = was != null && at >= 0 && at < was.Series.Count;
+                int before = plot.Curves.Count;
+                plot.Curves.AddRange(EncodeCurve(known ? stored!.Curves[at] : null, known ? was!.Series[at] : null, known ? CompanionsOf(old!, at) : Enumerable.Empty<Curve>(), now, now.Series[i], axes, oldAxes, indexOf, numberOf));
+                if (!known) fresh.UnionWith(plot.Curves.Skip(before));
+                labels.AddRange(LabelsOf(now.Series[i], axes, frame));
             }
         }
 
@@ -83,6 +88,7 @@ internal static class EesPlotContent
             if (at >= 0) texts.RemoveAt(at);
         }
         if (now.Frame == null) AddCaptions(plot, now, frame);
+        plot.Texts.AddRange(labels.Select(EncodeText));
 
         var shapes = old == null ? new List<(PlotShape? Shape, Shape Record)>() : old.Shapes.Select(s => (Shape: EesPlotReader.ShapeOf(s.Record), Record: s)).ToList();
         foreach (PlotShape shape in now.Shapes)
@@ -114,14 +120,16 @@ internal static class EesPlotContent
             PlotAxis Scale(PlotAxis? given, double? min, double? max, bool log, Func<PlotSeries, IEnumerable<double>> values)
             {
                 if (given is { IsUsable: true }) return given;
-                PlotAxis axis = PlotScene.AxisFor(null, min, max, log, s.ShowGrid, plot.Series.SelectMany(values));
+                PlotAxis axis = PlotScene.AxisFor(given, min, max, log, s.ShowGrid, plot.Series.SelectMany(values));
                 return axis.Step == 0 && !axis.IsLog ? axis with { Step = (axis.Max - axis.Min) / 5 } : axis;
             }
             if (plot.Grid is { } g) return new AxisSet(s.XAxis ?? Even(g.XMin, g.XMax), s.YAxis ?? Even(g.YMin, g.YMax), null, null);
             return new AxisSet(
                 Scale(s.XAxis, s.XMin, s.XMax, s.LogX, c => c.OnTopAxis ? Enumerable.Empty<double>() : c.XValues),
                 Scale(s.YAxis, s.YMin, s.YMax, s.LogY, c => c.OnRightAxis ? Enumerable.Empty<double>() : c.YValues),
-                s.RightAxis, s.TopAxis);
+                Other(SessionAxis(plot, Session.PlotAxisName.Right)), Other(SessionAxis(plot, Session.PlotAxisName.Top)));
+            static PlotAxis? SessionAxis(PlotData plot, Session.PlotAxisName which) => Session.SessionPlot.AxisIn(plot, which, false);
+            static PlotAxis? Other(PlotAxis? axis) => axis is { Step: 0, IsLog: false } ? axis with { Step = (axis.Max - axis.Min) / 5 } : axis;
             static PlotAxis Even(double min, double max) => new() { Min = min, Max = max, Step = (max - min) / 5 };
         }
     }
@@ -147,6 +155,12 @@ internal static class EesPlotContent
         }
         if (was == null || was.XName != now.XName) EesBinaryCodec.WriteShortString(now.XName, r, 0x44, 30);
         if (was == null || was.Name != now.Name) EesBinaryCodec.WriteShortString(now.Name, r, 0x63, 30);
+        if (stored is { Source: EesPlotSource.Parametric } && (was!.XName != now.XName || was.Name != now.Name))
+        {
+            // The variables of the axes changed places.
+            BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(0x3C), indexOf(now.XName));
+            BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(0x3E), indexOf(now.Name));
+        }
         if (stored == null)
         {
             // A copy of a plot has curves that are in the file already.
@@ -157,7 +171,14 @@ internal static class EesPlotContent
             Put32(r, 0xB8, number);
             BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(0x3C), source == EesPlotSource.Parametric ? indexOf(now.XName) : (ushort)0);
             BinaryPrimitives.WriteUInt16LittleEndian(r.AsSpan(0x3E), source == EesPlotSource.Parametric ? indexOf(now.Name) : (ushort)0);
-            r[0xBD] = (byte)(source == EesPlotSource.Fixed ? 0 : 1);
+            r[0xBD] = (byte)(source == EesPlotSource.Fixed || now.Curve is { Stored: null, FollowsTable: false } ? 0 : 1);
+            bool xBars = now.XErrors?.Exists(e => e != 0 && double.IsFinite(e)) == true, yBars = now.YErrors?.Exists(e => e != 0 && double.IsFinite(e)) == true;
+            if (xBars || yBars)
+            {
+                Put32(r, 0x8D, xBars ? 1 : 0); Put32(r, 0x91, yBars ? 1 : 0);
+                Put16(r, 0xEC, xBars ? 0 : -9999); Put16(r, 0xEE, yBars ? 0 : -9999);
+                companions = new[] { ErrorCurve(now, points.Length / 20) };
+            }
         }
 
         if (was == null || was.LineStyle != now.LineStyle || was.LineWidth != now.LineWidth) r[0xA9] = (byte)(now.Curve?.Line ?? LineCode(now));
@@ -176,6 +197,16 @@ internal static class EesPlotContent
         if (was == null || y != oldY) PutAxis(r, false, y!, was == null ? null : oldY, false);
         var curve = new Curve { Record = r, Points = points };
         yield return curve;
+        foreach (Curve bars in companions.Where(c => c.Record.Length == 0).ToList())
+        {
+            // The error bars of a new curve: its own record without symbols.
+            bars.Record = (byte[])r.Clone();
+            Put16(bars.Record, 0x99, -1);
+            bars.Record[0xAB] = 0;
+            bars.HasSize = BinaryPrimitives.ReadInt16LittleEndian(r.AsSpan(0x95)) != 1;
+            yield return bars;
+            yield break;
+        }
 
         int count = points.Length / 20;
         foreach (Curve companion in companions)
@@ -189,6 +220,30 @@ internal static class EesPlotContent
             var record = (byte[])companion.Record.Clone();
             BinaryPrimitives.WriteUInt16LittleEndian(record, (ushort)count);
             yield return new Curve { Record = record, Points = values, HasSize = companion.HasSize, Role = companion.Role };
+        }
+    }
+
+    private static Curve ErrorCurve(PlotSeries s, int count)
+    {
+        var values = new byte[20 * count];
+        double At(List<double>? errors, int i) => errors != null && i < errors.Count && double.IsFinite(errors[i]) ? errors[i] : 0;
+        for (int i = 0; i < count; i++) { PutNumber(values, 10 * i, At(s.XErrors, i)); PutNumber(values, 10 * (count + i), At(s.YErrors, i)); }
+        return new Curve { Points = values, Role = CurveRole.ErrorBars };
+    }
+
+    /// <summary>The labels of the points as texts, where the points are now.</summary>
+    private static IEnumerable<PlotText> LabelsOf(PlotSeries s, AxisSet axes, PlotFrame frame)
+    {
+        if (s.PointLabels == null || axes.X == null || axes.Y == null) yield break;
+        PlotAxis x = s.OnTopAxis ? axes.Top ?? axes.X : axes.X, y = s.OnRightAxis ? axes.Right ?? axes.Y : axes.Y;
+        static double Part(PlotAxis axis, double v) => axis.IsLog ? Math.Log(v / axis.Min) / Math.Log(axis.Max / axis.Min) : (v - axis.Min) / (axis.Max - axis.Min);
+        const int size = 12;
+        for (int i = 0; i < Math.Min(s.PointLabels.Count, Math.Min(s.XValues.Count, s.YValues.Count)); i++)
+        {
+            double fx = Part(x, s.XValues[i]), fy = Part(y, s.YValues[i]);
+            if (s.PointLabels[i].Length == 0 || !(fx is >= 0 and <= 1 && fy is >= 0 and <= 1)) continue;
+            int left = (int)(frame.Left + fx * (frame.Right - frame.Left)) + PlotScene.LabelRight, bottom = (int)(frame.Bottom - fy * (frame.Bottom - frame.Top)) - PlotScene.LabelUp + 4;
+            yield return new PlotText { Text = s.PointLabels[i], Left = left, Top = bottom - size - 4, Right = left + Width(s.PointLabels[i], size), Bottom = bottom, Size = size };
         }
     }
 
@@ -213,13 +268,13 @@ internal static class EesPlotContent
         if (axis.MinorTicks != was?.MinorTicks) r[isX ? 0xA1 : 0xA3] = (byte)Math.Clamp(axis.MinorTicks, 0, 20);
     }
 
-    private static int LineCode(PlotSeries s) => (s.LineStyle, s.LineWidth >= 2) switch
+    internal static int LineCode(PlotSeries s) => (s.LineStyle, s.LineWidth >= 2) switch
     {
         ("none", _) => 0, ("dotted", false) => 2, ("dotted", true) => 5, ("dashed", false) => 4, ("dashed", true) => 6,
         ("dashdot", false) => 7, ("dashdot", true) => 8, (_, true) => 3, _ => 1
     };
 
-    private static int SymbolCode(PlotSeries s)
+    internal static int SymbolCode(PlotSeries s)
     {
         if (s.MarkerStyle == "cross") return 15;
         if (s.MarkerStyle == "bar") return 16;
@@ -228,7 +283,7 @@ internal static class EesPlotContent
     }
 
     /// <summary>The nearest of the 16 colours that EES has for curves.</summary>
-    private static int ColorCode(string color)
+    internal static int ColorCode(string color)
     {
         static (int R, int G, int B) Parts(string c) => c.Length == 7 && int.TryParse(c.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int v) ? (v >> 16, v >> 8 & 255, v & 255) : (0, 0, 0);
         var (r, g, b) = Parts(color);
@@ -252,6 +307,33 @@ internal static class EesPlotContent
         for (int i = 0; i < points; i++) for (int j = 0; j < points; j++) Put(3 + i * points + j, grid.Z[i, j]);
         var second = new[] { points - 1, grid.YMin, grid.YMax, grid.ZMin, grid.ZMax, grid.ZStep > 0 ? grid.ZStep : (grid.ZMax - grid.ZMin) / 10 };
         for (int i = 0; i < second.Length; i++) Put(count + i, second[i]);
+        return new Curve { Record = r, Points = values };
+    }
+
+    /// <summary>
+    /// A surface has 20 numbers ahead of the grid: x = [n, xmin, xmax, zmin, 0, eye, -1, 1], y = [n, ymin, ymax, zmax, zstep, scales, -1, 1],
+    /// and the window says that it is in three dimensions.
+    /// </summary>
+    private static Curve SurfaceCurve(PlotGrid grid, AxisSet axes, byte[] window)
+    {
+        const int header = 20;
+        int points = grid.Z.GetLength(0), count = header + points * points;
+        if (points != grid.Z.GetLength(1) || count > MostPoints) throw new InvalidOperationException("Only surfaces on an even grid of up to 255 by 255 points can be saved in an .EES file.");
+        byte[] r = NewCurve(), values = new byte[20 * count];
+        BinaryPrimitives.WriteUInt16LittleEndian(r, (ushort)count);
+        PutAxis(r, true, axes.X!, null, false);
+        PutAxis(r, false, axes.Y!, null, false);
+        Put16(r, 0x95, -14);
+        r[0xA5] = 0;
+        r[0xA7] = 0;
+        EesBinaryCodec.WriteShortString(grid.Name, r, 0x10C, 30);
+        double step = grid.ZStep > 0 ? grid.ZStep : (grid.ZMax - grid.ZMin) / 10;
+        double[] first = { points - 1, grid.XMin, grid.XMax, grid.ZMin, 0, 6.2802, 4.2634, 5.0475, -1, 1 }, second = { points - 1, grid.YMin, grid.YMax, grid.ZMax, step, 1, 1, 1, -1, 1 };
+        for (int i = 0; i < header; i++) { PutNumber(values, 10 * i, i < first.Length ? first[i] : 0); PutNumber(values, 10 * (count + i), i < second.Length ? second[i] : 0); }
+        for (int i = 0; i < points; i++) for (int j = 0; j < points; j++) PutNumber(values, 10 * (header + i * points + j), grid.Z[i, j]);
+        new byte[] { 1, 1, 1, 2, 0, 1, 3, 1 }.CopyTo(window, 0x155);
+        Put16(window, 0x166, 659); Put16(window, 0x168, 694);
+        window[0x17D] = 0xD3;
         return new Curve { Record = r, Points = values };
     }
 
@@ -282,7 +364,7 @@ internal static class EesPlotContent
         return text with { Within = null, Left = left, Top = top, Right = left + Width(text.Text, text.Size), Bottom = top + text.Size + 4 };
     }
 
-    private static int Width(string text, int size) => (int)(PlotMarkup.Plain(text).Length * size * 0.55) + 4;
+    internal static int Width(string text, int size) => (int)(PlotMarkup.Plain(text).Length * size * 0.55) + 4;
 
     /// <summary>The names of the axes and the legend, which a plot in LibreSolvE has without anyone placing them.</summary>
     private static void AddCaptions(Plot plot, PlotData data, PlotFrame frame)
@@ -293,9 +375,9 @@ internal static class EesPlotContent
         if (s.XLabel.Length > 0) Add(s.XLabel, middle - Width(s.XLabel, size) / 2, frame.Bottom + 28, 0, 1);
         if (s.YLabel.Length > 0) Add(s.YLabel, frame.Left - 62, center - Width(s.YLabel, size) / 2, 90, 2);
         if (s.RightAxis is { Label.Length: > 0 } right) Add(right.Label, frame.Right + 40, center - Width(right.Label, size) / 2, 90, 3);
-        if (!s.ShowLegend || data.Series.Count < 2) return;
+        if (!s.ShowLegend || data.Series.Count < 2 && !s.LegendForOne) return;
         for (int i = 0; i < data.Series.Count; i++)
-            if (data.Series[i].Name.Length > 0) Add(data.Series[i].Name, frame.Left + 50, frame.Top + 10 + 20 * i, 0, 0, i + 1);
+            if (data.Series[i].Label.Length > 0) Add(data.Series[i].Label, frame.Left + 50, frame.Top + 10 + 20 * i, 0, 0, i + 1);
 
         void Add(string text, int left, int top, int angle, int axis, int curve = 0)
         {

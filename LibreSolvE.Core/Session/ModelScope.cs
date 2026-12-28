@@ -121,6 +121,13 @@ public sealed partial class ModelScope
         throw new KeyNotFoundException($"{string.Join(", ", unknown)} {(unknown.Count == 1 ? "has" : "have")} no value.");
     }
 
+    /// <summary>An expression that is evaluated many times while variables in <see cref="Store"/> change.</summary>
+    public Func<double> Prepared(string expression)
+    {
+        var parsed = Parse(expression);
+        return () => Known(() => _evaluator.Evaluate(parsed));
+    }
+
     public int Integer(string expression) => (int)Math.Round(Number(expression));
 
     /// <summary>A text: 'quoted', a text variable or a text expression. Anything else stands for itself, as in <c>SaveTable Table1</c>.</summary>

@@ -4,7 +4,7 @@ using LibreSolvE.Core.Plotting;
 namespace LibreSolvE.Core.Session;
 
 /// <summary>A plot window: a plot that is stored in the file or made by a macro, with the changes made to it since.</summary>
-public sealed class SessionPlot
+public sealed partial class SessionPlot
 {
     public string Name { get; set; }
     public PlotData Data { get; private set; }
@@ -26,7 +26,7 @@ public sealed class SessionPlot
         _changes.Add(change);
     }
 
-    /// <summary>Makes the plot again from the tables as they are now. Curves that a macro added keep their points, as in EES.</summary>
+    /// <summary>Makes the plot again from the tables as they are now. Curves without "automatic update" keep their points.</summary>
     public void Update()
     {
         PlotData data = _make();

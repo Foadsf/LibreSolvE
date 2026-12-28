@@ -19,6 +19,12 @@ public sealed class CurveFitPlotResult
     public double Rmse { get; set; }
     public double[] CurveX { get; set; } = Array.Empty<double>();
     public double[] CurveY { get; set; } = Array.Empty<double>();
+    /// <summary>The standard error of each coefficient; NaN where there are no more points than coefficients.</summary>
+    public double[] Errors { get; set; } = Array.Empty<double>();
+    /// <summary>The mean of what the points lie above the curve.</summary>
+    public double Bias { get; set; }
+    public int Points { get; set; }
+    public int Iterations { get; set; }
 }
 
 public static class CurveFitEngine
@@ -47,10 +53,12 @@ public static class CurveFitEngine
                 eval = v => coeffs[0] + coeffs[1] * v + coeffs[2] * v * v + coeffs[3] * v * v * v;
                 eq = $"y = {coeffs[0]:G6} + {coeffs[1]:G6}*x + {coeffs[2]:G6}*x^2 + {coeffs[3]:G6}*x^3";
                 break;
-            case "poly4":
-                coeffs = MathNet.Numerics.Fit.Polynomial(x, y, 4);
-                eval = v => coeffs[0] + coeffs[1] * v + coeffs[2] * v * v + coeffs[3] * Math.Pow(v, 3) + coeffs[4] * Math.Pow(v, 4);
-                eq = $"y = {coeffs[0]:G6} + {coeffs[1]:G6}*x + {coeffs[2]:G6}*x^2 + {coeffs[3]:G6}*x^3 + {coeffs[4]:G6}*x^4";
+            case "poly4" or "poly5" or "poly6":
+                int order = m[^1] - '0';
+                if (x.Length <= order) throw new ArgumentException($"A polynomial of order {order} needs at least {order + 1} points.");
+                coeffs = MathNet.Numerics.Fit.Polynomial(x, y, order);
+                eval = v => { double sum = 0; for (int k = order; k >= 0; k--) sum = sum * v + coeffs[k]; return sum; };
+                eq = $"y = {coeffs[0]:G6} + {coeffs[1]:G6}*x" + string.Concat(Enumerable.Range(2, order - 1).Select(k => $" + {coeffs[k]:G6}*x^{k}"));
                 break;
             case "exp":
             case "exponential":

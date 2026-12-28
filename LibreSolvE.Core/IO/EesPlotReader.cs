@@ -7,7 +7,7 @@ namespace LibreSolvE.Core.IO;
 /// <summary>Where the points of a stored curve came from.</summary>
 public enum EesPlotSource { Fixed = 0, Parametric = 1, Lookup = 2, Arrays = 3, Integral = 4 }
 
-public sealed class EesPlotCurve
+public sealed record EesPlotCurve
 {
     /// <summary>The first 20 values of a 3-D record, or the first 3 of a contour record, describe the grid.</summary>
     internal double[] RawX = Array.Empty<double>();
@@ -21,6 +21,8 @@ public sealed class EesPlotCurve
     public int TableNumber { get; init; } = 1;
     /// <summary>For a curve that was made here: the name of its table.</summary>
     internal string? TableName { get; init; }
+    /// <summary>Which curve of the plot in the file it is, from 0; -1 for one that was made here.</summary>
+    internal int Index { get; set; } = -1;
     /// <summary>The curve as it is in the file.</summary>
     internal EesSections.Curve? Stored { get; init; }
     public int FirstRow { get; init; }
@@ -128,21 +130,25 @@ public sealed class EesPlot
 
     private static PlotAxis Between(PlotAxis axis, double min, double max) => axis with { Min = min, Max = max };
 
+    /// <summary>EES's lines 0..8.</summary>
+    internal static (string Style, double Width) LineOf(int code) => code switch
+    {
+        1 => ("solid", 1.2), 2 => ("dotted", 1.2), 3 => ("solid", 2.4), 4 => ("dashed", 1.2), 5 => ("dotted", 2.4),
+        6 => ("dashed", 2.4), 7 => ("dashdot", 1.2), 8 => ("dashdot", 2.4), _ => ("none", 0.0)
+    };
+
+    private static readonly string[] Markers = { "circle", "square", "triangle", "bowtie", "triangledown", "hourglass", "diamond" };
+
+    /// <summary>EES's symbols 0..15, and 16 and 17 for bars.</summary>
+    internal static (string Style, bool Filled) MarkerOf(int code) => code switch
+    {
+        >= 1 and <= 14 => (Markers[(code - 1) % 7], code >= 8), 15 => ("cross", false), 16 or 17 => ("bar", false), _ => ("none", false)
+    };
+
     internal static PlotSeries SeriesOf(EesPlotCurve curve, IEnumerable<double> x, IEnumerable<double> y)
     {
-        var (line, width) = curve.Line switch
-        {
-            1 => ("solid", 1.2), 2 => ("dotted", 1.2), 3 => ("solid", 2.4), 4 => ("dashed", 1.2), 5 => ("dotted", 2.4),
-            6 => ("dashed", 2.4), 7 => ("dashdot", 1.2), 8 => ("dashdot", 2.4), _ => ("none", 0.0)
-        };
-        string[] markers = { "circle", "square", "triangle", "bowtie", "triangledown", "hourglass", "diamond" };
-        string marker = curve.Symbol switch
-        {
-            >= 1 and <= 14 => markers[(curve.Symbol - 1) % 7],
-            15 => "cross",
-            16 or 17 => "bar",
-            _ => "none"
-        };
+        var (line, width) = LineOf(curve.Line);
+        var (marker, filled) = MarkerOf(curve.Symbol);
         return new PlotSeries
         {
             Curve = curve,
@@ -154,7 +160,7 @@ public sealed class EesPlot
             LineStyle = line,
             LineWidth = width,
             MarkerStyle = marker,
-            MarkerFilled = curve.Symbol is >= 8 and <= 14,
+            MarkerFilled = filled,
             MarkerSize = curve.SymbolSize,
             BarOffset = curve.BarOffset,
             Smooth = curve.Smoothed,
@@ -246,6 +252,7 @@ public static class EesPlotReader
             }
             else if (curve.Role == EesSections.CurveRole.ErrorBars) (plot.Curves[^1].XErrors, plot.Curves[^1].YErrors) = (first, second);
         }
+        for (int i = 0; i < plot.Curves.Count; i++) plot.Curves[i].Index = i;
         plot.Texts.AddRange(stored.Texts.Select(t => TextOf(t)));
         plot.Shapes.AddRange(stored.Shapes.Select(s => ShapeOf(s.Record)).OfType<PlotShape>());
         return plot;

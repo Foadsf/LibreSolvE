@@ -6,6 +6,9 @@ public class PlotSeries
 {
     public string Name { get; set; } = string.Empty;
     public string XName { get; set; } = string.Empty;
+    /// <summary>What the legend says in place of the name.</summary>
+    public string? Caption { get; set; }
+    public string Label => Caption ?? Name;
     public List<double> XValues { get; set; } = new();
     public List<double> YValues { get; set; } = new();
     /// <summary>Set for points in space.</summary>
@@ -25,10 +28,13 @@ public class PlotSeries
     public bool Smooth { get; set; }
     public bool OnRightAxis { get; set; }
     public bool OnTopAxis { get; set; }
+    internal PlotSeries Copied() => (PlotSeries)MemberwiseClone();
     /// <summary>The curve in an .EES file that this one was, or its settings in the terms of EES.</summary>
     internal IO.EesPlotCurve? Curve { get; set; }
     public List<double>? XErrors { get; set; }
     public List<double>? YErrors { get; set; }
+    /// <summary>A text beside each point.</summary>
+    public List<string>? PointLabels { get; set; }
 }
 
 public enum PlotNumberFormat { Automatic, Fixed, Scientific, Date, Hidden }
@@ -47,6 +53,10 @@ public sealed record PlotAxis
     public PlotNumberFormat Format { get; init; }
     public string Label { get; init; } = string.Empty;
 
+    /// <summary>Limits that are chosen from the data. Where only one of them is NaN, only that one is chosen.</summary>
+    public static readonly PlotAxis Automatic = new() { Min = double.NaN, Max = double.NaN, MinorTicks = 1 };
+    public bool IsAutomatic => double.IsNaN(Min) || double.IsNaN(Max);
+
     public bool IsUsable => double.IsFinite(Min) && double.IsFinite(Max) && Min != Max && (!IsLog || (Min > 0 && Max > 0));
 }
 
@@ -56,6 +66,8 @@ public class PlotSettings
     public string XLabel { get; set; } = string.Empty;
     public string YLabel { get; set; } = string.Empty;
     public bool ShowLegend { get; set; } = true;
+    /// <summary>Also when there is only one curve.</summary>
+    public bool LegendForOne { get; set; }
     public bool ShowGrid { get; set; } = true;
     public bool LogX { get; set; }
     public bool LogY { get; set; }
@@ -75,6 +87,9 @@ public class PlotSettings
     /// <summary>Polar: angle 0 points up instead of to the right.</summary>
     public bool ZeroAtTop { get; set; }
     public int NumberSize { get; set; } = 13;
+    /// <summary>The rectangle inside the axes, in pixels, when it was chosen and the plot has no <see cref="PlotFrame"/>.</summary>
+    public (int Width, int Height)? Size { get; set; }
+    internal PlotSettings Copied() => (PlotSettings)MemberwiseClone();
     /// <summary>From where a surface is seen, in degrees.</summary>
     public double Azimuth { get; set; } = 225;
     public double Elevation { get; set; } = 30;
@@ -129,6 +144,16 @@ public class PlotData
     public List<PlotText> Texts { get; } = new();
     public List<PlotShape> Shapes { get; } = new();
     public PlotGrid? Grid { get; set; }
+
+    /// <summary>A plot that can be changed without changing this one.</summary>
+    public PlotData Copied()
+    {
+        var copy = new PlotData { Settings = Settings.Copied(), Frame = Frame, Grid = Grid };
+        copy.Series.AddRange(Series.Select(s => s.Copied()));
+        copy.Texts.AddRange(Texts);
+        copy.Shapes.AddRange(Shapes);
+        return copy;
+    }
 
     public bool IsThreeDimensional => Grid is { IsSurface: true } || Series.Any(s => s.ZValues != null);
 }

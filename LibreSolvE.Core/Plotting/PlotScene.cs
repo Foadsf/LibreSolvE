@@ -205,6 +205,13 @@ public sealed class PlotScene
     internal static PlotAxis AxisFor(PlotAxis? given, double? min, double? max, bool log, bool grid, IEnumerable<double> data)
     {
         if (given is { IsUsable: true }) return given;
+        if (given is { IsAutomatic: true })
+        {
+            // Some of the axis was chosen; the rest follows the data.
+            double? Chosen(double limit) => double.IsNaN(limit) || given.IsLog && limit <= 0 ? null : limit;
+            PlotAxis found = AxisFor(null, Chosen(given.Min), Chosen(given.Max), given.IsLog, given.Grid, data);
+            return given with { Min = found.Min, Max = found.Max };
+        }
         var values = data.Where(v => double.IsFinite(v) && (!log || v > 0)).ToList();
         double lo = min ?? (values.Count > 0 ? values.Min() : 0), hi = max ?? (values.Count > 0 ? values.Max() : 1);
         if (log)
@@ -251,15 +258,18 @@ public sealed class PlotScene
         {
             bool title = !string.IsNullOrWhiteSpace(_settings.Title);
             (x0, y0) = (NumberSize * 6 + 10, title ? 44 : 18);
-            (x1, y1) = (Width - (_settings.RightAxis != null ? NumberSize * 6 : 24) - colourBar, Height - NumberSize * 4 - 4);
             if (_settings.TopAxis != null) y0 += NumberSize * 3;
+            double besides = (_settings.RightAxis != null ? NumberSize * 6 : 24) + colourBar, below = NumberSize * 4 + 4;
+            if (_settings.Size is { } size) (Width, Height) = (x0 + size.Width + besides, y0 + size.Height + below);
+            (x1, y1) = (Width - besides, Height - below);
         }
         Axes = (x0, y0, x1, y1);
 
         var x = new Scale(xAxis, x0, x1);
         var y = new Scale(yAxis, y1, y0);
-        var right = _settings.RightAxis is { IsUsable: true } r ? new Scale(r, y1, y0) : null;
-        var top = _settings.TopAxis is { IsUsable: true } t2 ? new Scale(t2, x0, x1) : null;
+        Scale? Other(PlotAxis? axis, double from, double to, IEnumerable<double> values) => axis is { IsUsable: true } or { IsAutomatic: true } ? new Scale(AxisFor(axis, null, null, false, false, values), from, to) : null;
+        var right = Other(_settings.RightAxis, y1, y0, _plot.Series.Where(s => s.OnRightAxis).SelectMany(s => s.YValues));
+        var top = Other(_settings.TopAxis, x0, x1, _plot.Series.Where(s => s.OnTopAxis).SelectMany(s => s.XValues));
 
         Items.Add(new ScenePath(new ScenePoint[] { new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1) }, null, Fill: "#FFFFFF", Closed: true));
         if (_plot.Grid != null) DrawContours(_plot.Grid, x, y);
@@ -290,7 +300,7 @@ public sealed class PlotScene
             Text(_settings.YLabel, NumberSize + 6, (y0 + y1) / 2, NumberSize + 1, SceneAnchor.Middle, 90);
             if (right != null) Text(right.Axis.Label, Width - 6, (y0 + y1) / 2, NumberSize + 1, SceneAnchor.Middle, 90);
             if (top != null) Text(top.Axis.Label, (x0 + x1) / 2, y0 - NumberSize * 2, NumberSize + 1, SceneAnchor.Middle);
-            if (_settings.ShowLegend && _plot.Series.Count(s => s.Name.Length > 0) > 1) DrawLegend(x0, y0, x1, y1, x, y);
+            if (_settings.ShowLegend && _plot.Series.Count(s => s.Label.Length > 0) > (_settings.LegendForOne ? 0 : 1)) DrawLegend(x0, y0, x1, y1, x, y);
         }
     }
 
@@ -380,10 +390,16 @@ public sealed class PlotScene
         if (s.YErrors != null && y != null && x != null) ErrorBars(s, count, i => s.XValues[i], i => s.YValues[i], s.YErrors, (a, b) => new ScenePoint(x.At(a), y.At(b)), true);
         if (s.XErrors != null && y != null && x != null) ErrorBars(s, count, i => s.XValues[i], i => s.YValues[i], s.XErrors, (a, b) => new ScenePoint(x.At(a), y.At(b)), false);
 
+        for (int i = 0; i < Math.Min(count, s.PointLabels?.Count ?? 0); i++)
+            if (s.PointLabels![i].Length > 0 && place(i) is var p && p.X >= Axes.Left - 1 && p.X <= Axes.Right + 1 && p.Y >= Axes.Top - 1 && p.Y <= Axes.Bottom + 1)
+                Text(s.PointLabels[i], p.X + LabelRight, p.Y - LabelUp, NumberSize - 1, SceneAnchor.Start);
         if (s.MarkerStyle == "none") return;
         foreach (ScenePoint p in pieces.SelectMany(p => p))
             if (p.X >= Axes.Left - 1 && p.X <= Axes.Right + 1 && p.Y >= Axes.Top - 1 && p.Y <= Axes.Bottom + 1) Marker(s, p.X, p.Y);
     }
+
+    /// <summary>Where the label of a point stands: to the right of it and slightly above, as in EES.</summary>
+    internal const int LabelRight = 6, LabelUp = 5;
 
     private void ErrorBars(PlotSeries s, int count, Func<int, double> xs, Func<int, double> ys, List<double> errors, Func<double, double, ScenePoint> place, bool vertical)
     {
@@ -529,8 +545,8 @@ public sealed class PlotScene
 
     private void DrawLegend(double x0, double y0, double x1, double y1, Scale x, Scale y)
     {
-        var entries = _plot.Series.Where(s => s.Name.Length > 0).Take(16).ToList();
-        double line = NumberSize + 7, width = entries.Max(s => WidthOf(PlotMarkup.Parse(s.Name), NumberSize)) + 52, height = entries.Count * line + 8;
+        var entries = _plot.Series.Where(s => s.Label.Length > 0).Take(16).ToList();
+        double line = NumberSize + 7, width = entries.Max(s => WidthOf(PlotMarkup.Parse(s.Label), NumberSize)) + 52, height = entries.Count * line + 8;
         // The corner with the fewest points.
         var corners = new[] { (X: x1 - width - 12, Y: y0 + 12), (X: x0 + 12, Y: y0 + 12), (X: x1 - width - 12, Y: y1 - height - 12), (X: x0 + 12, Y: y1 - height - 12) };
         var best = corners.MinBy(c => _plot.Series.Sum(s =>
@@ -548,7 +564,7 @@ public sealed class PlotScene
         {
             double middle = best.Y + 4 + (i + 0.5) * line;
             Sample(entries[i], best.X + 8, best.X + 36, middle);
-            Text(entries[i].Name, best.X + 43, middle + NumberSize * 0.33, NumberSize, SceneAnchor.Start, color: "#000000");
+            Text(entries[i].Label, best.X + 43, middle + NumberSize * 0.33, NumberSize, SceneAnchor.Start, color: "#000000");
         }
     }
 
@@ -569,7 +585,11 @@ public sealed class PlotScene
             Height = Math.Max(f.Bottom + 34, _plot.Texts.Select(t => (double)Math.Max(t.Top, t.Bottom)).DefaultIfEmpty(0).Max() + 10) - minY;
             (cx, cy, size) = ((f.Left + f.Right) / 2.0 - minX, (f.Top + f.Bottom) / 2.0 - minY, Math.Min(f.Right - f.Left, f.Bottom - f.Top) / 2.0);
         }
-        else (cx, cy, size) = (Width / 2, Height / 2 + 12, Math.Min(Width, Height) / 2 - 52);
+        else
+        {
+            if (_settings.Size is { } chosen) Width = Height = Math.Min(chosen.Width, chosen.Height) + 104;
+            (cx, cy, size) = (Width / 2, Height / 2 + 12, Math.Min(Width, Height) / 2 - 52);
+        }
         Axes = (cx - size, cy - size, cx + size, cy + size);
 
         ScenePoint At(double theta, double r)
