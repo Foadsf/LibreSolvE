@@ -560,7 +560,7 @@ public sealed class CoupledOdeSolver
         List<SparseLinearSolver.SparseEntry>? jacobian = null;
         SparseLinearSolver.Factorization? matrix = null;
         double factoredFor = 0;
-        int[]? ordering = null;
+        SparseLinearSolver.Structure? structure = null;
         bool fresh = false;
         var k = new double[5][];
 
@@ -572,7 +572,7 @@ public sealed class CoupledOdeSolver
             if (matrix == null || factoredFor != SdirkGamma * dt)
             {
                 factoredFor = SdirkGamma * dt;
-                matrix = SparseLinearSolver.Factor(n, NewtonMatrix(n, jacobian, factoredFor), ref ordering);
+                matrix = SparseLinearSolver.Factor(n, NewtonMatrix(n, jacobian, factoredFor), ref structure);
             }
 
             bool converged = matrix != null;

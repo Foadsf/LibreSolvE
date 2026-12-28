@@ -56,11 +56,12 @@ public sealed partial class PdeDiscretizationInfo
 }
 
 /// <summary>
-/// Canonical Continuum PDE-to-EES Discretizer (1D and 2D steady-state &amp; transient nonlinear PDE systems).
+/// Writes partial differential equations in one, two or three dimensions, steady or in time, linear or not, as ordinary EES equations.
 ///
-/// Supports 100% EES-compatible comment-channel directives:
+/// The directives are comments, so EES can still read the file:
 ///   {$PDE domain x=[0, 1] N=41}
 ///   {$PDE domain x=[0, 1] Nx=15, y=[0, 1] Ny=15}
+///   {$PDE domain x=[0, 1] Nx=11, y=[0, 1] Ny=11, z=[0, 2] Nz=11}
 ///   {$PDE time t=[0, 0.5] dt=0.05 method=stiff}
 ///   {$PDE fields u, v}
 ///   {$BC x=0: u = 1, v = 0}
@@ -70,13 +71,13 @@ public sealed partial class PdeDiscretizationInfo
 ///   {$BC boundary: u = 0, v = 0}
 ///   {$IC t=0: u = sin(pi*x), v = 1 - 0.5*x}
 ///
-/// And canonical mathematical differential operators inside standard EES equations:
+/// Operators inside the equations:
 ///   - PD(expr, x)                : 1st partial derivative (2nd-order central interior, 2nd-order one-sided boundary)
 ///   - PD(expr, x, 2)             : 2nd partial derivative (2nd-order central)
 ///   - PD(expr, x, y)             : mixed 2nd partial derivative d^2(expr)/(dx dy)
 ///   - PD(u, t)                   : time derivative (lowers to Method-of-Lines INTEGRAL + SDIRK4/RK45)
 ///   - PD_UPWIND(expr, vel, x)    : upwind advection derivative vel * d(expr)/dx (flux-split smooth)
-///   - DIV(diffusivity, u, x)     : conservative finite-volume d/dx(D * du/dx) with face midpoint averaging
+///   - DIV(diffusivity, u, x)     : conservative finite-volume d/dx(D * du/dx); the axis may be left out in one dimension
 ///   - DIV_GRAD(diffusivity, u)   : conservative div(D * grad(u)) across all spatial axes
 ///   - LAP(expr)                  : canonical Laplacian sum_k d^2(expr)/dx_k^2 across all spatial axes
 ///
@@ -88,6 +89,8 @@ public static partial class PdeDiscretizer
     [GeneratedRegex(@"\{\s*\$(?<kind>PDE|BC|IC)\b(?<args>[^}]*)\}", RegexOptions.IgnoreCase)]
     private static partial Regex CommentDirRxPattern();
     private static readonly Regex CommentDirRx = CommentDirRxPattern();
+
+    private const int MaxNodes = 250_000;
 
     private static readonly HashSet<string> PdeOperatorNames =
         new(StringComparer.OrdinalIgnoreCase) { "PD", "PD_UPWIND", "LAP", "DIV", "DIV_GRAD" };
@@ -104,8 +107,8 @@ public static partial class PdeDiscretizer
         if (!spec.HasPdeDirectives)
             return (original, null);
 
-        if (spec.Axes.Count is < 1 or > 2)
-            throw new InvalidOperationException($"{{$PDE}} currently supports 1D or 2D spatial domains (got {spec.Axes.Count} axes).");
+        if (spec.Axes.Count > 3)
+            throw new InvalidOperationException($"{{$PDE}} takes one, two or three spatial axes (got {spec.Axes.Count}).");
 
         // 1. Pre-evaluate scalar parameters (e.g., L = 1.0, Nx = 21) so domain bounds and grid sizes resolve cleanly
         var scalarStore = new VariableStore();
@@ -139,6 +142,9 @@ public static partial class PdeDiscretizer
             if (axisSteps[d] <= 0)
                 throw new InvalidOperationException($"{{$PDE}} axis '{axisNames[d]}' requires max > min (got [{axisMins[d]}, {axisMaxs[d]}]).");
         }
+
+        if (gridN.Aggregate(1L, (product, n) => product * n) > MaxNodes)
+            throw new InvalidOperationException($"{{$PDE}} grid {string.Join(" x ", gridN)} has more than {MaxNodes} nodes. Use a coarser grid.");
 
         string? timeVar = spec.Time?.Name;
 
@@ -174,8 +180,14 @@ public static partial class PdeDiscretizer
         foreach (var bc in spec.BoundaryConditions)
             foreach (var pf in bc.PeriodicFields) detectedFields.Add(pf);
 
-        // Remove spatial axis names, time var, constants, and explicitly defined scalars from primary fields
         var axisSet = new HashSet<string>(axisNames, StringComparer.OrdinalIgnoreCase);
+        if (timeVar != null && axisSet.Contains(timeVar))
+            throw new InvalidOperationException($"{{$PDE}}: the time and an axis are both called '{timeVar}'. Capitals make no difference in a name.");
+        foreach (var field in pdeEqs.SelectMany(eq => new[] { eq.LeftHandSide, eq.RightHandSide }).SelectMany(DifferentiatedNames).Concat(spec.InitialConditions.Select(ic => ic.FieldName)))
+            if (axisSet.Contains(field) || string.Equals(field, timeVar, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{{$PDE}}: '{field}' is an unknown field and also the name of {(axisSet.Contains(field) ? "an axis" : "the time")}. Capitals make no difference in a name, so call one of them something else, for example '{field}_f' or 'time'.");
+
+        // Remove spatial axis names, time var, constants, and explicitly defined scalars from primary fields
         detectedFields.RemoveWhere(f =>
             axisSet.Contains(f) ||
             (timeVar != null && string.Equals(f, timeVar, StringComparison.OrdinalIgnoreCase)) ||
@@ -268,251 +280,72 @@ public static partial class PdeDiscretizer
         var ctx = new StencilContext(
             axisNames, axisSteps, gridN, axisPeriodic, allFieldVars, axisSet, timeVar);
 
-        // Emit auxiliary field equations at every grid node
         int totalLowered = 0;
-        if (dim == 1)
+        List<int[]> nodes = NodesOf(gridN);
+        List<int[]> walls = nodes.Where(ctx.IsOnWall).ToList(), interior = nodes.Where(n => !ctx.IsOnWall(n)).ToList();
+
+        void AddEverywhere(EquationNode eq, List<int[]> where)
         {
-            int nx = gridN[0];
-            foreach (var aux in auxFieldEqs)
+            foreach (int[] at in where)
+                lowered.Statements.Add(new EquationNode(ctx.Expand(eq.LeftHandSide, at), ctx.Expand(eq.RightHandSide, at)) { Line = eq.Line });
+            totalLowered += where.Count;
+        }
+
+        foreach (var aux in auxFieldEqs) AddEverywhere(aux, nodes);
+
+        // One equation for every field at every node on a wall, also on edges and corners
+        foreach (int[] at in walls)
+            foreach (var field in primaryFields)
             {
-                for (int i = 1; i <= nx; i++)
+                lowered.Statements.Add(BoundaryEquation(spec, ctx, field, at));
+                totalLowered++;
+            }
+
+        if (isTransient && spec.Time != null)
+        {
+            double t0 = eval.Evaluate(spec.Time.StartExpr);
+            double t1 = eval.Evaluate(spec.Time.EndExpr);
+
+            // Method of lines at the other nodes
+            foreach (var field in primaryFields)
+            {
+                if (!transientEqByField.TryGetValue(field, out var teq)) continue;
+                ExpressionNode icExpr = icMap.TryGetValue(field, out var ic) ? ic : new NumberNode(0.0);
+
+                foreach (int[] at in interior)
                 {
-                    var l = ctx.ExpandExpr1D(aux.LeftHandSide, i);
-                    var r = ctx.ExpandExpr1D(aux.RightHandSide, i);
-                    lowered.Statements.Add(new EquationNode(l, r) { Line = aux.Line });
-                    totalLowered++;
+                    var rhsNode = ctx.Expand(teq.RhsExpr, at);
+                    var massNode = ctx.Expand(teq.MassCoeff, at);
+                    ExpressionNode derivExpr = massNode is NumberNode mn && Math.Abs(mn.Value - 1.0) < 1e-15
+                        ? rhsNode
+                        : new BinaryOperationNode(rhsNode, BinaryOperator.Divide, massNode);
+
+                    string index = StencilContext.IndexOf(at), dVar = $"d{field}_dt{index}", icVar = $"{field}_0{index}";
+                    lowered.Statements.Add(new EquationNode(new VariableNode(icVar), ctx.Expand(icExpr, at)));
+                    lowered.Statements.Add(new EquationNode(new VariableNode(dVar), derivExpr) { Line = teq.Eq.Line });
+                    var intCall = new FunctionCallNode("Integral", new List<ExpressionNode>
+                    {
+                        new VariableNode(dVar), new VariableNode(spec.Time.Name), new NumberNode(t0), new NumberNode(t1)
+                    });
+                    lowered.Statements.Add(new EquationNode(
+                        new VariableNode(field + index),
+                        new BinaryOperationNode(new VariableNode(icVar), BinaryOperator.Add, intCall))
+                    { Line = teq.Eq.Line });
+                    totalLowered += 2;
                 }
             }
 
-            // Determine boundary conditions on left (i=1) and right (i=nx) per field
-            bool periodicX = axisPeriodic[0];
-            int iStart = periodicX ? 1 : 2;
-            int iEnd = periodicX ? nx : nx - 1;
-
-            if (isTransient && spec.Time != null)
+            // Without an $IntegralTable of the user: the whole profile in one dimension, else the middle of the domain
+            if (!nonEqStmts.OfType<DirectiveNode>().Any(d => d.Text.TrimStart().StartsWith("$IntegralTable", StringComparison.OrdinalIgnoreCase)))
             {
-                double t0 = eval.Evaluate(spec.Time.StartExpr);
-                double t1 = eval.Evaluate(spec.Time.EndExpr);
-
-                // Emit boundary conditions for each field at i=1 and i=nx (unless periodic)
-                if (!periodicX)
-                {
-                    foreach (var field in primaryFields)
-                    {
-                        EmitBoundaryNode1D(lowered, spec, ctx, field, 1, "min", ref totalLowered);
-                        EmitBoundaryNode1D(lowered, spec, ctx, field, nx, "max", ref totalLowered);
-                    }
-                }
-
-                // Emit MOL equations at interior (or all if periodic) nodes
-                foreach (var field in primaryFields)
-                {
-                    if (!transientEqByField.TryGetValue(field, out var teq))
-                        continue;
-
-                    ExpressionNode icExpr = icMap.TryGetValue(field, out var ic) ? ic : new NumberNode(0.0);
-
-                    for (int i = iStart; i <= iEnd; i++)
-                    {
-                        var rhsNode = ctx.ExpandExpr1D(teq.RhsExpr, i);
-                        var massNode = ctx.ExpandExpr1D(teq.MassCoeff, i);
-                        ExpressionNode derivExpr = massNode is NumberNode mn && Math.Abs(mn.Value - 1.0) < 1e-15
-                            ? rhsNode
-                            : new BinaryOperationNode(rhsNode, BinaryOperator.Divide, massNode);
-
-                        string dVar = $"d{field}_dt[{i}]";
-                        string icVar = $"{field}_0[{i}]";
-                        lowered.Statements.Add(new EquationNode(new VariableNode(icVar), ctx.ExpandExpr1D(icExpr, i)));
-                        lowered.Statements.Add(new EquationNode(new VariableNode(dVar), derivExpr) { Line = teq.Eq.Line });
-
-                        var intCall = new FunctionCallNode("Integral", new List<ExpressionNode>
-                        {
-                            new VariableNode(dVar),
-                            new VariableNode(spec.Time.Name),
-                            new NumberNode(t0),
-                            new NumberNode(t1)
-                        });
-                        var stateEq = new EquationNode(
-                            new VariableNode($"{field}[{i}]"),
-                            new BinaryOperationNode(new VariableNode(icVar), BinaryOperator.Add, intCall))
-                        { Line = teq.Eq.Line };
-                        lowered.Statements.Add(stateEq);
-                        totalLowered += 2;
-                    }
-                }
-
-                // Algebraic steady equations coupled to transient system (DAE-PDE)
-                foreach (var seq in steadyPdeEqs)
-                {
-                    for (int i = iStart; i <= iEnd; i++)
-                    {
-                        lowered.Statements.Add(new EquationNode(
-                            ctx.ExpandExpr1D(seq.LeftHandSide, i),
-                            ctx.ExpandExpr1D(seq.RightHandSide, i))
-                        { Line = seq.Line });
-                        totalLowered++;
-                    }
-                }
-
-                // Emit $IntegralTable if user did not specify one
-                if (!nonEqStmts.OfType<DirectiveNode>().Any(d => d.Text.TrimStart().StartsWith("$IntegralTable", StringComparison.OrdinalIgnoreCase)))
-                {
-                    string stepSuffix = spec.Time.OutputStep > 0
-                        ? $":{spec.Time.OutputStep.ToString(CultureInfo.InvariantCulture)}"
-                        : "";
-                    string cols = string.Join(", ", primaryFields.Select(f => $"{f}[1..{nx}]"));
-                    lowered.Statements.Add(new DirectiveNode($"$IntegralTable {spec.Time.Name}{stepSuffix}, {cols}"));
-                }
-            }
-            else
-            {
-                // Steady-state 1D nonlinear BVP system
-                if (!periodicX)
-                {
-                    foreach (var field in primaryFields)
-                    {
-                        EmitBoundaryNode1D(lowered, spec, ctx, field, 1, "min", ref totalLowered);
-                        EmitBoundaryNode1D(lowered, spec, ctx, field, nx, "max", ref totalLowered);
-                    }
-                }
-
-                foreach (var seq in steadyPdeEqs)
-                {
-                    for (int i = iStart; i <= iEnd; i++)
-                    {
-                        lowered.Statements.Add(new EquationNode(
-                            ctx.ExpandExpr1D(seq.LeftHandSide, i),
-                            ctx.ExpandExpr1D(seq.RightHandSide, i))
-                        { Line = seq.Line });
-                        totalLowered++;
-                    }
-                }
+                string stepSuffix = spec.Time.OutputStep > 0 ? $":{spec.Time.OutputStep.ToString(CultureInfo.InvariantCulture)}" : "";
+                string which = dim == 1 ? $"[1..{gridN[0]}]" : StencilContext.IndexOf(gridN.Select(n => (n + 1) / 2).ToArray());
+                lowered.Statements.Add(new DirectiveNode($"$IntegralTable {spec.Time.Name}{stepSuffix}, {string.Join(", ", primaryFields.Select(f => f + which))}"));
             }
         }
-        else // dim == 2
-        {
-            int nx = gridN[0], ny = gridN[1];
-            bool periodicX = axisPeriodic[0], periodicY = axisPeriodic[1];
 
-            foreach (var aux in auxFieldEqs)
-            {
-                for (int i = 1; i <= nx; i++)
-                {
-                    for (int j = 1; j <= ny; j++)
-                    {
-                        lowered.Statements.Add(new EquationNode(
-                            ctx.ExpandExpr2D(aux.LeftHandSide, i, j),
-                            ctx.ExpandExpr2D(aux.RightHandSide, i, j))
-                        { Line = aux.Line });
-                        totalLowered++;
-                    }
-                }
-            }
-
-            int iStart = periodicX ? 1 : 2, iEnd = periodicX ? nx : nx - 1;
-            int jStart = periodicY ? 1 : 2, jEnd = periodicY ? ny : ny - 1;
-
-            // Emit boundary equations at all boundary cells (each corner gets exactly ONE equation!)
-            for (int i = 1; i <= nx; i++)
-            {
-                for (int j = 1; j <= ny; j++)
-                {
-                    bool onXMin = !periodicX && i == 1;
-                    bool onXMax = !periodicX && i == nx;
-                    bool onYMin = !periodicY && j == 1;
-                    bool onYMax = !periodicY && j == ny;
-                    if (!onXMin && !onXMax && !onYMin && !onYMax) continue;
-
-                    foreach (var field in primaryFields)
-                    {
-                        EmitBoundaryNode2D(lowered, spec, ctx, field, i, j, onXMin, onXMax, onYMin, onYMax, ref totalLowered);
-                    }
-                }
-            }
-
-            if (isTransient && spec.Time != null)
-            {
-                double t0 = eval.Evaluate(spec.Time.StartExpr);
-                double t1 = eval.Evaluate(spec.Time.EndExpr);
-
-                foreach (var field in primaryFields)
-                {
-                    if (!transientEqByField.TryGetValue(field, out var teq)) continue;
-                    ExpressionNode icExpr = icMap.TryGetValue(field, out var ic) ? ic : new NumberNode(0.0);
-
-                    for (int i = iStart; i <= iEnd; i++)
-                    {
-                        for (int j = jStart; j <= jEnd; j++)
-                        {
-                            var rhsNode = ctx.ExpandExpr2D(teq.RhsExpr, i, j);
-                            var massNode = ctx.ExpandExpr2D(teq.MassCoeff, i, j);
-                            ExpressionNode derivExpr = massNode is NumberNode mn && Math.Abs(mn.Value - 1.0) < 1e-15
-                                ? rhsNode
-                                : new BinaryOperationNode(rhsNode, BinaryOperator.Divide, massNode);
-
-                            string dVar = $"d{field}_dt[{i},{j}]";
-                            string icVar = $"{field}_0[{i},{j}]";
-                            lowered.Statements.Add(new EquationNode(new VariableNode(icVar), ctx.ExpandExpr2D(icExpr, i, j)));
-                            lowered.Statements.Add(new EquationNode(new VariableNode(dVar), derivExpr) { Line = teq.Eq.Line });
-
-                            var intCall = new FunctionCallNode("Integral", new List<ExpressionNode>
-                            {
-                                new VariableNode(dVar),
-                                new VariableNode(spec.Time.Name),
-                                new NumberNode(t0),
-                                new NumberNode(t1)
-                            });
-                            lowered.Statements.Add(new EquationNode(
-                                new VariableNode($"{field}[{i},{j}]"),
-                                new BinaryOperationNode(new VariableNode(icVar), BinaryOperator.Add, intCall))
-                            { Line = teq.Eq.Line });
-                            totalLowered += 2;
-                        }
-                    }
-                }
-
-                foreach (var seq in steadyPdeEqs)
-                {
-                    for (int i = iStart; i <= iEnd; i++)
-                        for (int j = jStart; j <= jEnd; j++)
-                        {
-                            lowered.Statements.Add(new EquationNode(
-                                ctx.ExpandExpr2D(seq.LeftHandSide, i, j),
-                                ctx.ExpandExpr2D(seq.RightHandSide, i, j))
-                            { Line = seq.Line });
-                            totalLowered++;
-                        }
-                }
-
-                if (!nonEqStmts.OfType<DirectiveNode>().Any(d => d.Text.TrimStart().StartsWith("$IntegralTable", StringComparison.OrdinalIgnoreCase)))
-                {
-                    string stepSuffix = spec.Time.OutputStep > 0
-                        ? $":{spec.Time.OutputStep.ToString(CultureInfo.InvariantCulture)}"
-                        : "";
-                    int midX = (nx + 1) / 2, midY = (ny + 1) / 2;
-                    string cols = string.Join(", ", primaryFields.Select(f => $"{f}[{midX},{midY}]"));
-                    lowered.Statements.Add(new DirectiveNode($"$IntegralTable {spec.Time.Name}{stepSuffix}, {cols}"));
-                }
-            }
-            else
-            {
-                // Steady-state 2D nonlinear elliptic PDE system
-                foreach (var seq in steadyPdeEqs)
-                {
-                    for (int i = iStart; i <= iEnd; i++)
-                    {
-                        for (int j = jStart; j <= jEnd; j++)
-                        {
-                            lowered.Statements.Add(new EquationNode(
-                                ctx.ExpandExpr2D(seq.LeftHandSide, i, j),
-                                ctx.ExpandExpr2D(seq.RightHandSide, i, j))
-                            { Line = seq.Line });
-                            totalLowered++;
-                        }
-                    }
-                }
-            }
-        }
+        // Steady equations; next to time derivatives they make a differential-algebraic system
+        foreach (var seq in steadyPdeEqs) AddEverywhere(seq, interior);
 
         var info = new PdeDiscretizationInfo
         {
@@ -528,101 +361,52 @@ public static partial class PdeDiscretizer
         return (lowered, info);
     }
 
-    // =========================================================================
-    // Boundary Emission (1D & 2D, with explicit Neumann fast-path for clean MOL)
-    // =========================================================================
-
-    private static void EmitBoundaryNode1D(
-        EesFileNode lowered,
-        PdeProblemSpec spec,
-        StencilContext ctx,
-        string field,
-        int i,
-        string side,
-        ref int count)
+    /// <summary>Every node of the grid, the last index running fastest.</summary>
+    private static List<int[]> NodesOf(int[] counts)
     {
-        string axis = ctx.AxisNames[0];
-        var bc = FindMatchingBc(spec, axis, side, field);
-        if (bc?.Equation == null)
-            throw new InvalidOperationException($"Missing boundary condition for field '{field}' at {axis} ({side}). Add {{$BC {axis}={(side == "min" ? "min" : "max")}: {field} = ...}}.");
-
-        // Fast explicit rewrite for pure zero-Neumann `PD(u, x) = 0` so MOL stays 100% explicit O(N)
-        if (TryRewriteZeroNeumann1D(bc.Equation, field, axis, i, ctx.GridN[0], out var explicitNeumann))
-        {
-            lowered.Statements.Add(explicitNeumann);
-            count++;
-            return;
-        }
-
-        lowered.Statements.Add(new EquationNode(
-            ctx.ExpandExpr1D(bc.Equation.LeftHandSide, i),
-            ctx.ExpandExpr1D(bc.Equation.RightHandSide, i))
-        { Line = bc.Equation.Line });
-        count++;
+        var nodes = new List<int[]> { Array.Empty<int>() };
+        foreach (int count in counts)
+            nodes = nodes.SelectMany(n => Enumerable.Range(1, count).Select(i => n.Append(i).ToArray())).ToList();
+        return nodes;
     }
 
-    private static void EmitBoundaryNode2D(
-        EesFileNode lowered,
-        PdeProblemSpec spec,
-        StencilContext ctx,
-        string field,
-        int i,
-        int j,
-        bool onXMin,
-        bool onXMax,
-        bool onYMin,
-        bool onYMax,
-        ref int count)
+    // =========================================================================
+    // Boundary conditions
+    // =========================================================================
+
+    private static EquationNode BoundaryEquation(PdeProblemSpec spec, StencilContext ctx, string field, int[] at)
     {
-        string ax = ctx.AxisNames[0], ay = ctx.AxisNames[1];
-        BoundaryConditionSpec? bcX = onXMin ? FindMatchingBc(spec, ax, "min", field)
-                                   : onXMax ? FindMatchingBc(spec, ax, "max", field) : null;
-        BoundaryConditionSpec? bcY = onYMin ? FindMatchingBc(spec, ay, "min", field)
-                                   : onYMax ? FindMatchingBc(spec, ay, "max", field) : null;
-
-        // At corners, prefer Dirichlet BC over Neumann/Robin; otherwise prefer X wall
-        BoundaryConditionSpec? chosen = null;
-        if (bcX != null && bcY != null)
-            chosen = IsDirichletFor(bcX.Equation, field) ? bcX : (IsDirichletFor(bcY.Equation, field) ? bcY : bcX);
-        else
-            chosen = bcX ?? bcY;
-
-        if (chosen?.Equation == null)
+        // On an edge or in a corner several walls meet. A given value goes before a given gradient, then the first axis.
+        (BoundaryConditionSpec Bc, int Axis)? chosen = null;
+        string? missing = null;
+        for (int d = 0; d < at.Length; d++)
         {
-            string where = onXMin ? $"{ax}=min" : onXMax ? $"{ax}=max" : onYMin ? $"{ay}=min" : $"{ay}=max";
-            throw new InvalidOperationException($"Missing 2D boundary condition for field '{field}' at {where}. Add {{$BC {where}: ...}} or {{$BC boundary: ...}}.");
+            if (ctx.Periodic[d] || (at[d] != 1 && at[d] != ctx.GridN[d])) continue;
+            string side = at[d] == 1 ? "min" : "max";
+            var bc = FindMatchingBc(spec, ctx.AxisNames[d], side, field);
+            if (bc?.Equation == null) { missing ??= $"{ctx.AxisNames[d]}={side}"; continue; }
+            if (chosen == null || (!IsDirichletFor(chosen.Value.Bc.Equation, field) && IsDirichletFor(bc.Equation, field))) chosen = (bc, d);
         }
+        if (missing != null)
+            throw new InvalidOperationException($"Missing boundary condition for field '{field}' at {missing}. Add {{$BC {missing}: {field} = ...}} or {{$BC boundary: {field} = ...}}.");
 
-        lowered.Statements.Add(new EquationNode(
-            ctx.ExpandExpr2D(chosen.Equation.LeftHandSide, i, j),
-            ctx.ExpandExpr2D(chosen.Equation.RightHandSide, i, j))
-        { Line = chosen.Equation.Line });
-        count++;
+        EquationNode equation = chosen!.Value.Bc.Equation!;
+        // PD(u, x) = 0 can be written as an explicit equation, which saves solving for the wall in every time step.
+        return TryRewriteZeroNeumann(equation, field, ctx, at, chosen.Value.Axis)
+            ?? new EquationNode(ctx.Expand(equation.LeftHandSide, at), ctx.Expand(equation.RightHandSide, at)) { Line = equation.Line };
     }
 
-    private static bool TryRewriteZeroNeumann1D(EquationNode eq, string field, string axis, int i, int nx, out EquationNode rewritten)
+    private static EquationNode? TryRewriteZeroNeumann(EquationNode eq, string field, StencilContext ctx, int[] at, int d)
     {
-        rewritten = null!;
-        bool lhsIsPd = eq.LeftHandSide is FunctionCallNode fnL && IsFirstDerivOf(fnL, field, axis)
-                       && eq.RightHandSide is NumberNode nR && Math.Abs(nR.Value) < 1e-15;
-        bool rhsIsPd = eq.RightHandSide is FunctionCallNode fnR && IsFirstDerivOf(fnR, field, axis)
-                       && eq.LeftHandSide is NumberNode nL && Math.Abs(nL.Value) < 1e-15;
-        if (!lhsIsPd && !rhsIsPd) return false;
+        bool IsZero(ExpressionNode e) => e is NumberNode n && Math.Abs(n.Value) < 1e-15;
+        bool IsGradient(ExpressionNode e) => e is FunctionCallNode fn && IsFirstDerivOf(fn, field, ctx.AxisNames[d]);
+        if (!(IsGradient(eq.LeftHandSide) && IsZero(eq.RightHandSide)) && !(IsGradient(eq.RightHandSide) && IsZero(eq.LeftHandSide))) return null;
 
-        // 2nd-order one-sided zero derivative:
-        //   i=1:  (-3*u[1] + 4*u[2] - u[3]) = 0  => u[1] = (4*u[2] - u[3]) / 3
-        //   i=nx: (3*u[nx] - 4*u[nx-1] + u[nx-2]) = 0 => u[nx] = (4*u[nx-1] - u[nx-2]) / 3
-        int n1 = i == 1 ? 2 : nx - 1;
-        int n2 = i == 1 ? 3 : nx - 2;
-        var num = new BinaryOperationNode(
-            new BinaryOperationNode(new NumberNode(4.0), BinaryOperator.Multiply, new VariableNode($"{field}[{n1}]")),
-            BinaryOperator.Subtract,
-            new VariableNode($"{field}[{n2}]"));
-        rewritten = new EquationNode(
-            new VariableNode($"{field}[{i}]"),
-            new BinaryOperationNode(num, BinaryOperator.Divide, new NumberNode(3.0)))
-        { Line = eq.Line };
-        return true;
+        // -3 u[1] + 4 u[2] - u[3] = 0, and its mirror image at the other end
+        int inward = at[d] == 1 ? 1 : -1;
+        VariableNode At(int steps) => new(field + StencilContext.IndexOf(StencilContext.Moved(at, d, at[d] + steps * inward)));
+        var sum = new BinaryOperationNode(new BinaryOperationNode(new NumberNode(4.0), BinaryOperator.Multiply, At(1)), BinaryOperator.Subtract, At(2));
+        return new EquationNode(At(0), new BinaryOperationNode(sum, BinaryOperator.Divide, new NumberNode(3.0))) { Line = eq.Line };
     }
 
     private static bool IsFirstDerivOf(FunctionCallNode fn, string field, string axis)
@@ -1048,6 +832,25 @@ public static partial class PdeDiscretizer
         }
     }
 
+    /// <summary>The variables that stand in PD(...), LAP(...) and so on as the thing to differentiate.</summary>
+    private static IEnumerable<string> DifferentiatedNames(ExpressionNode expr)
+    {
+        switch (expr)
+        {
+            case FunctionCallNode fn:
+                int which = fn.FunctionName.ToUpperInvariant() is "DIV" or "DIV_GRAD" ? 1 : 0;
+                if (PdeOperatorNames.Contains(fn.FunctionName) && fn.Arguments.Count > which && fn.Arguments[which] is VariableNode v) yield return v.Name;
+                foreach (string name in fn.Arguments.SelectMany(DifferentiatedNames)) yield return name;
+                break;
+            case BinaryOperationNode b:
+                foreach (string name in DifferentiatedNames(b.Left).Concat(DifferentiatedNames(b.Right))) yield return name;
+                break;
+            case UnaryOperationNode u:
+                foreach (string name in DifferentiatedNames(u.Operand)) yield return name;
+                break;
+        }
+    }
+
     private static HashSet<string> CollectAllVarNames(ExpressionNode expr)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1072,7 +875,7 @@ public static partial class PdeDiscretizer
     }
 
     // =========================================================================
-    // Stencil Expansion Engine (1D & 2D Finite Difference / Finite Volume)
+    // Stencils: finite differences and finite volumes on a grid with any number of axes
     // =========================================================================
 
     private sealed class StencilContext
@@ -1112,319 +915,153 @@ public static partial class PdeDiscretizer
 
         private int Wrap(int idx, int n) => ((idx - 1 + n) % n) + 1;
 
-        public ExpressionNode ExpandExpr1D(ExpressionNode expr, int i)
+        /// <summary>[i], [i,j] or [i,j,k]</summary>
+        public static string IndexOf(int[] at) => "[" + string.Join(",", at.Select(i => i.ToString(CultureInfo.InvariantCulture))) + "]";
+
+        public static int[] Moved(int[] at, int axis, int to)
+        {
+            var moved = (int[])at.Clone();
+            moved[axis] = to;
+            return moved;
+        }
+
+        public bool IsOnWall(int[] at)
+        {
+            for (int d = 0; d < at.Length; d++) if (!Periodic[d] && (at[d] == 1 || at[d] == GridN[d])) return true;
+            return false;
+        }
+
+        /// <summary>The expression at a node of the grid.</summary>
+        public ExpressionNode Expand(ExpressionNode expr, int[] at)
         {
             switch (expr)
             {
-                case NumberNode or StringLiteralNode:
-                    return expr;
-
                 case VariableNode v:
-                    if (_timeVar != null && string.Equals(v.Name, _timeVar, StringComparison.OrdinalIgnoreCase))
-                        return v;
-                    if (_axes.Contains(v.Name) || _fields.Contains(v.Name))
-                        return new VariableNode($"{v.Name}[{i}]") { Line = v.Line };
-                    return v;
-
+                    if (_timeVar != null && string.Equals(v.Name, _timeVar, StringComparison.OrdinalIgnoreCase)) return v;
+                    if (_axes.Contains(v.Name)) return new VariableNode($"{v.Name}[{at[AxisIndex(v.Name)]}]") { Line = v.Line };
+                    return _fields.Contains(v.Name) ? new VariableNode(v.Name + IndexOf(at)) { Line = v.Line } : v;
                 case UnaryOperationNode u:
-                    return new UnaryOperationNode(u.Operator, ExpandExpr1D(u.Operand, i)) { Line = u.Line };
-
+                    return new UnaryOperationNode(u.Operator, Expand(u.Operand, at)) { Line = u.Line };
                 case BinaryOperationNode b:
-                    return new BinaryOperationNode(ExpandExpr1D(b.Left, i), b.Operator, ExpandExpr1D(b.Right, i)) { Line = b.Line };
-
+                    return new BinaryOperationNode(Expand(b.Left, at), b.Operator, Expand(b.Right, at)) { Line = b.Line };
                 case NamedArgNode na:
-                    return new NamedArgNode(na.Name, ExpandExpr1D(na.Value, i)) { Line = na.Line };
-
+                    return new NamedArgNode(na.Name, Expand(na.Value, at)) { Line = na.Line };
                 case FunctionCallNode fn:
-                    return ExpandCall1D(fn, i);
-
+                    return ExpandCall(fn, at);
                 default:
                     return expr;
             }
         }
 
-        private ExpressionNode ExpandCall1D(FunctionCallNode fn, int i)
+        private ExpressionNode ExpandCall(FunctionCallNode fn, int[] at)
         {
-            string up = fn.FunctionName.ToUpperInvariant();
-            double dx = AxisSteps[0];
-            int nx = GridN[0];
-            bool per = Periodic[0];
-
-            if (up == "PD")
+            void Need(int count, string form)
             {
-                if (fn.Arguments.Count < 2)
-                    throw new InvalidOperationException("PD(expr, axis [, order]) requires at least 2 arguments.");
-                var target = fn.Arguments[0];
-                string ax = fn.Arguments[1] is VariableNode av ? av.Name : throw new InvalidOperationException("PD 2nd arg must be axis name.");
-                _ = AxisIndex(ax);
-                int order = fn.Arguments.Count >= 3 && fn.Arguments[2] is NumberNode on ? (int)Math.Round(on.Value) : 1;
+                if (fn.Arguments.Count < count) throw new InvalidOperationException($"{form} needs at least {count} arguments.");
+            }
+            int AxisOf(int argument) => fn.Arguments[argument] is VariableNode v ? AxisIndex(v.Name) : throw new InvalidOperationException($"Argument {argument + 1} of {fn.FunctionName} must be the name of an axis.");
+            ExpressionNode OverAllAxes(Func<int, ExpressionNode> part) => Enumerable.Range(0, AxisNames.Length).Select(part).Aggregate(Add);
 
-                if (order == 1)
-                {
-                    if (per)
+            switch (fn.FunctionName.ToUpperInvariant())
+            {
+                case "PD":
+                    Need(2, "PD(expression, axis [, order or second axis])");
+                    int axis = AxisOf(1);
+                    if (fn.Arguments.Count >= 3 && fn.Arguments[2] is VariableNode)
+                        return AxisOf(2) is var other && other == axis
+                            ? SecondDerivative(fn.Arguments[0], at, axis)
+                            : FirstDerivative(at, axis, node => FirstDerivative(node, other, n => Expand(fn.Arguments[0], n)));
+                    int order = fn.Arguments.Count >= 3 && fn.Arguments[2] is NumberNode on ? (int)Math.Round(on.Value) : 1;
+                    return order switch
                     {
-                        var fp = ExpandExpr1D(target, Wrap(i + 1, nx));
-                        var fm = ExpandExpr1D(target, Wrap(i - 1, nx));
-                        return Div(Sub(fp, fm), Num(2.0 * dx));
-                    }
-                    if (i == 1)
-                    {
-                        // 2nd-order forward: (-3*f1 + 4*f2 - f3) / (2*dx)
-                        var f1 = ExpandExpr1D(target, 1);
-                        var f2 = ExpandExpr1D(target, 2);
-                        var f3 = ExpandExpr1D(target, 3);
-                        return Div(Sub(Sub(Mul(Num(4.0), f2), Mul(Num(3.0), f1)), f3), Num(2.0 * dx));
-                    }
-                    if (i == nx)
-                    {
-                        // 2nd-order backward: (3*fn - 4*f_{n-1} + f_{n-2}) / (2*dx)
-                        var fn0 = ExpandExpr1D(target, nx);
-                        var fn1 = ExpandExpr1D(target, nx - 1);
-                        var fn2 = ExpandExpr1D(target, nx - 2);
-                        return Div(Add(Sub(Mul(Num(3.0), fn0), Mul(Num(4.0), fn1)), fn2), Num(2.0 * dx));
-                    }
-                    return Div(Sub(ExpandExpr1D(target, i + 1), ExpandExpr1D(target, i - 1)), Num(2.0 * dx));
-                }
+                        1 => FirstDerivative(at, axis, n => Expand(fn.Arguments[0], n)),
+                        2 => SecondDerivative(fn.Arguments[0], at, axis),
+                        _ => throw new InvalidOperationException($"PD order {order} is not supported (use 1 or 2).")
+                    };
 
-                if (order == 2)
-                {
-                    int ip = per ? Wrap(i + 1, nx) : Math.Min(nx, i + 1);
-                    int im = per ? Wrap(i - 1, nx) : Math.Max(1, i - 1);
-                    var fp = ExpandExpr1D(target, ip);
-                    var fc = ExpandExpr1D(target, i);
-                    var fm = ExpandExpr1D(target, im);
-                    return Div(Add(Sub(fp, Mul(Num(2.0), fc)), fm), Num(dx * dx));
-                }
+                case "LAP":
+                    Need(1, "LAP(expression)");
+                    return OverAllAxes(d => SecondDerivative(fn.Arguments[0], at, d));
 
-                throw new InvalidOperationException($"PD order {order} is not supported (use 1 or 2).");
+                case "DIV":
+                    Need(2, "DIV(D, u [, axis])");
+                    if (fn.Arguments.Count < 3 && AxisNames.Length > 1) throw new InvalidOperationException("DIV(D, u, axis) needs the axis here; DIV_GRAD(D, u) takes all axes.");
+                    return Diffusion(fn.Arguments[0], fn.Arguments[1], at, fn.Arguments.Count >= 3 ? AxisOf(2) : 0);
+
+                case "DIV_GRAD":
+                    Need(2, "DIV_GRAD(D, u)");
+                    return OverAllAxes(d => Diffusion(fn.Arguments[0], fn.Arguments[1], at, d));
+
+                case "PD_UPWIND":
+                    Need(3, "PD_UPWIND(u, velocity, axis)");
+                    return Upwind(fn.Arguments[0], Expand(fn.Arguments[1], at), at, AxisOf(2));
             }
-
-            if (up == "LAP")
-            {
-                var target = fn.Arguments[0];
-                int ip = per ? Wrap(i + 1, nx) : Math.Min(nx, i + 1);
-                int im = per ? Wrap(i - 1, nx) : Math.Max(1, i - 1);
-                var fp = ExpandExpr1D(target, ip);
-                var fc = ExpandExpr1D(target, i);
-                var fm = ExpandExpr1D(target, im);
-                return Div(Add(Sub(fp, Mul(Num(2.0), fc)), fm), Num(dx * dx));
-            }
-
-            if (up == "DIV" || up == "DIV_GRAD")
-            {
-                // Conservative FVM: d/dx(D * du/dx) = (D_{i+1/2}*(u_{i+1}-u_i) - D_{i-1/2}*(u_i-u_{i-1})) / dx^2
-                if (fn.Arguments.Count < 2)
-                    throw new InvalidOperationException($"{up}(D, u [, axis]) requires diffusivity and field expressions.");
-                var diffExpr = fn.Arguments[0];
-                var uExpr = fn.Arguments[1];
-                int ip = per ? Wrap(i + 1, nx) : Math.Min(nx, i + 1);
-                int im = per ? Wrap(i - 1, nx) : Math.Max(1, i - 1);
-
-                var dC = ExpandExpr1D(diffExpr, i);
-                var dP = ExpandExpr1D(diffExpr, ip);
-                var dM = ExpandExpr1D(diffExpr, im);
-                var dHalfP = Mul(Num(0.5), Add(dC, dP));
-                var dHalfM = Mul(Num(0.5), Add(dC, dM));
-
-                var uC = ExpandExpr1D(uExpr, i);
-                var uP = ExpandExpr1D(uExpr, ip);
-                var uM = ExpandExpr1D(uExpr, im);
-
-                var fluxP = Mul(dHalfP, Sub(uP, uC));
-                var fluxM = Mul(dHalfM, Sub(uC, uM));
-                return Div(Sub(fluxP, fluxM), Num(dx * dx));
-            }
-
-            if (up == "PD_UPWIND")
-            {
-                // Flux-split smooth upwind: 0.5*(v+|v|)*(u_i - u_{i-1})/dx + 0.5*(v-|v|)*(u_{i+1} - u_i)/dx
-                if (fn.Arguments.Count < 3)
-                    throw new InvalidOperationException("PD_UPWIND(u, vel, axis) requires 3 arguments.");
-                var uExpr = fn.Arguments[0];
-                var vel = ExpandExpr1D(fn.Arguments[1], i);
-                int ip = per ? Wrap(i + 1, nx) : Math.Min(nx, i + 1);
-                int im = per ? Wrap(i - 1, nx) : Math.Max(1, i - 1);
-
-                var uC = ExpandExpr1D(uExpr, i);
-                var uP = ExpandExpr1D(uExpr, ip);
-                var uM = ExpandExpr1D(uExpr, im);
-                var absV = new FunctionCallNode("Abs", new List<ExpressionNode> { vel });
-                var vPos = Mul(Num(0.5), Add(vel, absV));
-                var vNeg = Mul(Num(0.5), Sub(vel, absV));
-                return Add(
-                    Mul(vPos, Div(Sub(uC, uM), Num(dx))),
-                    Mul(vNeg, Div(Sub(uP, uC), Num(dx))));
-            }
-
-            return new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(a => ExpandExpr1D(a, i)).ToList()) { Line = fn.Line };
+            return new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(a => Expand(a, at)).ToList()) { Line = fn.Line };
         }
 
-        public ExpressionNode ExpandExpr2D(ExpressionNode expr, int i, int j)
+        /// <summary>The nodes before and after this one, or null at a wall.</summary>
+        private (int? Before, int? After) Neighbours(int i, int axis)
         {
-            switch (expr)
-            {
-                case NumberNode or StringLiteralNode:
-                    return expr;
-
-                case VariableNode v:
-                    if (_timeVar != null && string.Equals(v.Name, _timeVar, StringComparison.OrdinalIgnoreCase))
-                        return v;
-                    if (string.Equals(v.Name, AxisNames[0], StringComparison.OrdinalIgnoreCase))
-                        return new VariableNode($"{v.Name}[{i}]") { Line = v.Line };
-                    if (string.Equals(v.Name, AxisNames[1], StringComparison.OrdinalIgnoreCase))
-                        return new VariableNode($"{v.Name}[{j}]") { Line = v.Line };
-                    if (_fields.Contains(v.Name))
-                        return new VariableNode($"{v.Name}[{i},{j}]") { Line = v.Line };
-                    return v;
-
-                case UnaryOperationNode u:
-                    return new UnaryOperationNode(u.Operator, ExpandExpr2D(u.Operand, i, j)) { Line = u.Line };
-
-                case BinaryOperationNode b:
-                    return new BinaryOperationNode(ExpandExpr2D(b.Left, i, j), b.Operator, ExpandExpr2D(b.Right, i, j)) { Line = b.Line };
-
-                case NamedArgNode na:
-                    return new NamedArgNode(na.Name, ExpandExpr2D(na.Value, i, j)) { Line = na.Line };
-
-                case FunctionCallNode fn:
-                    return ExpandCall2D(fn, i, j);
-
-                default:
-                    return expr;
-            }
+            int n = GridN[axis];
+            if (Periodic[axis]) return (Wrap(i - 1, n), Wrap(i + 1, n));
+            return (i > 1 ? i - 1 : null, i < n ? i + 1 : null);
         }
 
-        private ExpressionNode ExpandCall2D(FunctionCallNode fn, int i, int j)
-        {
-            string up = fn.FunctionName.ToUpperInvariant();
-            double dx = AxisSteps[0], dy = AxisSteps[1];
-            int nx = GridN[0], ny = GridN[1];
-            bool px = Periodic[0], py = Periodic[1];
-
-            if (up == "PD")
-            {
-                var target = fn.Arguments[0];
-                string ax1 = fn.Arguments[1] is VariableNode av1 ? av1.Name : throw new InvalidOperationException("PD 2nd arg must be axis name.");
-                int d1 = AxisIndex(ax1);
-
-                // Mixed derivative PD(u, x, y)
-                if (fn.Arguments.Count == 3 && fn.Arguments[2] is VariableNode av2)
-                {
-                    int d2 = AxisIndex(av2.Name);
-                    if (d1 == d2)
-                        return ExpandSecondDeriv2D(target, i, j, d1);
-
-                    int ip = px ? Wrap(i + 1, nx) : Math.Min(nx, i + 1);
-                    int im = px ? Wrap(i - 1, nx) : Math.Max(1, i - 1);
-                    int jp = py ? Wrap(j + 1, ny) : Math.Min(ny, j + 1);
-                    int jm = py ? Wrap(j - 1, ny) : Math.Max(1, j - 1);
-                    var fpp = ExpandExpr2D(target, ip, jp);
-                    var fpm = ExpandExpr2D(target, ip, jm);
-                    var fmp = ExpandExpr2D(target, im, jp);
-                    var fmm = ExpandExpr2D(target, im, jm);
-                    return Div(Add(Sub(Sub(fpp, fpm), fmp), fmm), Num(4.0 * dx * dy));
-                }
-
-                int order = fn.Arguments.Count >= 3 && fn.Arguments[2] is NumberNode on ? (int)Math.Round(on.Value) : 1;
-                if (order == 1) return ExpandFirstDeriv2D(target, i, j, d1);
-                if (order == 2) return ExpandSecondDeriv2D(target, i, j, d1);
-                throw new InvalidOperationException($"PD order {order} is not supported (use 1 or 2).");
-            }
-
-            if (up == "LAP")
-            {
-                var target = fn.Arguments[0];
-                return Add(ExpandSecondDeriv2D(target, i, j, 0), ExpandSecondDeriv2D(target, i, j, 1));
-            }
-
-            if (up == "DIV")
-            {
-                var diffExpr = fn.Arguments[0];
-                var uExpr = fn.Arguments[1];
-                string ax = fn.Arguments.Count >= 3 && fn.Arguments[2] is VariableNode av ? av.Name : AxisNames[0];
-                return ExpandDiv2D(diffExpr, uExpr, i, j, AxisIndex(ax));
-            }
-
-            if (up == "DIV_GRAD")
-            {
-                var diffExpr = fn.Arguments[0];
-                var uExpr = fn.Arguments[1];
-                return Add(ExpandDiv2D(diffExpr, uExpr, i, j, 0), ExpandDiv2D(diffExpr, uExpr, i, j, 1));
-            }
-
-            if (up == "PD_UPWIND")
-            {
-                var uExpr = fn.Arguments[0];
-                var vel = ExpandExpr2D(fn.Arguments[1], i, j);
-                string ax = fn.Arguments[2] is VariableNode av ? av.Name : AxisNames[0];
-                int d = AxisIndex(ax);
-                double h = AxisSteps[d];
-                var uC = ExpandExpr2D(uExpr, i, j);
-                ExpressionNode uP, uM;
-                if (d == 0)
-                {
-                    uP = ExpandExpr2D(uExpr, px ? Wrap(i + 1, nx) : Math.Min(nx, i + 1), j);
-                    uM = ExpandExpr2D(uExpr, px ? Wrap(i - 1, nx) : Math.Max(1, i - 1), j);
-                }
-                else
-                {
-                    uP = ExpandExpr2D(uExpr, i, py ? Wrap(j + 1, ny) : Math.Min(ny, j + 1));
-                    uM = ExpandExpr2D(uExpr, i, py ? Wrap(j - 1, ny) : Math.Max(1, j - 1));
-                }
-                var absV = new FunctionCallNode("Abs", new List<ExpressionNode> { vel });
-                return Add(
-                    Mul(Mul(Num(0.5), Add(vel, absV)), Div(Sub(uC, uM), Num(h))),
-                    Mul(Mul(Num(0.5), Sub(vel, absV)), Div(Sub(uP, uC), Num(h))));
-            }
-
-            return new FunctionCallNode(fn.FunctionName, fn.Arguments.Select(a => ExpandExpr2D(a, i, j)).ToList()) { Line = fn.Line };
-        }
-
-        private ExpressionNode ExpandFirstDeriv2D(ExpressionNode target, int i, int j, int axis)
+        /// <summary>Second order: central, or with three points at a wall.</summary>
+        private ExpressionNode FirstDerivative(int[] at, int axis, Func<int[], ExpressionNode> value)
         {
             double h = AxisSteps[axis];
-            int n = GridN[axis];
-            bool per = Periodic[axis];
-            int idx = axis == 0 ? i : j;
-
-            ExpressionNode At(int k) => axis == 0 ? ExpandExpr2D(target, k, j) : ExpandExpr2D(target, i, k);
-
-            if (per) return Div(Sub(At(Wrap(idx + 1, n)), At(Wrap(idx - 1, n))), Num(2.0 * h));
-            if (idx == 1) return Div(Sub(Sub(Mul(Num(4.0), At(2)), Mul(Num(3.0), At(1))), At(3)), Num(2.0 * h));
-            if (idx == n) return Div(Add(Sub(Mul(Num(3.0), At(n)), Mul(Num(4.0), At(n - 1))), At(n - 2)), Num(2.0 * h));
-            return Div(Sub(At(idx + 1), At(idx - 1)), Num(2.0 * h));
+            int i = at[axis];
+            ExpressionNode At(int k) => value(Moved(at, axis, k));
+            return Neighbours(i, axis) switch
+            {
+                ({ } before, { } after) => Div(Sub(At(after), At(before)), Num(2.0 * h)),
+                (null, _) => Div(Sub(Sub(Mul(Num(4.0), At(i + 1)), Mul(Num(3.0), At(i))), At(i + 2)), Num(2.0 * h)),
+                _ => Div(Add(Sub(Mul(Num(3.0), At(i)), Mul(Num(4.0), At(i - 1))), At(i - 2)), Num(2.0 * h))
+            };
         }
 
-        private ExpressionNode ExpandSecondDeriv2D(ExpressionNode target, int i, int j, int axis)
+        /// <summary>Second order: central, or (2, -5, 4, -1)/h² from the wall inward.</summary>
+        private ExpressionNode SecondDerivative(ExpressionNode target, int[] at, int axis)
         {
             double h = AxisSteps[axis];
-            int n = GridN[axis];
-            bool per = Periodic[axis];
-            int idx = axis == 0 ? i : j;
-
-            ExpressionNode At(int k) => axis == 0 ? ExpandExpr2D(target, k, j) : ExpandExpr2D(target, i, k);
-            int ip = per ? Wrap(idx + 1, n) : Math.Min(n, idx + 1);
-            int im = per ? Wrap(idx - 1, n) : Math.Max(1, idx - 1);
-            return Div(Add(Sub(At(ip), Mul(Num(2.0), At(idx))), At(im)), Num(h * h));
+            int i = at[axis];
+            ExpressionNode At(int k) => Expand(target, Moved(at, axis, k));
+            var (before, after) = Neighbours(i, axis);
+            if (before is { } b && after is { } a) return Div(Add(Sub(At(a), Mul(Num(2.0), At(i))), At(b)), Num(h * h));
+            int inward = before == null ? 1 : -1;
+            if (GridN[axis] < 4) throw new InvalidOperationException($"A second derivative at a wall needs at least 4 nodes along '{AxisNames[axis]}'.");
+            return Div(Sub(Add(Sub(Mul(Num(2.0), At(i)), Mul(Num(5.0), At(i + inward))), Mul(Num(4.0), At(i + 2 * inward))), At(i + 3 * inward)), Num(h * h));
         }
 
-        private ExpressionNode ExpandDiv2D(ExpressionNode diffExpr, ExpressionNode uExpr, int i, int j, int axis)
+        /// <summary>d/dx(D du/dx) as the difference of the fluxes halfway to the neighbours, so that nothing gets lost between cells.</summary>
+        private ExpressionNode Diffusion(ExpressionNode diffusivity, ExpressionNode field, int[] at, int axis)
         {
             double h = AxisSteps[axis];
-            int n = GridN[axis];
-            bool per = Periodic[axis];
-            int idx = axis == 0 ? i : j;
-            int ip = per ? Wrap(idx + 1, n) : Math.Min(n, idx + 1);
-            int im = per ? Wrap(idx - 1, n) : Math.Max(1, idx - 1);
+            int i = at[axis];
+            ExpressionNode D(int k) => Expand(diffusivity, Moved(at, axis, k));
+            ExpressionNode U(int k) => Expand(field, Moved(at, axis, k));
+            var (before, after) = Neighbours(i, axis);
+            if (before is not { } b || after is not { } a) // at a wall: D u'' + D' u'
+                return Add(Mul(D(i), SecondDerivative(field, at, axis)), Mul(FirstDerivative(at, axis, n => Expand(diffusivity, n)), FirstDerivative(at, axis, n => Expand(field, n))));
+            var outward = Mul(Mul(Num(0.5), Add(D(i), D(a))), Sub(U(a), U(i)));
+            var inward = Mul(Mul(Num(0.5), Add(D(i), D(b))), Sub(U(i), U(b)));
+            return Div(Sub(outward, inward), Num(h * h));
+        }
 
-            ExpressionNode DAt(int k) => axis == 0 ? ExpandExpr2D(diffExpr, k, j) : ExpandExpr2D(diffExpr, i, k);
-            ExpressionNode UAt(int k) => axis == 0 ? ExpandExpr2D(uExpr, k, j) : ExpandExpr2D(uExpr, i, k);
-
-            var dC = DAt(idx);
-            var dHalfP = Mul(Num(0.5), Add(dC, DAt(ip)));
-            var dHalfM = Mul(Num(0.5), Add(dC, DAt(im)));
-            var uC = UAt(idx);
-            return Div(Sub(Mul(dHalfP, Sub(UAt(ip), uC)), Mul(dHalfM, Sub(uC, UAt(im)))), Num(h * h));
+        /// <summary>velocity * du/dx with the difference taken on the side the flow comes from.</summary>
+        private ExpressionNode Upwind(ExpressionNode field, ExpressionNode velocity, int[] at, int axis)
+        {
+            double h = AxisSteps[axis];
+            int i = at[axis];
+            ExpressionNode U(int k) => Expand(field, Moved(at, axis, k));
+            var (before, after) = Neighbours(i, axis);
+            if (before is not { } b) return Mul(velocity, Div(Sub(U(i + 1), U(i)), Num(h)));
+            if (after is not { } a) return Mul(velocity, Div(Sub(U(i), U(i - 1)), Num(h)));
+            var size = new FunctionCallNode("Abs", new List<ExpressionNode> { velocity });
+            return Add(
+                Mul(Mul(Num(0.5), Add(velocity, size)), Div(Sub(U(i), U(b)), Num(h))),
+                Mul(Mul(Num(0.5), Sub(velocity, size)), Div(Sub(U(a), U(i)), Num(h))));
         }
 
         private static NumberNode Num(double v) => new(v);

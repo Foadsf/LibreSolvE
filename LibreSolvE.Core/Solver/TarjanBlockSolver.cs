@@ -507,6 +507,7 @@ public sealed class TarjanBlockSolver
         double condLog10 = 0.0;
         int singularRetries = 0;
         double stallReference = double.PositiveInfinity;
+        SparseLinearSolver.Structure? structure = null, dampedStructure = null;
 
         for (int iter = 0; iter < maxIter; iter++)
         {
@@ -553,9 +554,9 @@ public sealed class TarjanBlockSolver
                 for (int i = 0; i < n; i++) negF[i] = -f[i];
 
                 double? damp = lambdaLM > 1e-5 ? lambdaLM : null;
-                var dxArr = SparseLinearSolver.Solve(n, entries, negF, damp);
+                var dxArr = damp.HasValue ? SparseLinearSolver.Solve(n, entries, negF, ref dampedStructure, damp) : SparseLinearSolver.Solve(n, entries, negF, ref structure);
                 if (dxArr == null && !damp.HasValue)
-                    dxArr = SparseLinearSolver.Solve(n, entries, negF, Math.Max(1e-4, lambdaLM));
+                    dxArr = SparseLinearSolver.Solve(n, entries, negF, ref dampedStructure, Math.Max(1e-4, lambdaLM));
                 if (dxArr != null)
                     dx = Vector<double>.Build.DenseOfArray(dxArr);
             }
@@ -964,8 +965,8 @@ public sealed class TarjanBlockSolver
                     try { fp = EvalResidual(eqs[row]); }
                     catch (Exception caught) when (caught is not OperationCanceledException) { fp = double.NaN; }
                     double val = double.IsFinite(fp) ? (fp - f0[row]) / dj : 0.0;
-                    if (val != 0.0 && double.IsFinite(val))
-                        entries.Add(new SparseLinearSolver.SparseEntry(row, j, val));
+                    // Zeros as well, so that the matrix has the same structure in every iteration
+                    entries.Add(new SparseLinearSolver.SparseEntry(row, j, double.IsFinite(val) ? val : 0.0));
                 }
             }
 

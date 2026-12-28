@@ -1,0 +1,14 @@
+"!A room of 4 x 3 x 2.5 m with still air: a warm floor, a cold wall, a ceiling that loses heat"
+"The conductivity depends on the temperature, so this is a system of nonlinear partial differential equations"
+{$PDE domain x=[0, 4] Nx=17, y=[0, 3] Ny=13, z=[0, 2.5] Nz=11}
+{$GUESS Tr=290}
+
+k = 0.03*(Tr/300)^0.8                          "conductivity at every node [W/m-K]"
+DIV_GRAD(k, Tr) = 0                            "conservation of energy"
+
+{$BC z=0: Tr = 305}                            "warm floor [K]"
+{$BC z=2.5: PD(Tr, z) = -0.4*(Tr - 288)}       "ceiling: heat loss to 288 K"
+{$BC x=0: Tr = 283 + 7*(y/3 - 0.5)^2}          "outside wall, coldest in the middle [K]"
+{$BC x=4: PD(Tr, x) = 0}                       "the other walls are insulated"
+{$BC y=0: PD(Tr, y) = 0}
+{$BC y=3: PD(Tr, y) = 0}

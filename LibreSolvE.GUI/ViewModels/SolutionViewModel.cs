@@ -82,7 +82,7 @@ public class SolutionViewModel : ViewModelBase
         var items = new List<VariableResultItem>();
         if (store != null)
         {
-            foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            foreach (var name in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 double val = store.GetVariable(name);
                 string u = store.GetUnit(name);

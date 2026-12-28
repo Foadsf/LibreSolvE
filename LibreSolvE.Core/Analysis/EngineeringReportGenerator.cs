@@ -169,7 +169,7 @@ public static class EngineeringReportGenerator
         if (result.Store != null)
         {
             sb.AppendLine("<h2>Solution Table</h2><table><thead><tr><th>Variable</th><th style='text-align:right'>Value</th><th>Units</th><th>Source</th></tr></thead><tbody>");
-            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 double val = result.Store.GetVariable(name);
                 string u = result.Store.GetUnit(name);
@@ -218,7 +218,7 @@ public static class EngineeringReportGenerator
         sb.AppendLine("\\end{align*}");
         if (result.Store != null)
         {
-            var names = result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            var names = result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
             if (names.Count > 0)
             {
                 sb.AppendLine();

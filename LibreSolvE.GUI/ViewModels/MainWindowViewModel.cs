@@ -1042,7 +1042,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (store == null) return;
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
-        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
         {
             string value = solved ? store.GetVariable(name).ToString("G8", CultureInfo.InvariantCulture) : "";
             string unit = store.GetUnit(name);
@@ -1456,25 +1456,9 @@ public partial class MainWindowViewModel : ViewModelBase
                 plt.Axes.AutoScale();
                 PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "1D PDE Spatial Profile" });
             }
-            else if (res.PdeInfo.Dimensions == 2)
-            {
-                int nx = res.PdeInfo.GridCounts[0];
-                int ny = res.PdeInfo.GridCounts[1];
-                foreach (var field in res.PdeInfo.Fields)
-                {
-                    var grid = new double[ny, nx];
-                    for (int j = 0; j < ny; j++)
-                        for (int i = 0; i < nx; i++)
-                            grid[ny - 1 - j, i] = res.Store.GetVariable($"{field}[{i + 1},{j + 1}]");
-                    var plt = new Plot();
-                    var hm = plt.Add.Heatmap(grid);
-                    hm.Colormap = new ScottPlot.Colormaps.Turbo();
-                    plt.Add.ColorBar(hm);
-                    StylePlot(plt, $"2D PDE Field: {field}({res.PdeInfo.Axes[0]}, {res.PdeInfo.Axes[1]})", res.PdeInfo.Axes[0], res.PdeInfo.Axes[1]);
-                    plt.Axes.AutoScale();
-                    PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = $"2D Heatmap: {field}" });
-                }
-            }
+            else
+                foreach (var field in LibreSolvE.Core.Pde.PdePlots.Of(res))
+                    PlotViewModels.Add(new ScottPlotViewModel { Drawing = field, Title = field.Settings.Title });
         }
 
         if (res != null && res.Plots.Count > 0)

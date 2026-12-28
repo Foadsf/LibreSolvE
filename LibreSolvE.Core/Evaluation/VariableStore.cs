@@ -259,7 +259,7 @@ public class VariableStore
             Console.WriteLine("(empty)");
             return;
         }
-        foreach (var varName in _variables.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        foreach (var varName in _variables.Keys.OrderBy(k => k, VariableNameOrder.Instance))
         {
             double value = _variables[varName].Value;
             string unitStr = GetUnit(varName);

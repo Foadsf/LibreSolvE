@@ -290,8 +290,9 @@ internal static class Program
         // Export SVG plots if requested or if plots were generated with --plot-dir
         if (!string.IsNullOrEmpty(plotDir))
         {
-            // The plot windows saved in an .EES file, with the new solution, then those that the equations ask for.
+            // The plot windows saved in an .EES file, with the new solution, those that the equations ask for, and the fields of a PDE.
             result.Plots.InsertRange(0, loadedDoc.CurrentPlots(result, cliSweep));
+            result.Plots.AddRange(LibreSolvE.Core.Pde.PdePlots.Of(result));
             SavePlots(result.Plots, plotDir);
         }
 
@@ -322,7 +323,7 @@ internal static class Program
                 notes = result.Notes,
                 stringVariables = result.Store?.GetAllStringVariables().ToDictionary(k => k.Key, k => k.Value),
                 variables = result.Store?.GetAllVariableNames()
-                    .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(k => k, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance)
                     .ToDictionary(k => k, k => new
                     {
                         value = result.Store.GetVariable(k),
@@ -518,8 +519,20 @@ internal static class Program
             tbl.AddColumn("[bold cyan]Source[/]");
 
             var bound = result.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            const int LongArray = 200;
+            var arrays = result.Store.GetAllVariableNames().Where(n => n.EndsWith(']')).GroupBy(n => n[..n.IndexOf('[')], StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > LongArray).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+            foreach (var (array, names) in arrays.OrderBy(a => a.Key, StringComparer.OrdinalIgnoreCase))
             {
+                var values = names.Select(result.Store.GetVariable).ToList();
+                string unit = result.Store.GetUnit(names[0]);
+                tbl.AddRow(Markup.Escape(array + "[...]"),
+                    string.Create(CultureInfo.InvariantCulture, $"{values.Min():G6} to {values.Max():G6}"),
+                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]");
+            }
+            foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+            {
+                if (name.EndsWith(']') && arrays.ContainsKey(name[..name.IndexOf('[')])) continue;
                 double val = result.Store.GetVariable(name);
                 string unit = result.Store.GetUnit(name);
                 string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
@@ -569,7 +582,7 @@ internal static class Program
         if (result.IntegralTable.Count > 0)
         {
             int rows = result.IntegralTable.Values.First().Count;
-            AnsiConsole.MarkupLine($"[cyan]Integral Table:[/] {rows} points across columns: [white]{string.Join(", ", result.IntegralTable.Keys)}[/]");
+            AnsiConsole.MarkupLine($"[cyan]Integral Table:[/] {rows} points across columns: [white]{Markup.Escape(Shorten(result.IntegralTable.Keys))}[/]");
         }
 
         // Parametric Sweep output
@@ -1030,7 +1043,7 @@ internal static class Program
                 }
 
                 var varsOut = new Dictionary<string, object>();
-                foreach (var name in res.Store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+                foreach (var name in res.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
                 {
                     varsOut[name] = new
                     {
@@ -1267,6 +1280,10 @@ internal static class Program
         return true;
     }
 
+    /// <summary>The names, and only the first of them when there are many, such as one for every node of a grid.</summary>
+    private static string Shorten(ICollection<string> names) =>
+        names.Count <= 40 ? string.Join(", ", names) : $"{string.Join(", ", names.Take(20))} and {names.Count - 20} more";
+
     private static string IntegralTableToCsv(Dictionary<string, List<double>> table)
     {
         var cols = table.Keys.ToList();
@@ -1282,7 +1299,7 @@ internal static class Program
     {
         var sb = new StringBuilder();
         sb.AppendLine("Variable,Value,Units,Source");
-        foreach (var k in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        foreach (var k in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             sb.AppendLine($"{k},{store.GetVariable(k).ToString("G10", CultureInfo.InvariantCulture)},{store.GetUnit(k)},{(store.IsUserExplicitlySet(k) ? "Explicit" : "Solved")}");
         return sb.ToString();
     }

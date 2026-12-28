@@ -11,6 +11,7 @@ using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.IO;
+using LibreSolvE.Core.Pde;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Solver;
@@ -484,7 +485,7 @@ internal sealed class WorkbenchWindow : Window
         var sb = new StringBuilder();
         foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
         if (sb.Length > 0) sb.AppendLine();
-        foreach (string v in res.Store!.GetAllVariableNames().Where(n => !n.Contains('[')).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        foreach (string v in res.Store!.GetAllVariableNames().Where(n => !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             sb.AppendLine($"{v,-22} = {TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
         foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
             sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
@@ -559,7 +560,7 @@ internal sealed class WorkbenchWindow : Window
 
     private void ShowVariableInfo()
     {
-        var names = (_lastResult?.Store?.GetAllVariableNames() ?? _doc.Variables.Select(v => v.Name)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+        var names = (_lastResult?.Store?.GetAllVariableNames() ?? _doc.Variables.Select(v => v.Name)).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
         if (names.Count == 0) { Banner("No variables yet: solve the model first (F2)."); return; }
         string Row(string n) => InfoOf(n) is var v ? $"{n,-20} {v.GuessValue,12:G6} {Limit(v.LowerBound, "-infinity"),12} {Limit(v.UpperBound, "infinity"),12}  {v.Units}" : "";
         var dialog = new Dialog("Variable Information", 84, 22);
@@ -786,26 +787,9 @@ internal sealed class WorkbenchWindow : Window
             };
             sb.AppendLine(BraillePlotter.Render(pd, columns, rows));
         }
-        if (res != null && res.PdeInfo != null && res.PdeInfo.Dimensions == 1 && res.Store != null)
-        {
-            int nx = res.PdeInfo.GridCounts[0];
-            string ax = res.PdeInfo.Axes[0];
-            var xs = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{ax}[{i}]")).ToList();
-            var pd = new PlotData
-            {
-                Settings = new PlotSettings { Title = $"1D PDE Spatial Profile ({string.Join(", ", res.PdeInfo.Fields)})", XLabel = ax, YLabel = "Field" }
-            };
-            foreach (var field in res.PdeInfo.Fields.Take(3))
-            {
-                pd.Series.Add(new PlotSeries
-                {
-                    Name = field,
-                    XValues = xs,
-                    YValues = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{field}[{i}]")).ToList()
-                });
-            }
-            sb.AppendLine(BraillePlotter.Render(pd, columns, rows));
-        }
+        if (res != null)
+            foreach (PlotData field in PdePlots.Of(res))
+                sb.AppendLine(BraillePlotter.Render(field, columns, rows));
         if (res != null && res.Plots.Count > 0)
         {
             foreach (var p in res.Plots)
