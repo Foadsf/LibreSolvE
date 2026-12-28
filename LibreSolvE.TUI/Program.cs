@@ -155,13 +155,27 @@ internal sealed partial class WorkbenchWindow : Window
             ("_File", "_Save", Key.CtrlMask | Key.S, "Ctrl+S", () => Save(_currentFile)),
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
             ("_File", "_Print...", Key.CtrlMask | Key.P, "Ctrl+P", () => Print()),
+            ("_File", "_Recent Files...", Key.Null, "", OpenRecent),
             ("_File", "Play _Macro...", Key.Null, "", ChooseMacro),
+            ("_File", "Report (_HTML)...", Key.Null, "", () => SaveReport(".html")),
+            ("_File", "Report (_LaTeX)...", Key.Null, "", () => SaveReport(".tex")),
             ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
+            ("_Edit", "_Undo", Key.Null, "Ctrl+Z", () => EditorKey(Key.CtrlMask | Key.Z)),
+            ("_Edit", "_Redo", Key.Null, "", () => EditorKey(Key.CtrlMask | Key.R)),
+            ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { _editor!.SetFocus(); _editor.Cut(); }),
+            ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { _editor!.SetFocus(); _editor.Copy(); }),
+            ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { _editor!.SetFocus(); _editor.Paste(); }),
+            ("_Edit", "Select _All", Key.Null, "Ctrl+T", () => { _editor!.SetFocus(); _editor.SelectAll(); }),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
             ("_Search", "Go to _Bookmark...", Key.Null, "", GoToBookmark),
             ("_Options", "_Variable Info...", Key.F9, "F9", ShowVariableInfo),
+            ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
+            ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
+            ("_Options", "_Constants", Key.Null, "", ShowConstants),
+            ("_Options", "Unit _System...", Key.Null, "", ChooseUnitSystem),
+            ("_Options", "Stop C_riteria...", Key.Null, "", ChooseStopCriteria),
             ("_Options", "Solver: _Newton (default)", Key.Null, "", () => SetSolver(SolverType.HybridNewton)),
             ("_Options", "Solver: _Levenberg-Marquardt", Key.Null, "", () => SetSolver(SolverType.LevenbergMarquardt)),
             ("_Options", "Solver: Nelder-_Mead", Key.Null, "", () => SetSolver(SolverType.NelderMead)),
@@ -174,6 +188,8 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Calculate", "Uncertaint_y Table...", Key.F7, "F7", () => Uncertainty(inTable: true)),
             ("_Calculate", "C_heck Units", Key.F8, "F8", CheckUnits),
             ("_Calculate", "Update _Guesses", Key.CtrlMask | Key.G, "Ctrl+G", UpdateGuesses),
+            ("_Calculate", "_Reset Guesses", Key.Null, "", ResetGuesses),
+            ("_Calculate", "Reset _Limits", Key.Null, "", ResetLimits),
             ("_Calculate", "Sto_p", Key.Esc, "Esc", Stop),
             ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", () => _editor!.SetFocus()),
             ("_Windows", "_Formatted Equations", Key.F10, "F10", () => ShowTab(_formattedView)),
@@ -185,10 +201,10 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
             ("_Windows", "_Diagram", Key.CtrlMask | Key.D, "Ctrl+D", () => ShowDiagram(0)),
             ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
-            ("T_ools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
-            ("T_ools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
+            ("_Tools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
+            ("_Tools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
             ("_Help", "_Keys and Syntax", Key.F1, "F1", ShowHelp),
-            ("_Help", "_Functions and Fluids", Key.Null, "", () => ShowTab(_referenceView)),
+            ("_Help", "_Functions and Fluids", Key.Null, "", ShowFunctions),
         };
         var examples = new MenuBarItem("E_xamples", new[]
         {
@@ -200,13 +216,28 @@ internal sealed partial class WorkbenchWindow : Window
         });
         var menus = commands.GroupBy(c => c.Menu).Select(g => new MenuBarItem(g.Key, g.Select(c => new MenuItem(c.Name, c.KeyName, c.Run)).ToArray())).ToList();
         menus.Insert(menus.Count - 1, examples);
-        Add(new MenuBar(menus.ToArray()));
+        var bar = new MenuBar(menus.ToArray());
+        Add(bar);
+        // Alt and the letter of a menu open that menu. Left to itself the bar runs the first item with that letter, so Alt+O would be Open.
+        bool OpenMenu(Key key)
+        {
+            if ((key & Key.AltMask) == 0) return false;
+            char letter = char.ToLowerInvariant((char)(uint)(key & ~Key.AltMask));
+            int at = menus.FindIndex(m => { string title = m.Title.ToString()!; return char.ToLowerInvariant(title[title.IndexOf('_') + 1]) == letter; });
+            if (at < 0) return false;
+            if (bar.IsMenuOpen) bar.CloseMenu();
+            bar.OpenMenu();
+            for (int i = 0; i < at; i++) Application.Current.MostFocused?.ProcessKey(new KeyEvent(Key.CursorRight, new KeyModifiers()));
+            return true;
+        }
 
         // Ahead of the focused view: the editor would otherwise use Ctrl+E, Ctrl+K and others for itself.
         Application.RootKeyEvent = key =>
         {
             if (_screen is { } open && Application.Current == open.Screen) return open.Keys(key.Key);
             if (Application.Current != Application.Top) return false;
+            if (OpenMenu(key.Key)) return true;
+            if (bar.IsMenuOpen) return false;
             foreach (var c in commands)
                 if (c.Key != Key.Null && c.Key == key.Key)
                 {
@@ -326,6 +357,7 @@ internal sealed partial class WorkbenchWindow : Window
             MessageBox.ErrorQuery("Open", $"{Path.GetFileName(path)}: {ex.Message}", "OK");
             return;
         }
+        RecentFiles.Add(path);
         Show(path, _doc.EquationsText);
     }
 
@@ -414,6 +446,7 @@ internal sealed partial class WorkbenchWindow : Window
             return;
         }
         _currentFile = path;
+        RecentFiles.Add(path);
         MarkSaved();
         Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
@@ -431,6 +464,9 @@ internal sealed partial class WorkbenchWindow : Window
         var options = new LseRunOptions { SolverSettings = new SolverSettings { SolverType = _solverType, Cancellation = cancel } };
         if (!_doc.IsBinarySource)
         {
+            options.SolverSettings.Tolerance = Math.Min(options.SolverSettings.Tolerance, _doc.ResidualTolerance);
+            options.SolverSettings.ChangeTolerance = _doc.ChangeTolerance;
+            options.SolverSettings.MaxIterations = Math.Max(options.SolverSettings.MaxIterations, _doc.MaxIterations);
             options.VariableUnits = _doc.Variables.Where(v => v.Units.Length > 0).ToDictionary(v => v.Name, v => v.Units, StringComparer.OrdinalIgnoreCase);
             foreach (var v in _doc.Variables)
             {

@@ -97,6 +97,10 @@ public class VariableStore
 
     public static IReadOnlyList<BuiltInConstantInfo> GetAllBuiltInConstants() => BuiltInConstantList;
 
+    /// <summary>The built-in constants as a table.</summary>
+    public static string ListConstants(bool si) => string.Join("\n", BuiltInConstantList.Select(c =>
+        $"{c.Name,-12} {(si ? c.SiValue : c.EngValue).ToString("G10", System.Globalization.CultureInfo.InvariantCulture),16} {(si ? c.SiUnit : c.EngUnit),-18} {c.Description}"));
+
     private double ResolveConstantValue(BuiltInConstantInfo c)
     {
         double v = UnitSystem.IsSI ? c.SiValue : c.EngValue;

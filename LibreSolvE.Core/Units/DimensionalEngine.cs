@@ -92,6 +92,18 @@ public sealed class UnitSystemConfig
         };
     }
 
+    private static readonly System.Text.RegularExpressions.Regex Directive = new(@"(?im)^[ \t]*\$UnitSystem\b[^\r\n{""/]*?(?=[ \t]*(?:[\r\n{""/]|\z))");
+
+    /// <summary>True when the equations choose the units themselves, which then counts more than what the file says.</summary>
+    public static bool IsChosenIn(string equations) => Directive.IsMatch(equations);
+
+    /// <summary>The equations with these units in their (last) $UnitSystem line, or in a new first line.</summary>
+    public string WriteInto(string equations)
+    {
+        var last = Directive.Matches(equations).LastOrDefault();
+        return last == null ? $"$UnitSystem {this}\n{equations}" : equations[..last.Index] + $"$UnitSystem {this}" + equations[(last.Index + last.Length)..];
+    }
+
     public override string ToString()
         => $"{(IsSI ? "SI" : "Eng")} {MassBasis} {TemperatureUnit} {PressureUnit} {EnergyUnit} {(TrigInDegrees ? "Deg" : "Rad")}";
 }

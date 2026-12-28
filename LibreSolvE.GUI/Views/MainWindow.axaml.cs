@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using LibreSolvE.GUI.ViewModels;
 using System;
+using System.Linq;
 using System.Windows.Input;
 
 namespace LibreSolvE.GUI.Views;
@@ -20,6 +21,7 @@ public partial class MainWindow : Window
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox box) _edited = box; }, RoutingStrategies.Bubble);
         Closing += OnClosing;
         if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
     }
@@ -132,6 +134,69 @@ public partial class MainWindow : Window
             BookmarksMenu.Items.Add(item);
         }
         BookmarksMenu.IsEnabled = BookmarksMenu.Items.Count > 0;
+    }
+
+    private void OnFileMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (e.Source != sender || DataContext is not MainWindowViewModel vm) return;
+        RecentMenu.Items.Clear();
+        foreach (string path in vm.RecentFiles)
+        {
+            var item = new MenuItem { Header = System.IO.Path.GetFileName(path).Replace("_", "__") };
+            ToolTip.SetTip(item, path);
+            item.Click += (_, _) => vm.OpenRecent(path);
+            RecentMenu.Items.Add(item);
+        }
+        RecentMenu.IsEnabled = RecentMenu.Items.Count > 0;
+    }
+
+    /// <summary>The field that had the focus before the menu took it: the commands of the Edit menu are for that one.</summary>
+    private TextBox? _edited;
+
+    private void OnEditMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        var box = _edited ?? Editor;
+        foreach (var item in ((MenuItem)sender!).Items.OfType<MenuItem>())
+            item.IsEnabled = item.Tag switch
+            {
+                "Undo" => box.CanUndo,
+                "Redo" => box.CanRedo,
+                "Cut" or "Delete" => !box.IsReadOnly && box.SelectionStart != box.SelectionEnd,
+                "Copy" => box.SelectionStart != box.SelectionEnd,
+                "Paste" => !box.IsReadOnly,
+                _ => true
+            };
+    }
+
+    private void OnEditMenu(object? sender, RoutedEventArgs e)
+    {
+        var box = _edited ?? Editor;
+        box.Focus();
+        switch ((sender as MenuItem)?.Tag)
+        {
+            case "Undo": box.Undo(); break;
+            case "Redo": box.Redo(); break;
+            case "Cut": box.Cut(); break;
+            case "Copy": box.Copy(); break;
+            case "Paste": box.Paste(); break;
+            case "Delete": box.SelectedText = ""; break;
+            case "SelectAll": box.SelectAll(); break;
+        }
+    }
+
+    private void OnShowUnitSystem(object? sender, RoutedEventArgs e) => UnitSystemButton.Flyout?.ShowAt(UnitSystemButton);
+
+    private void OnShowConstants(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        new Window
+        {
+            Title = "Constants",
+            Width = 860,
+            Height = 560,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new TextBox { Text = vm.ConstantsText(), IsReadOnly = true, AcceptsReturn = true, FontFamily = Editor.FontFamily, FontSize = 12, BorderThickness = new Avalonia.Thickness(0) }
+        }.Show(this);
     }
 
     private void OnShowEquations(object? sender, RoutedEventArgs e) => Editor.Focus();

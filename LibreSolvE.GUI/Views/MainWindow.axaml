@@ -37,7 +37,7 @@
                 BorderThickness="0,0,0,1"
                 Padding="6,1">
             <Menu FontSize="12" AutomationProperties.Name="Main Menu Bar" AutomationProperties.AutomationId="MainMenuBar">
-                <MenuItem Header="_File">
+                <MenuItem Header="_File" SubmenuOpened="OnFileMenuOpened">
                     <MenuItem Header="_New" InputGesture="Ctrl+N" Command="{Binding NewCommand}" />
                     <MenuItem Header="_Open... (.ees, .eez, .lse, .ris)" InputGesture="Ctrl+O" Command="{Binding OpenCommand}" />
                     <Separator />
@@ -51,9 +51,20 @@
                     <MenuItem Header="Report (_LaTeX)..." Command="{Binding ExportLatexReportCommand}" />
                     <MenuItem Header="Copy Solution as _CSV" Command="{Binding CopySolutionCsvCommand}" />
                     <Separator />
+                    <MenuItem x:Name="RecentMenu" Header="_Recent Files" />
+                    <Separator />
                     <MenuItem Header="E_xit" InputGesture="Ctrl+Q" Command="{Binding ExitCommand}" />
                 </MenuItem>
-                <MenuItem Header="_Edit">
+                <MenuItem Header="_Edit" SubmenuOpened="OnEditMenuOpened">
+                    <MenuItem Header="_Undo" InputGesture="Ctrl+Z" Click="OnEditMenu" Tag="Undo" />
+                    <MenuItem Header="_Redo" InputGesture="Ctrl+Shift+Z" Click="OnEditMenu" Tag="Redo" />
+                    <Separator />
+                    <MenuItem Header="Cu_t" InputGesture="Ctrl+X" Click="OnEditMenu" Tag="Cut" />
+                    <MenuItem Header="C_opy" InputGesture="Ctrl+C" Click="OnEditMenu" Tag="Copy" />
+                    <MenuItem Header="_Paste" InputGesture="Ctrl+V" Click="OnEditMenu" Tag="Paste" />
+                    <MenuItem Header="_Delete" InputGesture="Delete" Click="OnEditMenu" Tag="Delete" />
+                    <MenuItem Header="Select _All" InputGesture="Ctrl+A" Click="OnEditMenu" Tag="SelectAll" />
+                    <Separator />
                     <MenuItem Header="Toggle _Comment" InputGesture="Ctrl+OemQuestion" Command="{Binding ToggleCommentCommand}" />
                     <Separator />
                     <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
@@ -70,6 +81,9 @@
                     <MenuItem Header="_Variable Info" InputGesture="F9" Command="{Binding ShowVariableInfoWindowCommand}" />
                     <MenuItem Header="_Function Info" InputGesture="Ctrl+Alt+F" Command="{Binding ToggleFuncInfoCommand}" />
                     <MenuItem Header="_Unit Conversion Info" Command="{Binding ToggleUnitConverterCommand}" />
+                    <MenuItem Header="_Constants" Click="OnShowConstants" />
+                    <Separator />
+                    <MenuItem Header="Unit _System and Stop Criteria..." InputGesture="Ctrl+Alt+S" Click="OnShowUnitSystem" />
                     <Separator />
                     <MenuItem Header="_Examples" Command="{Binding ToggleSidebarCommand}" />
                     <MenuItem Header="Light / Dark _Theme" Command="{Binding ToggleThemeCommand}" />
@@ -510,7 +524,7 @@
                                                    FontSize="{Binding EditorFontSize}"
                                                    TextAlignment="Right" />
                                     </Border>
-                                    <TextBox x:Name="Editor" Grid.Column="1"
+                                    <TextBox x:Name="Editor" Grid.Column="1" ClearSelectionOnLostFocus="False"
                                              AutomationProperties.Name="Equations Editor"
                                              AutomationProperties.AutomationId="EquationsEditor"
                                              Text="{Binding EquationsVM.EquationText}"

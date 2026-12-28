@@ -1276,6 +1276,10 @@ public partial class MainWindowViewModel : ViewModelBase
     private void ApplyUnitConfigAndSolve()
     {
         _useCustomUnitConfig = true;
+        // A $UnitSystem line would win from the choice made here, and a text file has no other place to keep it.
+        var units = BuildCustomUnitSystem()!;
+        if (UnitSystemConfig.IsChosenIn(EquationsVM.EquationText) || _loadedEesDocument == null && units.ToString() != (_lastResult?.UnitSystem ?? new UnitSystemConfig()).ToString())
+            EquationsVM.EquationText = units.WriteInto(EquationsVM.EquationText);
         RunFile();
     }
 
@@ -1327,8 +1331,25 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void LoadModelFromDisk(string path) => LoadDocument(EesBinaryCodec.ReadFile(path), path);
 
+    public IReadOnlyList<string> RecentFiles => Core.Session.RecentFiles.All();
+
+    public async void OpenRecent(string path)
+    {
+        if (!await MayDiscardAsync()) return;
+        try { DropSession(); LoadModelFromDisk(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { StatusText = $"{Path.GetFileName(path)}: {ex.Message}"; }
+    }
+
+    /// <summary>The constants of EES and LibreSolvE, with their values in the units of the model.</summary>
+    public string ConstantsText()
+    {
+        bool si = (_lastResult?.UnitSystem ?? BuildCustomUnitSystem())?.IsSI ?? true;
+        return VariableStore.ListConstants(si);
+    }
+
     private void LoadDocument(EesDocument doc, string path, bool solve = true)
     {
+        if (File.Exists(path)) Core.Session.RecentFiles.Add(path);
         _filePath = path;
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
         _activeLookupTables = new LookupTableStore();
@@ -1647,6 +1668,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             string? local = file.TryGetLocalPath();
             _filePath = local ?? file.Name;
+            if (local != null) Core.Session.RecentFiles.Add(local);
             string note = "";
             if (local != null && IsEesPath(local))
             {
