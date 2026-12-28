@@ -30,9 +30,9 @@ Match	Blackbody.EES
 Mismatch	Blasius.EES
 NotSolved	capvst.ees
 Match	Ch1ex.ees
-NoReference	CheckBoxControl.EES
-NoReference	checkboxexample.EES
-NoReference	ChemEq.EES
+Match	CheckBoxControl.EES
+Mismatch	checkboxexample.EES
+Mismatch	ChemEq.EES
 Mismatch	ChemEq_converge.EES
 Match	ChildDiagramWindows.EES
 NotSolved	compact_HX.EES
@@ -81,7 +81,7 @@ Match	iftest.ees
 NoReference	Indicated power.EES
 Match	Input-Output.EES
 Mismatch	janaf.ees
-NoReference	LaGrange.EES
+Match	LaGrange.EES
 Match	LinearRegression.EES
 NoReference	Link_Return.EES
 Match	Links.EES
@@ -93,7 +93,7 @@ NotSolved	min_G.EES
 Match	Modules&Subprograms.EES
 Match	Modules.EES
 Match	moody.ees
-NoReference	Moveable_Figures.EES
+Match	Moveable_Figures.EES
 StaleReference	MultiSolve.EES
 NotSolved	Nlinrg.ees
 Mismatch	nozzle.EES
@@ -107,10 +107,10 @@ NoReference	PolygonPlots.EES
 Match	projectile.EES
 Match	Prop2.EES
 Match	Prop3.ees
-StaleReference	Property_Calculator.EES
-StaleReference	psych.EES
+Match	Property_Calculator.EES
+Match	psych.EES
 Match	pythontest.EES
-NoReference	radiogroupexample.EES
+Match	radiogroupexample.EES
 NotSolved	Rankine.ees
 Match	Refrig.ees
 Match	Refrig_pro.EES
@@ -134,7 +134,7 @@ Match	Substeps.ees
 Match	Supermkt.ees
 Match	TabStops.EES
 Match	testexcelmacro.EES
-NoReference	testinclude.EES
+Match	testinclude.EES
 Match	testmacrocycle.EES
 StaleReference	Throttle.EES
 Match	Trace.EES

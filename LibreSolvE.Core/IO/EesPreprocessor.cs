@@ -553,8 +553,17 @@ public static partial class EesPreprocessor
                 sb.AppendLine($"{{ '{Path.GetFileName(full)}' is included already }}");
                 continue;
             }
+            if (External.ExternalRoutine.IsLibrary(full))
+            {
+                if (External.ExternalRoutine.In(full).Count == 0) throw new InvalidDataException($"Line {i + 1}: '{name}' is not a Windows DLL with functions or procedures for EES.");
+                sb.AppendLine($"$Include '{full}'"); // UserlibLoader takes the routines from it
+                continue;
+            }
             string text = extension == ".lib" ? EesLibraryFiles.ReadLibrary(full) : EesBinaryCodec.ReadFile(full).EquationsText;
+            sb.AppendLine(Parsing.SourceLines.Begin(Path.GetFileName(full)));
+            if (extension == ".lib") text = $"$Include '{full}'\n" + text; // UserlibLoader looks beside it for the DLLs and tables that it uses
             sb.AppendLine(ExpandIncludes(text, Path.GetDirectoryName(full), visited));
+            sb.AppendLine(Parsing.SourceLines.End);
         }
         return sb.ToString();
     }

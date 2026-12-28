@@ -291,4 +291,50 @@ public sealed class EesSavingTests : IDisposable
             for (int i = 0; i < doc.Plots.Count; i++) Assert.Equal((doc.Plots[i].Title, doc.Plots[i].Texts.Count, doc.Plots[i].Curves.Count, doc.Plots[i].Frame), (back.Plots[i].Title, back.Plots[i].Texts.Count, back.Plots[i].Curves.Count, back.Plots[i].Frame));
         }
     }
+
+    /// <summary>With an EES installation its 397 lookup files, otherwise one written here.</summary>
+    [Fact]
+    public void Lookup_files_are_written_as_they_were_read()
+    {
+        string folder = Directory.CreateTempSubdirectory("lse-lkt-").FullName;
+        try
+        {
+            var made = new LookupTable("made");
+            made.Columns.AddRange(new[] { "T", "name", "a rather long column title" });
+            made.Units.AddRange(new[] { "K", "", "W/m^2-K" });
+            made.Rows.AddRange(new[] { new[] { 1.5, double.NaN, -2e-30 }, new[] { double.NaN, double.NaN, 3 } });
+            made.Text[(0, 1)] = "Öl"; made.Text[(1, 1)] = "";
+            var tables = new List<LookupTable> { made };
+            if (CorpusFactAttribute.Folder is { } examples)
+                tables.AddRange(Directory.EnumerateFiles(Path.GetFullPath(Path.Combine(examples, "..", "..")), "*.lkt", new EnumerationOptions { RecurseSubdirectories = true, MatchCasing = MatchCasing.CaseInsensitive }).Select(LookupTableStore.LoadFile));
+            foreach (var table in tables)
+            {
+                string path = Path.Combine(folder, "t.lkt");
+                File.WriteAllBytes(path, EesLibraryFiles.WriteLookup(DataTable.Of(table), out var withoutUnits));
+                var again = LookupTableStore.LoadFile(path);
+                Assert.Equal(table.Columns, again.Columns);
+                Assert.Equal(table.Units.Select((u, c) => withoutUnits.Contains(table.Columns[c]) ? "" : u), again.Units);
+                Assert.Equal(table.Rows.SelectMany((r, i) => r.Select((v, c) => table.Text.ContainsKey((i, c)) ? 0 : v)), again.Rows.SelectMany((r, i) => r.Select((v, c) => again.Text.ContainsKey((i, c)) ? 0 : v)));
+                Assert.Equal(table.Text.OrderBy(t => t.Key), again.Text.OrderBy(t => t.Key));
+            }
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public void An_imported_table_keeps_texts_and_empty_cells()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "T [K],\"a, b\",name\n1.5,,'x, y'\n,2e3,plain\n");
+            var table = LookupTableStore.LoadCsv(path, "t");
+            Assert.Equal(new[] { "T", "a, b", "name" }, table.Columns);
+            Assert.Equal(new[] { "K", "", "" }, table.Units);
+            Assert.Equal(new[] { 1.5, double.NaN }, table.Rows[0][..2]);
+            Assert.Equal(new[] { double.NaN, 2000 }, table.Rows[1][..2]);
+            Assert.Equal(new[] { "x, y", "plain" }, new[] { table.Text[(0, 2)], table.Text[(1, 2)] });
+        }
+        finally { File.Delete(path); }
+    }
 }

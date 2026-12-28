@@ -74,4 +74,20 @@ public class LineTrackingTests
         var eq = Assert.IsType<EquationNode>(file.Statements[0]);
         Assert.Equal(3, eq.Line);
     }
+
+    [Fact]
+    public void Included_files_do_not_shift_the_line_numbers()
+    {
+        string folder = Directory.CreateTempSubdirectory("lse").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "good.txt"), "FUNCTION twice(x)\n{ a\ncomment }\ntwice := 2*x\nEND\n");
+            File.WriteAllText(Path.Combine(folder, "bad.lib"), "FUNCTION half(x)\nhalf := x/\nEND\n");
+            string Message(string text) => LibreSolvE.Core.LseEngine.Run(text, new LibreSolvE.Core.LseRunOptions { BaseDirectory = folder }).FailureMessage ?? "";
+            Assert.StartsWith("Line 3 (z", Message("$Include 'good.txt'\ny = twice(3)\nz = nosuch(y)\n"));
+            Assert.Contains("line 3:4", Message("$Include 'good.txt'\ny = twice(3)\nz = * y\n"));
+            Assert.Contains("line 2 (bad.lib, line 3)", Message("x = 1\n$Include 'bad.lib'\ny = 2\n"));
+        }
+        finally { Directory.Delete(folder, true); }
+    }
 }

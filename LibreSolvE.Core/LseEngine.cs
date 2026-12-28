@@ -67,6 +67,10 @@ public sealed class LseExecutionResult
     public IReadOnlyList<InputBinding> BoundInputs { get; set; } = Array.Empty<InputBinding>();
     /// <summary>What the user should know about the data behind the solution: approximate property data, states outside a correlation's range.</summary>
     public IReadOnlyList<string> Notes { get; set; } = Array.Empty<string>();
+    /// <summary>Set when an equation gives another value than an input box of the Diagram window.</summary>
+    public string? DiagramConflict => Notes.FirstOrDefault(n => n.StartsWith(OverruledInput, StringComparison.Ordinal));
+    internal const string OverruledInput = "The Diagram window has ";
+
     /// <summary>What a user must know to judge the solution: values that did not come from the equations, then <see cref="Notes"/>.</summary>
     public IEnumerable<string> Remarks => BoundInputs.GroupBy(b => b.Source)
         .Select(g => $"Not set by the equations: {string.Join(", ", g.Select(b => $"{b.Name} = {b.Display}"))} ({g.Key})").Concat(Notes);
@@ -141,7 +145,8 @@ public static partial class LseEngine
         var lexer = new EesLexer(inputStream);
         var tokenStream = new CommonTokenStream(lexer);
         var parser = new EesParser(tokenStream);
-        var errorListener = new BetterErrorListener();
+        var lines = SourceLines.Of(sourceText);
+        var errorListener = new BetterErrorListener(lines);
         parser.RemoveErrorListeners();
         lexer.RemoveErrorListeners();
         lexer.AddErrorListener(errorListener);
@@ -164,6 +169,8 @@ public static partial class LseEngine
             parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.LL;
             parseTree = parser.eesFile();
         }
+        if (lines != null)
+            foreach (var token in tokenStream.GetTokens().OfType<CommonToken>()) token.Line = lines.Own(token.Line);
         var astBuilder = new AstBuilderVisitor();
         var root = astBuilder.VisitEesFile(parseTree);
         if (root is not EesFileNode fileNode)
@@ -182,7 +189,10 @@ public static partial class LseEngine
 
     /// <summary>Evaluates the equations once at the solution and keeps what the property functions have to say about it.</summary>
     private static IReadOnlyList<string> NotesOf(StatementExecutor executor, VariableStore store)
-        => Properties.PropertyNotes.Collect(() => executor.EvaluateAt(store.GetAllVariableNames().ToDictionary(n => n, store.GetVariable, StringComparer.OrdinalIgnoreCase)));
+        => Properties.PropertyNotes.Collect(() => executor.EvaluateAt(store.GetAllVariableNames().ToDictionary(n => n, store.GetVariable, StringComparer.OrdinalIgnoreCase)))
+            .Concat(executor.DiagramInputs is not { } boxes || executor.InTableRun ? Array.Empty<string>()
+                : boxes.Numbers.Where(b => store.TryGetVariable(b.Key, out double used) && Math.Abs(used - b.Value) > 1e-6 * Math.Max(Math.Abs(used), Math.Abs(b.Value)))
+                    .Select(b => FormattableString.Invariant($"{LseExecutionResult.OverruledInput}{b.Value:G6} for {b.Key}, but the equations set it to {store.GetVariable(b.Key):G6}. Remove that equation, or put it between {{ }}, to use the input box."))).ToList();
 
     /// <summary>Solves a loaded document. <paramref name="path"/> resolves its relative $Include and lookup files.</summary>
     public static LseExecutionResult RunDocument(EesDocument doc, string path, LseRunOptions? options = null)

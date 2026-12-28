@@ -449,7 +449,8 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
             for (int i = 0; i < specs.Count; i++)
             {
                 if (i < rangePos) prefix.Add((ExpressionNode)Visit(specs[i].startExpr));
-                else if (i > rangePos) suffix.Add((ExpressionNode)Visit(specs[i].startExpr));
+                else if (i > rangePos) suffix.Add(specs[i].endExpr == null ? (ExpressionNode)Visit(specs[i].startExpr)
+                    : new IndexRangeNode((ExpressionNode)Visit(specs[i].startExpr), (ExpressionNode)Visit(specs[i].endExpr)));
             }
             return WithLine(new ArrayRangeNode(
                 context.baseName.Text,

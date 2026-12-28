@@ -36,6 +36,15 @@ public class ArrayAccessNode : ExpressionNode
     public override string ToString() => $"{BaseName}[{string.Join(", ", Indices)}]";
 }
 
+/// <summary>The second and further ranges in X[1..2,1..3].</summary>
+public class IndexRangeNode : ExpressionNode
+{
+    public ExpressionNode Start { get; }
+    public ExpressionNode End { get; }
+    public IndexRangeNode(ExpressionNode start, ExpressionNode end) => (Start, End) = (start, end);
+    public override string ToString() => $"{Start}..{End}";
+}
+
 public class ArrayRangeNode : ExpressionNode
 {
     public string BaseName { get; }
@@ -56,6 +65,26 @@ public class ArrayRangeNode : ExpressionNode
         End = end;
         PrefixIndices = prefixIndices ?? new List<ExpressionNode>();
         SuffixIndices = suffixIndices ?? new List<ExpressionNode>();
+    }
+
+    /// <summary>The elements in order: X[1..2,1..2] is X[1,1], X[1,2], X[2,1] and X[2,2].</summary>
+    public IEnumerable<string> ElementNames(System.Func<ExpressionNode, double> value)
+    {
+        int Whole(ExpressionNode e) => (int)System.Math.Round(value(e));
+        var chosen = new List<IEnumerable<int>>();
+        foreach (var p in PrefixIndices) chosen.Add(new[] { Whole(p) });
+        int first = Whole(Start), last = Whole(End);
+        chosen.Add(Enumerable.Range(first, System.Math.Max(0, last - first + 1)));
+        foreach (var s in SuffixIndices)
+            if (s is IndexRangeNode more) { int from = Whole(more.Start), to = Whole(more.End); chosen.Add(Enumerable.Range(from, System.Math.Max(0, to - from + 1))); }
+            else chosen.Add(new[] { Whole(s) });
+        IEnumerable<string> names = new[] { "" };
+        foreach (var indices in chosen)
+        {
+            var all = indices.ToList();
+            names = names.SelectMany(n => all.Select(i => (n.Length > 0 ? n + "," : "") + i.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToList();
+        }
+        return names.Select(n => $"{BaseName}[{n}]");
     }
 
     public string FormatElementName(IReadOnlyList<int> prefixVals, int rangeIdx, IReadOnlyList<int> suffixVals)

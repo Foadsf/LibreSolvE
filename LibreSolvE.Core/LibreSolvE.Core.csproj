@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\*.gz" />
+    <EmbeddedResource Include="External\helper\*.exe" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -23,6 +23,7 @@ public sealed partial class ModelScope
         _evaluator = new ExpressionEvaluatorVisitor(store, registry, null) { LookupTables = tables, BaseDirectory = folder };
         foreach (var f in model?.Functions ?? new()) _evaluator.UserFunctions[f.Name] = f;
         foreach (var p in model?.Procedures ?? new()) _evaluator.UserProcedures[p.Name] = p;
+        foreach (var (name, routine) in model?.Externals ?? new()) _evaluator.Externals[name] = routine;
     }
 
     /// <summary>A scope with everything the equations set to a constant, for directives that are carried out before the solution.</summary>

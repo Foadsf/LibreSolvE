@@ -28,17 +28,23 @@ public sealed class SerialLine : IDisposable
     /// <summary>The serial ports of this computer that are there now.</summary>
     public static IReadOnlyList<string> Names()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            using var map = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM");
-            return map?.GetValueNames().Select(n => map.GetValue(n) as string ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase).ToList() ?? new List<string>();
-        }
+        if (OperatingSystem.IsWindows()) return NamesOnWindows();
         if (OperatingSystem.IsMacOS()) return Directory.GetFiles("/dev", "cu.*").Order(StringComparer.Ordinal).ToList();
         // Linux lists 32 built-in ports whether they exist or not; the ones without hardware have the type 0.
         static bool IsReal(string name) => !File.Exists($"/sys/class/tty/{name}/type") || File.ReadAllText($"/sys/class/tty/{name}/type").Trim() != "0";
         return Directory.Exists("/sys/class/tty")
             ? Directory.GetFileSystemEntries("/sys/class/tty").Select(f => Path.GetFileName(f)!).Where(n => Directory.Exists($"/sys/class/tty/{n}/device") && IsReal(n)).Order(StringComparer.Ordinal).Select(n => "/dev/" + n).ToList()
             : new List<string>();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static List<string> NamesOnWindows()
+    {
+        using var map = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DEVICEMAP\SERIALCOMM");
+        var names = new List<string>();
+        foreach (string entry in map?.GetValueNames() ?? Array.Empty<string>()) if (map!.GetValue(entry) is string name) names.Add(name);
+        names.Sort(StringComparer.OrdinalIgnoreCase);
+        return names;
     }
 
     private static string Others() => Names() is { Count: > 0 } names ? $" There is {string.Join(", ", names)}." : " This computer has no serial port now.";

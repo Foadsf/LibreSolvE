@@ -138,7 +138,8 @@ directive        = "$" , letter , { letter } , { ? any char except newline ? } ;
 
 (* Preprocessor directives evaluated prior to parsing (preserving 1-based line numbers):
      $If / $IfNot / $Else / $EndIf (UnitSystem(...), ParametricTable, MinMax, Uncertainty, ...)
-     $Include path | $Include 'path' (text, .EES, .EEZ, .LIB; $USERLIB\\... for EES's libraries)
+     $Include path | $Include 'path' (text, .EES, .EEZ, .LIB, .DLL, .DLF, .DLP, .FDL; $USERLIB\\... for EES's libraries)
+     Array ranges X[1..N], X[2, 1..N], X[1..M, 1..N] (all elements, the last index first)
      Array literal list assignments: X[1..N] = [v1, v2, ...] [unit]
 *)
 

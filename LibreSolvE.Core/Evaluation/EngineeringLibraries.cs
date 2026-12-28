@@ -222,102 +222,29 @@ public static class EngineeringLibraries
         reg.RegisterFunction("Cmplx_DivIm", 4, 4, args => (args[1] * args[2] - args[0] * args[3]) / (args[2] * args[2] + args[3] * args[3]),
             "Complex", "Cmplx_DivIm(a, b, c, d)", "Imaginary part of (a+jb)/(c+jd)");
 
-        // --- GEN_EOS (Lee-Kesler 3-Parameter Corresponding-States EOS) ---
-        reg.RegisterFunction("COMPRESS", 3, 3, a => EesScientificDllParity.CompressLeeKesler(a[0], a[1], a[2]),
-            "Thermodynamics (EOS)", "COMPRESS(Tr, Pr, omega)", "Lee-Kesler compressibility factor Z");
-        reg.RegisterFunction("ENTHDEP", 3, 3, a => EesScientificDllParity.EnthDepLeeKesler(a[0], a[1], a[2]),
-            "Thermodynamics (EOS)", "ENTHDEP(Tr, Pr, omega)", "Lee-Kesler enthalpy departure (h*-h)/(R*Tc)");
-        reg.RegisterFunction("ENTRDEP", 3, 3, a => EesScientificDllParity.EntrDepLeeKesler(a[0], a[1], a[2]),
-            "Thermodynamics (EOS)", "ENTRDEP(Tr, Pr, omega)", "Lee-Kesler entropy departure (s*-s)/R");
-        reg.RegisterFunction("FUGCOEF", 3, 3, a => EesScientificDllParity.FugCoefLeeKesler(a[0], a[1], a[2]),
-            "Thermodynamics (EOS)", "FUGCOEF(Tr, Pr, omega)", "Lee-Kesler fugacity coefficient f/P");
-
-        // --- Peng-Robinson Cubic EOS ---
-        reg.RegisterFunction("A_PR", 4, 4, a => EesScientificDllParity.PengRobinsonAB(a[0], a[1], a[2], a[3]).A,
-            "Thermodynamics (EOS)", "A_PR(T, Tc, Pc, omega)", "Peng-Robinson attraction parameter a(T)");
-        reg.RegisterFunction("B_PR", 2, 2, a => EesScientificDllParity.PengRobinsonAB(a[0], a[0], a[1], 0.0).B,
-            "Thermodynamics (EOS)", "B_PR(Tc, Pc)", "Peng-Robinson co-volume parameter b");
-        reg.RegisterFunction("DADT_PR", 4, 4, a => EesScientificDllParity.PengRobinsonAB(a[0], a[1], a[2], a[3]).DaDt,
-            "Thermodynamics (EOS)", "DADT_PR(T, Tc, Pc, omega)", "Peng-Robinson derivative da/dT");
-        reg.RegisterFunction("DADT_MIX_PR", 6, 6, a => EesScientificDllParity.PengRobinsonDaDtMixBinary(a[0], a[1], a[2], a[3], a[4], a[5]),
-            "Thermodynamics (EOS)", "DADT_MIX_PR(y1, a1, a2, da1, da2, k12)", "Peng-Robinson binary mixture da_mix/dT");
-        reg.RegisterFunction("Z_G_PR", 2, 2, a => EesScientificDllParity.SolvePengRobinsonZ(a[0], a[1], false),
-            "Thermodynamics (EOS)", "Z_G_PR(A, B)", "Peng-Robinson vapor compressibility root Z_g");
-        reg.RegisterFunction("Z_L_PR", 2, 2, a => EesScientificDllParity.SolvePengRobinsonZ(a[0], a[1], true),
-            "Thermodynamics (EOS)", "Z_L_PR(A, B)", "Peng-Robinson liquid compressibility root Z_l");
-        reg.RegisterFunction("H_DEP_PR", 6, 6, a => EesScientificDllParity.PengRobinsonHDep(a[0], a[1], a[2], a[3], a[4], a[5]),
-            "Thermodynamics (EOS)", "H_DEP_PR(T, P, a, b, da_dT, Z)", "Peng-Robinson enthalpy departure [kJ/kmol]");
-        reg.RegisterFunction("S_DEP_PR", 6, 6, a => EesScientificDllParity.PengRobinsonSDep(a[0], a[1], a[2], a[3], a[4], a[5]),
-            "Thermodynamics (EOS)", "S_DEP_PR(T, P, a, b, da_dT, Z)", "Peng-Robinson entropy departure [kJ/kmol-K]");
-        reg.RegisterFunction("PHI_PR", 3, 3, a => EesScientificDllParity.PengRobinsonPhi(a[0], a[1], a[2]),
-            "Thermodynamics (EOS)", "PHI_PR(A, B, Z)", "Peng-Robinson pure fugacity coefficient");
-        reg.RegisterFunction("PHI_I_PR", 6, 6, a => EesScientificDllParity.PengRobinsonPhiComponent(a[0], a[1], a[2], a[3], a[4], a[5]),
-            "Thermodynamics (EOS)", "PHI_I_PR(Ai, Bi, Amix, Bmix, Z, sumYAij)", "Peng-Robinson component fugacity coefficient");
-
-        // --- Aqueous LiBr-H2O (LIBR & SSCLiBr) & LiCl-H2O (Absorption / Desiccants) ---
-        reg.RegisterFunction("H_LIBR", 2, 2, a => EesScientificDllParity.LiBrEnthalpy(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "H_LIBR(T, X)", "Aqueous LiBr enthalpy (ASHRAE/Patek-Klomfar)");
-        reg.RegisterFunction("T_LIBR", 2, 2, a => EesScientificDllParity.LiBrTemperature(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "T_LIBR(P, X)", "Aqueous LiBr saturation temperature");
-        reg.RegisterFunction("P_LIBR", 2, 2, a => EesScientificDllParity.LiBrPressure(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "P_LIBR(T, X)", "Aqueous LiBr equilibrium vapor pressure");
-        reg.RegisterFunction("X_LIBR", 2, 2, a => EesScientificDllParity.LiBrConcentration(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "X_LIBR(T, P)", "Aqueous LiBr equilibrium mass fraction");
-        reg.RegisterFunction("Q_LIBR", 2, 2, a => EesScientificDllParity.LiBrConcentration(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "Q_LIBR(T, P)", "Aqueous LiBr equilibrium mass fraction");
-        reg.RegisterFunction("V_LIBR", 2, 2, a => EesScientificDllParity.LiBrSpecificVolume(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "V_LIBR(T, X)", "Aqueous LiBr specific volume");
-        reg.RegisterFunction("VISC_LIBR", 2, 2, a => EesScientificDllParity.LiBrViscosity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "VISC_LIBR(T, X)", "Aqueous LiBr dynamic viscosity [Pa-s]");
-        reg.RegisterFunction("COND_LIBR", 2, 2, a => EesScientificDllParity.LiBrConductivity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "COND_LIBR(T, X)", "Aqueous LiBr thermal conductivity [W/m-K]");
-
-        reg.RegisterFunction("LiBrSSCT", 2, 2, a => EesScientificDllParity.LiBrTemperature(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCT(P, X)", "SSCLiBr saturation temperature");
-        reg.RegisterFunction("LiBrSSCX", 2, 2, a => EesScientificDllParity.LiBrConcentration(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCX(T, P)", "SSCLiBr equilibrium mass fraction");
-        reg.RegisterFunction("LiBrSSCh", 2, 2, a => EesScientificDllParity.LiBrEnthalpy(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCh(T, X)", "SSCLiBr specific enthalpy");
-        reg.RegisterFunction("LiBrSSCp", 2, 2, a => EesScientificDllParity.LiBrPressure(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCp(T, X)", "SSCLiBr vapor pressure");
-        reg.RegisterFunction("LiBrSSCs", 2, 2, a => EesScientificDllParity.LiBrEntropy(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCs(T, X)", "SSCLiBr specific entropy");
-        reg.RegisterFunction("LiBrSSCv", 2, 2, a => EesScientificDllParity.LiBrSpecificVolume(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCv(T, X)", "SSCLiBr specific volume");
-        reg.RegisterFunction("LiBrSSCTCryst", 1, 1, a => EesScientificDllParity.LiBrCrystallizationTemp(a[0], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCTCryst(X)", "SSCLiBr crystallization temperature");
-        reg.RegisterFunction("LiBrSSCCond", 2, 2, a => EesScientificDllParity.LiBrConductivity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCCond(T, X)", "SSCLiBr thermal conductivity [W/m-K]");
-        reg.RegisterFunction("LiBrSSCVisc", 2, 2, a => EesScientificDllParity.LiBrViscosity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCVisc(T, X)", "SSCLiBr dynamic viscosity [Pa-s]");
-        reg.RegisterFunction("LiBrSSCCp", 2, 2, a => EesScientificDllParity.LiBrCp(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCCp(T, X)", "SSCLiBr specific heat capacity");
-        reg.RegisterFunction("LiBrSSCActCoef", 2, 2, a => EesScientificDllParity.LiBrActivityCoeff(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "LiBrSSCActCoef(T, X)", "SSCLiBr water activity coefficient");
-
-        reg.RegisterFunction("P_LiCl", 2, 2, a => EesScientificDllParity.LiClPressure(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "P_LiCl(T, X)", "Aqueous LiCl vapor pressure (Conde 2004)");
-        reg.RegisterFunction("T_LiCl", 2, 2, a => EesScientificDllParity.LiClTemperature(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "T_LiCl(P, X)", "Aqueous LiCl saturation temperature");
-        reg.RegisterFunction("H_LiCl", 2, 2, a => EesScientificDllParity.LiClEnthalpy(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "H_LiCl(T, X)", "Aqueous LiCl enthalpy");
-        reg.RegisterFunction("Cp_LiCl", 2, 2, a => EesScientificDllParity.LiClCp(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "Cp_LiCl(T, X)", "Aqueous LiCl specific heat");
-        reg.RegisterFunction("Rho_LiCl", 2, 2, a => EesScientificDllParity.LiClDensity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "Rho_LiCl(T, X)", "Aqueous LiCl density");
-        reg.RegisterFunction("Visc_LiCl", 2, 2, a => EesScientificDllParity.LiClViscosity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "Visc_LiCl(T, X)", "Aqueous LiCl viscosity [Pa-s]");
-        reg.RegisterFunction("Cond_LiCl", 2, 2, a => EesScientificDllParity.LiClConductivity(a[0], a[1], reg.UnitSystem),
-            "Absorption / Brines", "Cond_LiCl(T, X)", "Aqueous LiCl thermal conductivity [W/m-K]");
+        // --- EES's libraries Gen_EOS and Peng_Robinson ---
+        const string Eos = "Thermodynamics (EOS)";
+        double W(double[] a) => a.Length > 2 ? a[2] : 0.1;
+        reg.RegisterFunction("COMPRESS", 2, 3, a => CubicEquations.Compressibility(a[0], a[1], W(a)), Eos, "COMPRESS(Tr, Pr [,w])", "Compressibility factor, equation of Soave");
+        reg.RegisterFunction("ENTHDEP", 2, 3, a => CubicEquations.EnthalpyDeparture(a[0], a[1], W(a)), Eos, "ENTHDEP(Tr, Pr [,w])", "Enthalpy departure (h_ig - h)/(R Tc), equation of Soave");
+        reg.RegisterFunction("ENTRDEP", 2, 3, a => CubicEquations.EntropyDeparture(a[0], a[1], W(a)), Eos, "ENTRDEP(Tr, Pr [,w])", "Entropy departure (s_ig - s)/R, equation of Soave");
+        reg.RegisterFunction("FUGCOEF", 2, 3, a => CubicEquations.FugacityCoefficient(a[0], a[1], W(a)), Eos, "FUGCOEF(Tr, Pr [,w])", "Fugacity coefficient, equation of Soave");
+        reg.RegisterFunction("Z_G_PR", 2, 2, a => CubicEquations.PengRobinsonZ(a[0], a[1], vapor: true), Eos, "Z_G_PR(A, B)", "Compressibility factor of the vapour, Peng-Robinson");
+        reg.RegisterFunction("Z_L_PR", 2, 2, a => CubicEquations.PengRobinsonZ(a[0], a[1], vapor: false), Eos, "Z_L_PR(A, B)", "Compressibility factor of the liquid, Peng-Robinson");
+        reg.RegisterFunction("H_DEP_PR", 4, 4, a => CubicEquations.PengRobinsonEnthalpyDeparture(a[0], a[1], a[2], a[3]), Eos, "H_DEP_PR(Tr, w, Z, B)", "Enthalpy departure (h_ig - h)/(R Tc), Peng-Robinson");
+        reg.RegisterFunction("S_DEP_PR", 4, 4, a => CubicEquations.PengRobinsonEntropyDeparture(a[0], a[1], a[2], a[3]), Eos, "S_DEP_PR(Tr, w, Z, B)", "Entropy departure (s_ig - s)/R, Peng-Robinson");
+        reg.RegisterFunction("PHI_PR", 3, 3, a => CubicEquations.PengRobinsonFugacity(a[0], a[1], a[2]), Eos, "PHI_PR(Z, A, B)", "Fugacity coefficient, Peng-Robinson");
+        reg.RegisterFunction("PHI_I_PR", 7, -1, CubicEquations.PengRobinsonPartialFugacity, Eos, "PHI_I_PR(N, i, Z, y[1..N], A[1..N], B[1..N], k[1..N,1..N])", "Fugacity coefficient of component i of a mixture, Peng-Robinson");
+        reg.RegisterFunction("DADT_MIX_PR", 7, -1, CubicEquations.PengRobinsonDaDt, Eos, "DADT_MIX_PR(N, T, Tc[1..N], Pc[1..N], w[1..N], y[1..N], k[1..N,1..N])", "da/dT of a mixture [Pa-m^6/kmol^2-K], Peng-Robinson");
 
         // --- 3D Radiation View Factors (Howell Analytical + Monte Carlo) ---
-        reg.RegisterFunction("F3D_1", 3, 3, a => EesScientificDllParity.F3D_1(a[0], a[1], a[2]),
+        reg.RegisterFunction("F3D_1", 3, 3, a => ViewFactors.F3D_1(a[0], a[1], a[2]),
             "Radiation", "F3D_1(a, b, c)", "Parallel directly opposed rectangles a x b separated by c");
-        reg.RegisterFunction("F3D_2", 3, 3, a => EesScientificDllParity.F3D_2(a[0], a[1], a[2]),
+        reg.RegisterFunction("F3D_2", 3, 3, a => ViewFactors.F3D_2(a[0], a[1], a[2]),
             "Radiation", "F3D_2(a, b, c)", "Rectangle of height a to a perpendicular one of height b, common edge c");
-        reg.RegisterFunction("F3D_3", 3, 3, a => EesScientificDllParity.F3D_3(a[0], a[1], a[2]),
+        reg.RegisterFunction("F3D_3", 3, 3, a => ViewFactors.F3D_3(a[0], a[1], a[2]),
             "Radiation", "F3D_3(r1, r2, h)", "Parallel coaxial circular disks");
-        reg.RegisterFunction("F3D_4", 3, 3, a => EesScientificDllParity.F3D_4(a[0], a[1], a[2]),
+        reg.RegisterFunction("F3D_4", 3, 3, a => ViewFactors.F3D_4(a[0], a[1], a[2]),
             "Radiation", "F3D_4(r_1, r_2, w)", "Inner to outer coaxial cylinder of length w");
 
         // --- Heat Transfer Handbook: Fins, Conduction Shape Factors, Transient Conduction ---

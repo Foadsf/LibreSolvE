@@ -63,7 +63,7 @@ public partial class ExpressionEvaluatorVisitor
             CompileAll(f.Arguments);
             return new ProcedureOutput(this, output.Proc, f.Arguments, output.OutputIndex);
         }
-        if (SyntheticArrayProcCalls.ContainsKey(name)) return null;
+        if (SyntheticArrayProcCalls.ContainsKey(name) || Externals.ContainsKey(name)) return null;
         if (UserFunctions.TryGetValue(name, out var own))
         {
             if (TakenFirst.Contains(name)) return null;

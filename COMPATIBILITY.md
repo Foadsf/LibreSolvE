@@ -59,6 +59,10 @@ Two equations on one line need a separator between them: `;`, a comment or a new
 - `SUBPROGRAM` and `MODULE` bodies are equations like those of the main program: loops, arrays,
   integrals, texts and further calls work in them. A `$UnitSystem` that differs from the main
   program's is an error there; `FUNCTION` and `PROCEDURE` may have their own.
+- A `FUNCTION` or `PROCEDURE` can call a `SUBPROGRAM` or `MODULE`: its equations are then solved
+  each time the call is reached. `$Common` works in all four, and `TableRun#` and `Loop#` are known everywhere.
+- Line numbers in messages are those of your own text. An error inside an included file gives the line of the `$Include`,
+  the file and the line in it.
 - The limits of `DUPLICATE` must be known before solving, as in EES. `$DoLast` is the way around it.
 
 ---
@@ -122,8 +126,19 @@ A path on a Windows drive, or in a folder that does not exist, is taken next to 
 **Macros.** `lse macro file.emf [model]`, or File > Play Macro in the apps, plays an EES macro:
 opening and saving, solving, tables, Min/Max, uncertainty, lookup tables, plots, property plots,
 `REPEAT`/`UNTIL`, `IF`, `GOTO`, the clipboard, `EXCEL.` on `.xlsx` files and `WORD.` on `.docx` files. A macro starts a
-program only after you agree (`--allow-run` on the command line). Printing, MATLAB, the serial
-port and Diagram window controls are not supported, and the macro says so.
+program only after you agree (`--allow-run` on the command line). `Print` commands print, or write a PDF.
+The serial port commands work on a real port. MATLAB commands run in [GNU Octave](https://octave.org) or
+[OctaLab](https://github.com/Foadsf/octalab) on this computer, and MATLAB itself is not needed.
+
+**External functions and procedures.** EES models can call compiled routines in `.DLL`, `.DLF`, `.DLP` and `.FDL`
+files, and most of those are 32-bit Windows programs, which no 64-bit program can load. LibreSolvE runs them in a small
+separate program: directly on Windows, and with [Wine](https://www.winehq.org) on Linux and macOS (for 32-bit files, a Wine
+that runs 32-bit programs). `$Include 'my.dll'` makes the routines of a file known; files beside an included library, in the
+`Userlib` folder next to the model, or in `LSE_USERLIB_DIR` are found by name. `lse dll my.dll` lists what is in a file. The units
+that a routine states for its arguments and results take part in the unit check. A routine that fails or crashes stops the
+calculation with its message, not the app. A call takes about 1 ms. A DLL is a
+program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, and `LSE_WINEPREFIX`
+another Wine folder; without it LibreSolvE uses a folder of its own.
 
 ---
 
@@ -133,7 +148,7 @@ LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart b
 
 - **Binary `.EES` (v10/v11 plain CP1252 and v12+ RTF Equations Window)**: Automatically detects the 16-byte Delphi `ShortString[15]` version header (`X12.196`, `X11.926`, etc.), decodes the `uint32 LE` RTF or CP1252 Equations Window payload, extracts implicit unit-system defaults (including Deg/Rad angle mode) and 338-byte binary Variable Info records (Guesses, Lower/Upper Bounds, Display Units) plus embedded Table titles from the binary tail, and preserves the original 16-byte header, trailing F-Chart metadata tags (`{$NC$...}`, `{$PX$...}`, `{$ST$...}`), and binary workspace tail (plots, tables, diagrams) byte-for-byte on save.
 - **Compressed `.EEZ` (PKZIP)**: Transparently extracts and re-compresses the inner binary `.EES` entry while preserving its original archive member name and binary workspace tail.
-- **Built-in `#` Physical Constants, NASA/JANAF, Binary Mixtures & Real-EES Syntax**: Supports `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, `c#`, `h#`, `k#`, `VM#`, `N_A#`, `e#`, `F#`) honoring active `$UnitSystem`, real EES identifier characters (`\`, internal `&`, superscript `|` such as `g|o_CO2` and `DELTAG|o_1`, `%`, `@`, `?`, `!`), trailing-dot floats (`1.`, `10.`), parenthesized compound units in `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments (`X[1..N] = [v1, v2, ...]`), `$Common` and string parameters (`S$`) in `FUNCTION`/`PROCEDURE`, `$Load NASA` / `CALL nasa(S$, T : cp, h, s)`, binary absorption mixtures `NH3H2O` (Ziegler & Trepp 1984 with the coefficients of Ibrahim & Klein 1993, incl. `MassFraction` and `CALL NH3H2O`) and `LiBrH2O` (ASHRAE), and EES's string functions (`Concat$`, `SubString$`, `LowerCase$`, `UpperCase$`, `String$`, `StringLen`, `StringPos`, `StringVal`, `UnitSystem$`).
+- **Built-in `#` Physical Constants, NASA/JANAF, Binary Mixtures & Real-EES Syntax**: Supports `#` physical constants (`Po#`, `g#`, `R#`, `sigma#`, `T_o#`, `c#`, `h#`, `k#`, `VM#`, `N_A#`, `e#`, `F#`) honoring active `$UnitSystem`, real EES identifier characters (`\`, internal `&`, superscript `|` such as `g|o_CO2` and `DELTAG|o_1`, `%`, `@`, `?`, `!`), trailing-dot floats (`1.`, `10.`), parenthesized compound units in `Convert((ft^3/lb_m)*(psia), Btu/lb_m)`, array literal list assignments (`X[1..N] = [v1, v2, ...]`), `$Common` and string parameters (`S$`) in `FUNCTION`/`PROCEDURE`, `$Load NASA` / `CALL nasa(S$, T : cp, h, s)`, binary absorption mixtures `NH3H2O` (Ziegler & Trepp 1984 with the coefficients of Ibrahim & Klein 1993, incl. `MassFraction` and `CALL NH3H2O`) and `LiBrH2O` (ASHRAE 1989), and EES's string functions (`Concat$`, `SubString$`, `LowerCase$`, `UpperCase$`, `String$`, `StringLen`, `StringPos`, `StringVal`, `UnitSystem$`).
 
 ---
 
@@ -206,14 +221,25 @@ space dimensions in two ways, which share the sparse Newton solver and the stiff
 | 136 real fluids and mixtures | Helmholtz equations of state from CoolProp 8.0.0; IAPWS-95 for water |
 | 107 liquids and brines | CoolProp's incompressible correlations |
 | 2041 ideal gases | NASA Glenn polynomials, with enthalpies of formation |
-| Moist air, LiBr-water, ammonia-water | ASHRAE; Patek and Klomfar |
+| Moist air | ASHRAE |
+| LiBr-water, 40 to 75 % | ASHRAE 1989 (P, T, h), Lee et al. (viscosity), DiGuilio et al. (conductivity) |
+| Ammonia-water | Ziegler and Trepp, with the coefficients of Ibrahim and Klein |
 | Solids | Handbook values |
 
 - As in EES, a chemical formula is the ideal gas and a spelled-out name the real fluid:
   `N2` against `Nitrogen`. Reference states follow EES's documentation.
 - Any two independent properties fix the state. `$UnitSystem` selects SI or English units,
   mass or molar basis.
+- An unknown temperature, pressure or quality without a guess starts at an ordinary state (300 K, 1 atm, 0.5) where the
+  default guess of 1 would leave a property function without a value.
 - A property without data for the substance is an error, not an estimate.
+- The routines that EES takes from its own DLLs are built in, with EES's arguments: `PWF`, `NH3H2O`, `NASA`, the library Gen_EOS
+  (`Compress`, `EnthDep`, `EntrDep`, `FugCoef`), the library Peng_Robinson (`AB_PR`, `Z_G_PR`, `H_dep_PR`, `phi_i_PR` and the others)
+  and the library LIBR (`P_LiBr('SI', T, X)`, `Q_LiBr` and the others). A test compares them with the DLLs of an EES installation.
+  They agree to 0.04 %, which is EES's rounding of constants. The exception is ammonia-water with two phases: the
+  composition of the phases differs by up to 0.006, and by more near ammonia's critical point, because the equilibrium in EES's
+  procedure does not follow from its own Gibbs energy. `$Include 'nh3h2o.dlp'` gives EES's numbers.
+- `NASA` and `NH3H2O` use K, bar, kJ/kmol and kJ/kg whatever `$UnitSystem` says, as in EES.
 
 ---
 
@@ -226,11 +252,11 @@ gets worse. A verdict is only about F2; stored Parametric Tables are compared se
 
 | Files | Result | Reason |
 |---|---|---|
-| 72 | Every variable agrees | |
-| 18 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water vapour (`Absorp.ees`: EES's vapour enthalpy is about 5 kJ/kg above the published formula, while its entropy and volume agree with it), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
+| 79 | Every variable agrees | |
+| 20 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
 | 25 | Not solved with F2 | 17 need a Parametric Table (F3), 4 need Min/Max (F4), 3 take an input from Excel, `$Input` or a table of texts, 1 needs EES's compact heat exchanger library |
-| 22 | Nothing to compare | The file holds no solution |
-| 6 | Saved values are not a solution | They do not satisfy the file's own equations |
+| 15 | Nothing to compare | The file holds no solution |
+| 4 | Saved values are not a solution | They do not satisfy the file's own equations |
 
 The four Min/Max examples were checked against known answers: the shooting problem gives
 y'(0) = 11.95236 (exact), the rotating disk 0.5102 and -0.6159 (White), and the regression
@@ -244,15 +270,13 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 
 **Not supported**
 
-- Diagram windows are kept in the file but not drawn. Their inputs are read.
-- Tables and plots that a macro or an edit changes are not written back into a saved `.EES` file, and `.LKT` files are read but not written.
-- External DLLs (`.DLL`, `.DLF`, `.DLP`): they are 32-bit Windows programs. The signatures of EES's own DLL routines (`H_LIBR('SI', T, X)`, `COMPRESS`, `AB_PR` and others) are missing.
+- `.LKT` lookup files are read and written; `.PAR`, `.LKT64` and `.PAR64` files are not.
 - Viscosity and conductivity of ammonia-water.
 - The window app does not work with screen readers on Linux, a limit of Avalonia 11.
 
-Of the 6,449 runs of the 47 stored Parametric Tables, 6,324 solve; most of the others need a library
-(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 21,518 of the
-26,934 computed cells equal the stored ones. The others are mostly in tables that EES filled in several loops over
+Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the others need a library
+(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,289 of the
+27,333 computed cells equal the stored ones. The others are mostly in tables that EES filled in several loops over
 the engine and compressor cycles, use random numbers (`Beer.EES`, `curvefit.ees`), were stored with other
 equations (`DFQ_1.ees`, `DualAxes.EES`), or lie on another solution branch (`nozzle.EES`).
 

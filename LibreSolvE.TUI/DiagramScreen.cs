@@ -218,6 +218,7 @@ internal sealed partial class WorkbenchWindow
                 ShowResult(result);
                 Draw();
                 if (!result.Succeeded) MessageBox.ErrorQuery("Not solved", Wrap(result.FailureMessage ?? "", 70), "OK");
+                else if (result.DiagramConflict is { } conflict) MessageBox.Query("Diagram", Wrap(conflict, 70), "OK");
                 else foot.Text = $" Solved in {result.ElapsedMs:F0} ms";
             });
         }

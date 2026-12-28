@@ -488,6 +488,7 @@ public sealed class TarjanBlockSolver
                 g = g == 0.0 ? 0.5 : g * 1.15;
             x[j] = ClampToBounds(blockVars[j], g);
         }
+        StartFromPossibleStates(blockEqs, varIndex, x);
 
         // If user explicitly requested Nelder-Mead, honor it (for small blocks)
         if (_settings.SolverType == SolverType.NelderMead && n <= 30)
@@ -1235,6 +1236,52 @@ public sealed class TarjanBlockSolver
         }
         return 1.0;
     }
+
+    /// <summary>
+    /// A fluid has no properties at the default guess of 1 K, so an equation with such a call has no value there and gives no direction
+    /// to go. Where that happens, the unknown temperatures, pressures and qualities in the call start at an ordinary state instead.
+    /// Guesses given by the user stay.
+    /// </summary>
+    private void StartFromPossibleStates(IReadOnlyList<EquationNode> eqs, Dictionary<string, int> varIndex, Vector<double> x)
+    {
+        if (!eqs.Any(e => HasPropertyCall(e.LeftHandSide) || HasPropertyCall(e.RightHandSide))) return;
+        foreach (var (name, j) in varIndex) _store.SetSolvedVariable(name, x[j]);
+        foreach (var eq in eqs)
+        {
+            if (!HasPropertyCall(eq.LeftHandSide) && !HasPropertyCall(eq.RightHandSide)) continue;
+            double now;
+            try { now = EvalResidual(eq); }
+            catch (Exception caught) when (caught is not OperationCanceledException) { now = double.NaN; }
+            if (double.IsFinite(now)) continue;
+            foreach (var argument in PropertyArguments(eq.LeftHandSide).Concat(PropertyArguments(eq.RightHandSide)))
+            {
+                if (argument.Value is not (VariableNode or ArrayAccessNode)) continue;
+                string name = argument.Value is ArrayAccessNode a ? _evaluator.ResolveArrayName(a) : ((VariableNode)argument.Value).Name;
+                if (!varIndex.TryGetValue(name, out int j) || GetInitialGuess(name) != 1.0 || _settings.HasGuessValue(name) || _store.HasGuessValue(name)) continue;
+                double? start = argument.Name.ToUpperInvariant() switch
+                {
+                    "T" or "B" or "D" => Properties.ThermophysicalProperties.FromKelvin(300, _store.UnitSystem),
+                    "P" => Properties.ThermophysicalProperties.FromPa(101325, _store.UnitSystem),
+                    "X" or "R" => 0.5,
+                    "W" => 0.01,
+                    _ => null
+                };
+                if (start is { } value) _store.SetSolvedVariable(name, x[j] = ClampToBounds(name, value));
+            }
+        }
+    }
+
+    private static bool HasPropertyCall(ExpressionNode node) => PropertyArguments(node).Any();
+
+    private static IEnumerable<NamedArgNode> PropertyArguments(ExpressionNode node) => node switch
+    {
+        FunctionCallNode f => (Properties.ThermophysicalProperties.IsPropertyFunction(f.FunctionName) ? f.Arguments.OfType<NamedArgNode>() : Enumerable.Empty<NamedArgNode>())
+            .Concat(f.Arguments.SelectMany(PropertyArguments)),
+        NamedArgNode n => PropertyArguments(n.Value),
+        BinaryOperationNode b => PropertyArguments(b.Left).Concat(PropertyArguments(b.Right)),
+        UnaryOperationNode u => PropertyArguments(u.Operand),
+        _ => Enumerable.Empty<NamedArgNode>()
+    };
 
     private double ClampToBounds(string varName, double value)
     {

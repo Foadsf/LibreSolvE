@@ -154,6 +154,18 @@ public sealed class DiagramTests : IDisposable
     }
 
     [Fact]
+    public void An_equation_that_overrules_an_input_box_is_reported()
+    {
+        var session = Drawn("x = 3\nk = 2\nname$ = 'n'\ny = k*x");
+        session.SetControl("x", "7");
+        Assert.True(session.Solve().Succeeded, session.Solution?.FailureMessage);
+        Assert.StartsWith("The Diagram window has 7 for x, but the equations set it to 3.", session.Solution!.DiagramConflict);
+        session.SetControl("x", "3");
+        Assert.True(session.Solve().Succeeded, session.Solution?.FailureMessage);
+        Assert.Null(session.Solution!.DiagramConflict);
+    }
+
+    [Fact]
     public void Inputs_are_saved_and_loaded()
     {
         var session = Drawn();
@@ -214,4 +226,21 @@ public sealed class DiagramTests : IDisposable
         Assert.InRange(before.Zip(after).Count(p => p.First != p.Second), 1, 20);
         Assert.Contains("P[1] = 1001", string.Join("\n", new ModelSession(EesBinaryCodec.ReadFile(path), path).DescribeDiagram(0)));
     }
+
+    [Theory]
+    [InlineData("y = a-(b-c)", "(b")]
+    [InlineData("y = a/(b*c)", "(b")]
+    [InlineData("y = (a+b)^2", "(a")]
+    [InlineData("y = (-a)^2", "(-a")]
+    [InlineData("y = a*(-b)", "(-b")]
+    public void Formatted_equations_keep_the_brackets_they_need(string equation, string bracket)
+    {
+        var root = LibreSolvE.Core.LseEngine.ParseToAst(equation);
+        Assert.Contains(bracket, LibreSolvE.Core.Analysis.FormattedEquationRenderer.RenderUnicode(root).Single().Replace(" ", ""));
+    }
+
+    [Theory]
+    [InlineData("T_1 [C]", "T1 [C]")]
+    [InlineData("P_in[1] [kPa]", "Pin,1 [kPa]")]
+    public void A_unit_in_brackets_after_a_subscript_keeps_its_bracket(string marked, string plain) => Assert.Equal(plain, PlotMarkup.Plain(marked).Replace("_", ""));
 }

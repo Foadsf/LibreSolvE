@@ -183,7 +183,7 @@ public sealed class SessionAndMacroTests : IDisposable
     [InlineData("x=nowhere+1", "nowhere")]
     [InlineData("Solve", "Underspecified")]
     [InlineData("Run 'calc.exe'", "not allowed")]
-    [InlineData("MATLAB.Show", "not supported")]
+    [InlineData("MATLAB.Show", "is not a command")]
     public void Macro_SaysWhatIsWrong(string macro, string message)
     {
         var runner = new MacroRunner(Session("y=x^2"));
@@ -370,5 +370,16 @@ public sealed class SessionAndMacroTests : IDisposable
         Assert.True(session.Solve().Succeeded);
         Assert.Empty(session.Messages);
         Assert.Contains(session.Plots, p => p.Name == plot && p.Data.Series.Any(s => s.Name.Length > 0));
+    }
+
+    [Fact]
+    public void Functions_know_the_run_of_the_table()
+    {
+        string model = "FUNCTION f(x)\nf := x + 10*TableRun#\nEND\ny = f(x)\n";
+        var table = new EesParametricTable { Name = "T" };
+        table.Columns.AddRange(new[] { "x", "y" });
+        for (int r = 0; r < 3; r++) { table.Rows.Add(new[] { 1.0, double.NaN }); table.IsInput.Add(new[] { true, false }); table.Text.Add(new string?[2]); }
+        var result = ParametricTableSolver.Solve(EesBinaryCodec.ReadBytes(System.Text.Encoding.UTF8.GetBytes(model)), "model.ees", table);
+        Assert.Equal(new double[] { 11, 21, 31 }, result.Rows.Select(r => Math.Round(r["y"], 9)));
     }
 }

@@ -30,13 +30,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install what macros connect to (GNU Octave, OctaLab, a virtual serial cable)
+      - name: Install what macros connect to (GNU Octave, OctaLab, a virtual serial cable) and what Windows DLLs need (Wine, a compiler for Windows)
         run: |
+          sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends octave socat
+          sudo apt-get install -y -qq --no-install-recommends octave socat wine wine32:i386 wine64 gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
           git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/Foadsf/octalab "$RUNNER_TEMP/octalab"
       - name: Run full EES conformance & feature test suite
         env:
+          LSE_TEST_DLL: 1
           LSE_TEST_OCTAVE: octave-cli
           LSE_TEST_OCTALAB: ${{ runner.temp }}/octalab
         run: dotnet test LibreSolvE.Conformance/LibreSolvE.Conformance.csproj -c Release --nologo

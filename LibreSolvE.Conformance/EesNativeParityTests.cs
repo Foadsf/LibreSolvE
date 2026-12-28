@@ -533,64 +533,81 @@ cp_pg = Cp(PG, T=300, C=30)
         Assert.InRange(res.Store.GetVariable("cp_pg"), 89.0, 92.0);       // kJ/kmol-K of the solution
     }
 
+    /// <summary>The values that the manuals of EES's libraries give, and exact view factors.</summary>
     [Fact]
-    public void EesDllParity_GenEosPengRobinsonLiBrLiClAndViewFactors_AllAccurate()
+    public void Equations_of_state_lithium_bromide_and_view_factors()
     {
-        string code = @"
+        string code = """
 $UnitSystem SI C kPa kJ mass
-{ GEN_EOS Lee-Kesler }
-Z_id = COMPRESS(1.5, 0.001, 0.2)
-Z_real = COMPRESS(1.1, 1.5, 0.224)
-h_dep_lk = ENTHDEP(1.1, 1.5, 0.224)
-s_dep_lk = ENTRDEP(1.1, 1.5, 0.224)
-phi_lk = FUGCOEF(1.1, 1.5, 0.224)
+Z = COMPRESS(1.2, 1.5, 0.1)
+dh = ENTHDEP(1.2, 1.5)
+CALL AB_PR(0.85, 0.5, 0.05 : A, B)
+Z_g = Z_G_PR(A, B)
+Z_l = Z_L_PR(A, B)
+DELTAh = H_DEP_PR(0.85, 0.05, Z_g, B)*8.314*190.6
+DELTAs = S_DEP_PR(0.85, 0.05, Z_g, B)*8.314
+phi = PHI_PR(Z_g, A, B)
 
-{ Peng-Robinson EOS }
-CALL AB_PR(350, 304.13, 7377300, 0.224 : a_pr, b_pr, dadt_pr)
-CALL AB_MIX_PR(0.5, a_pr, a_pr, b_pr, b_pr, 0.0 : am_pr, bm_pr)
-Z_g = Z_G_PR(0.15, 0.04)
-Z_l = Z_L_PR(0.15, 0.04)
-phi_p = PHI_PR(0.15, 0.04, Z_g)
+P_lb = P_LIBR('SI', 80, 55)
+T_lb = T_LIBR('SI', P_lb, 55)
+X_lb = X_LIBR('SI', 80, P_lb)
+h_lb = H_LIBR('SI', 80, 55)
+CALL Q_LiBr('SI', h_lb + 40, P_lb, 55 : Q_fl, T_fl, X_fl, hl_fl, hv_fl)
+P_fluid = Pressure(LiBrH2O, T=80, x=0.55)
 
-{ Aqueous LiBr / SSCLiBr / LiCl }
-P_lb = P_LIBR(80, 0.55)
-T_lb = T_LIBR(P_lb, 0.55)
-X_lb = X_LIBR(80, P_lb)
-h_lb = H_LIBR(80, 0.55)
-T_cryst = LiBrSSCTCryst(0.62)
-CALL LiBrSSCflash(h_lb + 40, P_lb * 0.5, 0.55 : T_fl, Q_fl, X_fl, hl_fl, hv_fl)
-P_lc = P_LiCl(40, 0.30)
-T_lc = T_LiCl(P_lc, 0.30)
-
-{ 3D Radiation View Factors (analytical) }
 F1_an = F3D_1(2, 2, 1)
 F2_an = F3D_2(1, 2, 3)
 F2_back = F3D_2(2, 1, 3)
 F3_an = F3D_3(1, 1, 1)
 F4_an = F3D_4(1, 2, 3)
-";
+""";
         var res = LseEngine.Run(code);
         Assert.True(res.Succeeded, res.FailureMessage);
         var st = res.Store!;
-        Assert.InRange(st.GetVariable("Z_id"), 0.995, 1.005);
-        Assert.InRange(st.GetVariable("Z_real"), 0.45, 0.85);
-        Assert.True(st.GetVariable("h_dep_lk") > 0.5);
-        Assert.True(st.GetVariable("s_dep_lk") > 0.2);
-        Assert.InRange(st.GetVariable("phi_lk"), 0.5, 0.95);
-        Assert.Equal(st.GetVariable("a_pr"), st.GetVariable("am_pr"), 6);
-        Assert.InRange(st.GetVariable("Z_g"), 0.80, 0.96);
-        Assert.InRange(st.GetVariable("phi_p"), 0.80, 1.0);
-        // LiBr round-trip T -> P -> T and T,P -> X
-        Assert.Equal(80.0, st.GetVariable("T_lb"), 3);
-        Assert.Equal(0.55, st.GetVariable("X_lb"), 3);
-        Assert.InRange(st.GetVariable("T_cryst"), 25.0, 50.0);
-        Assert.InRange(st.GetVariable("Q_fl"), 0.001, 0.25);
-        Assert.Equal(40.0, st.GetVariable("T_lc"), 2);
+        Assert.Equal(0.6957, st.GetVariable("Z"), 4);
+        Assert.Equal(1.462, st.GetVariable("dh"), 3);
+        Assert.Equal(0.3391, st.GetVariable("A"), 4);
+        Assert.Equal(0.04576, st.GetVariable("B"), 5);
+        Assert.Equal(0.5748, st.GetVariable("Z_g"), 4);
+        Assert.Equal(0.07656, st.GetVariable("Z_l"), 5);
+        Assert.Equal(1608, st.GetVariable("DELTAh"), 0.5);
+        Assert.Equal(7.126, st.GetVariable("DELTAs"), 0.001);
+        Assert.Equal(0.714, st.GetVariable("phi"), 3);
+        Assert.Equal(80.0, st.GetVariable("T_lb"), 6);
+        Assert.Equal(55.0, st.GetVariable("X_lb"), 6);
+        Assert.Equal(st.GetVariable("P_lb"), st.GetVariable("P_fluid"), 6);
+        double q = st.GetVariable("Q_fl") / 100;
+        Assert.InRange(q, 0.001, 0.1);
+        Assert.Equal(st.GetVariable("h_lb") + 40, (1 - q) * st.GetVariable("hl_fl") + q * st.GetVariable("hv_fl"), 6);
+        Assert.Equal(55, (1 - q) * st.GetVariable("X_fl"), 6);
         Assert.InRange(st.GetVariable("F1_an"), 0.4152, 0.4153);              // two 2 x 2 squares, 1 apart
         Assert.Equal(0.318997, st.GetVariable("F2_an"), 5);             // these two as computed by EES's own View Factors library
         Assert.Equal(0.771519, st.GetVariable("F4_an"), 5);
         Assert.Equal(1 * st.GetVariable("F2_an"), 2 * st.GetVariable("F2_back"), 9);     // reciprocity
         Assert.Equal((3 - Math.Sqrt(5)) / 2, st.GetVariable("F3_an"), 9);
+    }
+
+    [Fact]
+    public void Ranges_over_rows_columns_and_whole_tables()
+    {
+        var res = LseEngine.Run("""
+FUNCTION Second(x[1..3])
+  Second := x[2]
+END
+Duplicate i=1,2
+ Duplicate j=1,3
+  A[i,j] = 10*i + j
+ End
+End
+row = SUM(A[2,1..3])
+column = SUM(A[1..2,3])
+all = SUM(A[1..2,1..3])
+part = MAX(A[1,1..2])
+middle = Second(A[2,1..3])
+B[1..2,1..3] = A[1..2,1..3]
+""");
+        Assert.True(res.Succeeded, res.FailureMessage);
+        Assert.Equal(new double[] { 66, 36, 102, 12, 22, 23 }, new[] { "row", "column", "all", "part", "middle", "B[2,3]" }.Select(res.Store!.GetVariable));
     }
 
     [Fact]
@@ -835,4 +852,55 @@ cp_pg = Cp(PG, T=20, C=30)
         Assert.InRange(st.GetVariable("cp_pg"), 3.0, 4.2);
     }
 
+    [Fact]
+    public void A_procedure_can_call_a_subprogram()
+    {
+        var run = LseRunner.Run("""
+            SUBPROGRAM Inner(a, x[1..2] : y, z)
+            $COMMON k
+            y^2 + z = a*k + x[1]
+            y - z = x[2]
+            END
+            PROCEDURE P(a : y, z, s)
+            $COMMON k
+            q[1] = 1
+            q[2] = 2
+            y = 3
+            CALL Inner(a, q[1..2] : y, z)
+            IF (y > 2) THEN
+            CALL Inner(2*a, q[1..2] : w[1], w[2])
+            s = w[1] + w[2]
+            ELSE
+            s = 0
+            ENDIF
+            END
+            k = 2
+            CALL P(5 : y, z, s)
+            CALL Inner(5, r[1..2] : yy, zz)
+            r[1] = 1
+            r[2] = 2
+            """);
+        Assert.True(run.FullResult.Succeeded, run.FullResult.FailureMessage);
+        double Root(double a) => (-1 + Math.Sqrt(1 + 4 * (2 * a + 3))) / 2;
+        Assert.Equal(Root(5), run.FullResult.Store!.GetVariable("y"), 1e-9);
+        Assert.Equal(Root(5), run.FullResult.Store!.GetVariable("yy"), 1e-9);
+        Assert.Equal(2 * Root(10) - 2, run.FullResult.Store!.GetVariable("s"), 1e-9);
+    }
+
+    [Fact]
+    public void Unknown_temperatures_start_where_the_fluid_has_properties()
+    {
+        // At the default guess of 1 K air has no properties.
+        var run = LseRunner.Run("""
+            $UnitSystem SI mass kPa K kJ
+            m = 1e-4; P_1 = 100; T_1 = 300; Vol_1 = 1e-4; Vol_2 = 1.02e-4
+            u_1 = intEnergy(Air, T=T_1)
+            u_2 = intEnergy(Air, T=T_2)
+            W = (P_1 + P_2)/2*(Vol_2 - Vol_1)
+            -W = m*(u_2 - u_1)
+            P_2 = P_1*Vol_1*T_2/(Vol_2*T_1)
+            """);
+        Assert.True(run.FullResult.Succeeded, run.FullResult.FailureMessage);
+        Assert.Equal(297.253, run.FullResult.Store!.GetVariable("T_2"), 0.05);
+    }
 }

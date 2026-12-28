@@ -44,6 +44,7 @@ internal static class Program
         if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
         if (cmd.EndsWith(".emf", StringComparison.Ordinal)) return RunMacro(args);
         if (cmd == "diagram") return DiagramCommand.Run(args.Skip(1).ToArray());
+        if (cmd == "dll") return DllCommand.Run(args.Skip(1).ToArray());
         if (cmd == "print") return PrintCommand.Run(args.Skip(1).ToArray());
         if (cmd == "plots") return RunPlots(args.Skip(1).ToArray());
         if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
@@ -1384,6 +1385,7 @@ internal static class Program
         Console.WriteLine("  lse macro <file.emf> [model] [--arg value]    Play an EES macro (--allow-run lets it start programs)");
         Console.WriteLine("  lse diagram <file.ees> [--set X=1] [--press Calculate] [--svg <file>]  Show, operate or draw Diagram windows");
         Console.WriteLine("  lse print <file.ees> [Equ Sol Plot1 ...] [-o <file.pdf>]  Print windows on paper or into a PDF file (--list names them)");
+        Console.WriteLine("  lse dll <file.dll|.dlf|.dlp|.fdl>             List the external functions and procedures in a DLL for EES");
         Console.WriteLine("  lse verify-ees <file.ees|dir> [--verbose]     Compare the solution with the one EES saved in the file");
         Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");

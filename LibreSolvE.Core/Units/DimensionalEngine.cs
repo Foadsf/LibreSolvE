@@ -1141,6 +1141,23 @@ public static class UnitChecker
 
             case FunctionCallNode fn:
                 string name = fn.FunctionName.ToUpperInvariant();
+                if (fn.ToldUnits is { } told)
+                {
+                    for (int i = 0; i < Math.Min(told.Arguments.Length, fn.Arguments.Count); i++)
+                    {
+                        if (InferDimension(fn.Arguments[i], dims, unitSystem, issues, contextEq) is not { } given
+                            || told.Arguments[i] is not { } wantedUnit || !DimensionalUnits.TryParse(wantedUnit, out var wanted)) continue;
+                        bool same = given.HasSameDimensions(wanted);
+                        if (same && (given.IsDimensionless || given.HasSameScale(wanted) && (!given.IsAffineTemperature || !wanted.IsAffineTemperature || given.OffsetToKelvin == wanted.OffsetToKelvin))) continue;
+                        issues?.Add(new UnitCheckIssue(
+                            fn.Line > 0 ? fn.Line : (contextEq?.Line ?? 0),
+                            contextEq?.ToString() ?? fn.ToString() ?? "",
+                            $"{fn.FunctionName} expects its argument {fn.Arguments[i]} in [{wantedUnit}], but it is in [{DimensionalUnits.FormatCanonicalUnit(given)}].",
+                            null,
+                            same ? UnitIssueSeverity.Warning : UnitIssueSeverity.Error));
+                    }
+                    return told.Result != null && DimensionalUnits.TryParse(told.Result, out var result) ? result : null;
+                }
                 if (name == "CONVERT" && fn.Arguments.Count == 2)
                 {
                     string? fStr = ExtractUnitArgText(fn.Arguments[0]);

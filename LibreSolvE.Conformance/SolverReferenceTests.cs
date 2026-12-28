@@ -43,12 +43,16 @@ public sealed class SolverReferenceTests
     [Fact]
     public void A_long_calculation_can_be_stopped()
     {
-        using var stop = new CancellationTokenSource(300);
+        using var stop = new CancellationTokenSource();
+        // Not a timer: those wait for a free thread, and the other tests keep them all busy.
+        var stopper = new Thread(() => { Thread.Sleep(100); stop.Cancel(); });
+        stopper.Start();
         var options = new LseRunOptions();
         options.SolverSettings.Cancellation = stop.Token;
         var clock = Stopwatch.StartNew();
         try { Assert.False(LseEngine.Run("dy = -y*sin(t)\ny = 1 + Integral(dy, t, 0, 1, 6e-7)\n", options).Succeeded); }
         catch (OperationCanceledException) { }
+        finally { stopper.Join(); }
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"stopped after {clock.Elapsed}");
     }
 

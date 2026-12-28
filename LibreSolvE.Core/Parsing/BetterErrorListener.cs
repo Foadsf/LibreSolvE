@@ -10,7 +10,7 @@ namespace LibreSolvE.Core.Parsing;
 /// <summary>
 /// Provides better error messages for ANTLR parsing errors
 /// </summary>
-public class BetterErrorListener : BaseErrorListener, IAntlrErrorListener<int>
+public class BetterErrorListener(SourceLines? source = null) : BaseErrorListener, IAntlrErrorListener<int>
 {
     // Implementation for parser errors
     public override void SyntaxError(TextWriter output, IRecognizer recognizer, IToken offendingSymbol, int line, int charPositionInLine, string msg, RecognitionException e)
@@ -23,7 +23,7 @@ public class BetterErrorListener : BaseErrorListener, IAntlrErrorListener<int>
 
         // Format a helpful error message
         StringBuilder errorMessage = new StringBuilder();
-        errorMessage.AppendLine($"Syntax error at line {line}:{charPositionInLine} near '{Printable(offendingSymbol)}': {msg}");
+        errorMessage.AppendLine($"Syntax error at line {source?.Describe(line) ?? line.ToString()}:{charPositionInLine} near '{Printable(offendingSymbol)}': {msg}");
         errorMessage.AppendLine($"  {errorLine}");
         errorMessage.Append(' ', charPositionInLine + 2);
         errorMessage.AppendLine("^");
@@ -44,7 +44,7 @@ public class BetterErrorListener : BaseErrorListener, IAntlrErrorListener<int>
 
         // Format a helpful error message
         StringBuilder errorMessage = new StringBuilder();
-        errorMessage.AppendLine($"Lexer error at line {line}:{charPositionInLine}: {msg}");
+        errorMessage.AppendLine($"Lexer error at line {source?.Describe(line) ?? line.ToString()}:{charPositionInLine}: {msg}");
         errorMessage.AppendLine($"  {errorLine}");
         errorMessage.Append(' ', charPositionInLine + 2);
         errorMessage.AppendLine("^");

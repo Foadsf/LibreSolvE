@@ -52,6 +52,14 @@ public static class ModelFiles
         return path;
     }
 
+    /// <summary>A lookup table in EES's own format, the one kind of file besides text that a model can write.</summary>
+    public static string WriteLookup(string name, string? folder, byte[] content)
+    {
+        string path = Resolve(name, folder);
+        File.WriteAllBytes(path, content);
+        return path;
+    }
+
     public static string Number(double value) => value.ToString("G15", CultureInfo.InvariantCulture);
 
     /// <summary>A number as EES exports it: E5, F2, or A for what the Solution window shows. Eight digits after the point otherwise.</summary>

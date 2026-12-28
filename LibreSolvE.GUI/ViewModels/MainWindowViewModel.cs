@@ -9,6 +9,7 @@ using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.IO;
+using LibreSolvE.Core.Session;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Solver;
@@ -926,7 +927,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         if (res.Succeeded)
         {
-            ErrorBanner = "";
+            ErrorBanner = res.DiagramConflict ?? "";
             int blk = res.SolveReport?.BlockCount ?? 0;
             double maxR = res.SolveReport?.MaxResidual ?? 0.0;
             string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
@@ -1814,19 +1815,29 @@ public partial class MainWindowViewModel : ViewModelBase
         if (!_activeLookupTables.TryGetTable(SelectedLookupTableName, out var tbl) || tbl == null) return;
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = "Export Lookup Table CSV",
-            SuggestedFileName = $"{SelectedLookupTableName.Replace(' ', '_')}.csv",
-            DefaultExtension = ".csv"
+            Title = "Save Lookup Table",
+            SuggestedFileName = SelectedLookupTableName.Replace(' ', '_'),
+            DefaultExtension = ".csv",
+            FileTypeChoices = new[]
+            {
+                new FilePickerFileType("Comma-separated values (*.csv)") { Patterns = new[] { "*.csv" } },
+                new FilePickerFileType("EES lookup file (*.lkt)") { Patterns = new[] { "*.lkt" } }
+            }
         });
         if (file == null) return;
-        var sb = new StringBuilder();
-        sb.AppendLine(string.Join(",", tbl.Columns));
-        foreach (var row in tbl.Rows)
-            sb.AppendLine(string.Join(",", row.Select(v => double.IsFinite(v) ? v.ToString("G10", CultureInfo.InvariantCulture) : "")));
-        await using var stream = await file.OpenWriteAsync();
-        using var w = new StreamWriter(stream);
-        await w.WriteAsync(sb.ToString());
-        StatusText = $"Exported Lookup CSV: {file.Name}";
+        try
+        {
+            var table = DataTable.Of(tbl);
+            var withoutUnits = new List<string>();
+            byte[] content = Path.GetExtension(file.Name).Equals(".lkt", StringComparison.OrdinalIgnoreCase)
+                ? EesLibraryFiles.WriteLookup(table, out withoutUnits)
+                : Encoding.UTF8.GetBytes(table.ToText(',', header: true));
+            await using var stream = await file.OpenWriteAsync();
+            stream.SetLength(0);
+            await stream.WriteAsync(content);
+            StatusText = $"Saved {file.Name}" + (withoutUnits.Count > 0 ? $", without the units of {string.Join(", ", withoutUnits)}, for which it has no room" : "");
+        }
+        catch (InvalidOperationException reason) { StatusText = reason.Message; }
     }
 
     private async Task ExportLatexReportAsync()

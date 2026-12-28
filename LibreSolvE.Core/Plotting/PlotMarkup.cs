@@ -36,7 +36,7 @@ public static class PlotMarkup
         var piece = new StringBuilder();
         bool bold = false, italic = false, underlined = false, symbol = false;
         int level = 0;
-        bool nameSubscript = false; // begun by _ or [, so it ends with the name
+        bool nameSubscript = false, bracket = false; // begun by _ or [, so it ends with the name
 
         void Flush()
         {
@@ -73,8 +73,8 @@ public static class PlotMarkup
             }
             bool afterName = i > 0 && (char.IsLetterOrDigit(text[i - 1]) || text[i - 1] is '`' or '.' or '\\');
             if (c == '_' && afterName && i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1])) { if (level == 0) Level(-1, true); else piece.Append(','); continue; }
-            if (c == '[' && afterName && text.IndexOf(']', i) > i && !symbol) { if (level == 0) Level(-1, true); else piece.Append(','); continue; }
-            if (c == ']' && nameSubscript) { Level(0); continue; }
+            if (c == '[' && afterName && text.IndexOf(']', i) > i && !symbol) { bracket = true; if (level == 0) Level(-1, true); else piece.Append(','); continue; }
+            if (c == ']' && nameSubscript) { Level(0); if (bracket) { bracket = false; continue; } }
             if (nameSubscript && !char.IsLetterOrDigit(c) && c is not (',' or '.' or '`')) Level(0);
             if (c == '`') c = '′';
             if (symbol) c = Symbol(c);

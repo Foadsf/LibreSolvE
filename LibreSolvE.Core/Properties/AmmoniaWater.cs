@@ -5,6 +5,7 @@
 // so they are mutually consistent, and phase equilibrium is equality of chemical potentials.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace LibreSolvE.Core.Properties;
 
@@ -14,7 +15,7 @@ public readonly record struct AmmoniaWaterState(double T, double P, double X, do
 
 public static class AmmoniaWater
 {
-    private const double R = 8.314, TB = 100.0, PB = 10.0, Mn = 17.0305, Mw = 18.0153;
+    private const double R = 8.314, TB = 100.0, PB = 10.0, Mn = 17.03, Mw = 18.02;
     private const double Subcooled = -0.001, Superheated = 1.001;
     private const double TMin = 200.0, TMax = 600.0, PMin = 1e-3, PMax = 200.0;
 
@@ -94,9 +95,19 @@ public static class AmmoniaWater
             var (e, _) = Excess(z, t, p);
             g += e.G; gT += e.GT; gP += e.GP;
         }
-        double h = (g - t * gT) * R * TB / m, s = -gT * R / m, v = gP * R * TB / (PB * 100) / m;
+        double h = g - t * gT;
+        if (vapor) h += z * VaporTerm(t, p);
+        h *= R * TB / m;
+        double s = -gT * R / m, v = gP * R * TB / (PB * 100) / m;
         return new AmmoniaWaterState(T, P, x, h, s, h - 100 * P * v, v, q);
     }
+
+    /// <summary>
+    /// EES's procedure has 6 where the Gibbs energy gives 4 in one term of the enthalpy of ammonia vapour, which makes it 6 kJ/kg larger at
+    /// low pressure. It is followed here, so that a model gives the same answer in both programs.
+    /// </summary>
+    private static double VaporTerm(double t, double p)
+        => 2 * Nh3.C[3] * (p * p * p / Math.Pow(t, 11) - Nh3.P0 * Nh3.P0 * Nh3.P0 / Math.Pow(Nh3.T0, 11));
 
     /// <summary>Vapour mole fractions (NH3, H2O) in equilibrium with liquid z. They sum to 1 exactly at the bubble point.</summary>
     private static (double Nh3, double H2O) EquilibriumVapor(double z, double t, double p)
@@ -147,10 +158,21 @@ public static class AmmoniaWater
 
     public static double DewPressure(double T, double x)
     {
-        double pw = BubblePressure(T, 0), pn = BubblePressure(T, 1);
-        if (x <= 0) return pw;
-        if (x >= 1) return pn;
-        return SolveLogPressure(P => (Equilibrium(T, P)?.Vapor ?? (P > Math.Sqrt(pw * pn) ? 1.0 : 0.0)) - x, pw, pn, "T and x");
+        // Not up to the pressure of pure ammonia, which has none above its critical temperature.
+        double pw = BubblePressure(T, 0), pb = BubblePressure(T, x);
+        if (x <= 0 || x >= 1) return pb;
+        return SolveLogPressure(P => (Equilibrium(T, P)?.Vapor ?? (P > Math.Sqrt(pw * pb) ? 1.0 : 0.0)) - x, pw, pb, "T and x");
+    }
+
+    /// <summary>
+    /// Whether even pure ammonia is liquid. Far above the saturation pressure the vapour equation gives a volume below the liquid's, or a
+    /// negative one, and then a Gibbs energy that is too low; it says nothing there.
+    /// </summary>
+    private static bool AllLiquid(double t, double p)
+    {
+        if (t >= 4.055) return false;
+        Gibbs vapor = Vapor(Nh3, t, p), liquid = Liquid(Nh3, t, p);
+        return vapor.GP <= liquid.GP || vapor.G >= liquid.G;
     }
 
     /// <summary>Equilibrium liquid and vapour mass fractions at T and P, or null when only one phase exists at any x.</summary>
@@ -158,16 +180,22 @@ public static class AmmoniaWater
     {
         double t = T / TB, p = P / PB;
         double Excess1(double zz) { var (a, b) = EquilibriumVapor(zz, t, p); return a + b - 1; }
-        if (Excess1(0) >= 0 || Excess1(1) <= 0) return null;
-        double z = Bisect(Excess1, 0, 1, "T and P");
+        if (AllLiquid(t, p) || Excess1(0) >= 0) return null;
+        double hi = 1;
+        if (Excess1(1) <= 0)
+        {
+            // Above ammonia's critical temperature the liquid equation bends back near pure ammonia: look for the first crossing.
+            for (hi = 0.02; hi < 1 && Excess1(hi) <= 0; hi += 0.02) { }
+            if (hi >= 1) return null;
+        }
+        double z = Bisect(Excess1, 0, hi, "T and P");
         return (MassFraction(z), MassFraction(EquilibriumVapor(z, t, p).Nh3));
     }
 
     public static double DewTemperature(double P, double x)
     {
-        double tn = BubbleTemperature(P, 1), tw = BubbleTemperature(P, 0);
-        if (x >= 1) return tn;
-        if (x <= 0) return tw;
+        double tn = BubbleTemperature(P, x), tw = BubbleTemperature(P, 0);
+        if (x <= 0 || x >= 1) return tn;
         double margin = 1e-9 * (tw - tn);
         return Bisect(T => (Equilibrium(T, P)?.Vapor ?? (T < 0.5 * (tn + tw) ? 1.0 : 0.0)) - x, tn + margin, tw - margin, "P and x");
     }
@@ -179,7 +207,7 @@ public static class AmmoniaWater
         {
             // Water boils at T above P, so everything is vapour; otherwise even pure ammonia is liquid.
             var (_, water) = EquilibriumVapor(0, T / TB, P / PB);
-            bool vapor = water >= 1;
+            bool vapor = !AllLiquid(T / TB, P / PB) && water >= 1;
             return SinglePhase(vapor, T, P, x, vapor ? Superheated : Subcooled);
         }
         var (xl, xv) = eq.Value;
@@ -204,6 +232,7 @@ public static class AmmoniaWater
     {
         bool hasT = known.TryGetValue(1, out double T), hasP = known.TryGetValue(2, out double P), hasX = known.TryGetValue(3, out double x);
         if (hasX && (x < 0 || x > 1)) throw new ArgumentException($"NH3H2O: ammonia mass fraction {x} is outside 0..1.");
+        if (known.Count == 3 && known.TryGetValue(8, out double quality) && hasT != hasP && !hasX) return Saturated(hasT ? T : null, P, Math.Clamp(quality, 0, 1), known);
         if (known.Count != 3 || (hasT ? 1 : 0) + (hasP ? 1 : 0) + (hasX ? 1 : 0) < 2)
             throw new ArgumentException("NH3H2O needs three different inputs, of which at least two are T, P or x.");
         if (hasT && hasP && hasX) return FromTPX(T, P, x);
@@ -211,7 +240,7 @@ public static class AmmoniaWater
         int key = 0;
         foreach (int k in known.Keys) if (k > 3) key = k;
         double target = known[key];
-        double Property(AmmoniaWaterState st) => key switch { 4 => st.H, 5 => st.S, 6 => st.U, 7 => st.V, 8 => st.Q, _ => throw new ArgumentException($"NH3H2O: unknown input code {key}.") };
+        double Property(AmmoniaWaterState st) => Value(st, key);
 
         if (key == 8)
         {
@@ -236,6 +265,38 @@ public static class AmmoniaWater
         if (hasP && hasX) return FromTPX(Bisect(tt => Property(FromTPX(tt, P, x)) - target, TMin, TMax, "P, x and energy or volume"), P, x);
         if (hasT && hasX) return FromTPX(T, SolveLogPressure(pp => Property(FromTPX(T, pp, x)) - target, PMin, PMax, "T, x and energy or volume"), x);
         return FromTPX(T, P, Bisect(xx => Property(FromTPX(T, P, xx)) - target, 0, 1, "T, P and energy or volume"));
+    }
+
+    private static double Value(AmmoniaWaterState st, int key)
+        => key switch { 4 => st.H, 5 => st.S, 6 => st.U, 7 => st.V, 8 => st.Q, _ => throw new ArgumentException($"NH3H2O: unknown input code {key}.") };
+
+    /// <summary>A saturated state from T or P, the vapour fraction and h, s, u or v. The composition follows; going up from pure water, the first that fits.</summary>
+    private static AmmoniaWaterState Saturated(double? T, double P, double q, IReadOnlyDictionary<int, double> known)
+    {
+        int key = known.Keys.Single(k => k is not (1 or 2 or 8));
+        double target = known[key];
+        AmmoniaWaterState? At(double other)
+        {
+            var (t, p) = T is { } given ? (given, Math.Exp(other)) : (other, P);
+            return Equilibrium(t, p) is { } eq ? TwoPhase(t, p, eq.Liquid, eq.Vapor, q) : null;
+        }
+        // From the boiling point of water up in pressure, or down in temperature, as long as there are two phases.
+        double water = T is { } fixedT ? Math.Log(BubblePressure(fixedT, 0)) : BubbleTemperature(P, 0);
+        double step = T != null ? 0.05 : -1.5;
+        double? before = null;
+        double last = 0;
+        for (double at = water + 1e-7 * step; T != null ? at < Math.Log(PMax) : at > TMin; at += step)
+        {
+            if (At(at) is not { } state) { if (before != null) break; continue; }
+            double miss = Value(state, key) - target;
+            if (before is { } b && b * miss <= 0)
+            {
+                double found = Bisect(o => Value(At(o)!.Value, key) - target, Math.Min(last, at), Math.Max(last, at), "quality");
+                return At(found)!.Value;
+            }
+            (before, last) = (miss, at);
+        }
+        throw new ArgumentException($"NH3H2O: no saturated state with quality {q:G4} has the given {(T != null ? "T" : "P")} and property {key}.");
     }
 
     /// <summary>CALL NH3H2O(code, in1, in2, in3 : T, P, x, h, s, u, v, Qu). Always K, bar and kJ/kg, whatever the unit system, as in EES.</summary>

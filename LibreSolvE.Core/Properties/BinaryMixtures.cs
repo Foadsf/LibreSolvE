@@ -64,74 +64,25 @@ public static class BinaryMixtures
         bool hasT = namedInputs.TryGetValue("T", out double tIn);
         bool hasP = namedInputs.TryGetValue("P", out double pIn);
         bool hasX = namedInputs.TryGetValue("X", out double xIn);
-        // Accept mass fraction as either 0..1 or percent 0..100 (ASHRAE convention X in %)
-        double xPct = hasX ? (xIn <= 1.0 ? xIn * 100.0 : xIn) : 55.0;
-        xPct = Math.Clamp(xPct, 0.0, 75.0);
-
-        // Duhring relation (ASHRAE Handbook Fundamentals): T_sol(C) = A(X) * T_dew_H2O(C) + B(X)
-        double A(double x) => -2.00755 + 0.16976 * x - 3.133362e-3 * x * x + 1.97668e-5 * x * x * x;
-        double B(double x) => 124.937 - 7.71649 * x + 0.152286 * x * x - 7.95090e-4 * x * x * x;
-        double SatP_H2O_Pa(double tC) => 611.21 * Math.Exp((18.678 - tC / 234.5) * (tC / (257.14 + tC)));
-        double SatT_H2O_C(double pPa)
-        {
-            double lo = 0.01, hi = 250.0;
-            for (int i = 0; i < 55; i++)
-            {
-                double m = 0.5 * (lo + hi);
-                if (SatP_H2O_Pa(m) < pPa) lo = m; else hi = m;
-            }
-            return 0.5 * (lo + hi);
-        }
-
-        double tC, pPa;
-        if (hasT && hasX)
-        {
-            tC = ToKelvin(tIn, units) - 273.15;
-            double tDew = (tC - B(xPct)) / Math.Max(0.2, A(xPct));
-            pPa = SatP_H2O_Pa(tDew);
-        }
-        else if (hasP && hasX)
-        {
-            pPa = ToPa(pIn, units);
-            double tDew = SatT_H2O_C(pPa);
-            tC = A(xPct) * tDew + B(xPct);
-        }
-        else if (hasT && hasP)
-        {
-            tC = ToKelvin(tIn, units) - 273.15;
-            pPa = ToPa(pIn, units);
-            double tDew = SatT_H2O_C(pPa);
-            // Bisect xPct in [0, 75] so A(x)*tDew + B(x) = tC
-            double lo = 0.0, hi = 75.0;
-            for (int i = 0; i < 55; i++)
-            {
-                double m = 0.5 * (lo + hi);
-                if (A(m) * tDew + B(m) < tC) lo = m; else hi = m;
-            }
-            xPct = 0.5 * (lo + hi);
-        }
-        else
-        {
-            throw new ArgumentException("LiBrH2O requires two state inputs among (T, P, x).");
-        }
-
-        // ASHRAE LiBr-H2O Enthalpy (kJ/kg -> J/kg)
-        double hA = -2024.33 + 163.309 * xPct - 4.88161 * xPct * xPct + 6.302948e-2 * Math.Pow(xPct, 3) - 2.913705e-4 * Math.Pow(xPct, 4);
-        double hB = 18.2829 - 1.1691757 * xPct + 3.248041e-2 * xPct * xPct - 4.034184e-4 * Math.Pow(xPct, 3) + 1.8520569e-6 * Math.Pow(xPct, 4);
-        double hC = -3.7008214e-2 + 2.8877666e-3 * xPct - 8.1313015e-5 * xPct * xPct + 9.9116628e-7 * Math.Pow(xPct, 3) - 4.4441207e-9 * Math.Pow(xPct, 4);
-        double hJkg = (hA + hB * tC + hC * tC * tC) * 1000.0;
-        double cpJkgK = (hB + 2.0 * hC * tC) * 1000.0;
-        double rho = 1145.36 + 4.7084 * xPct + 0.137479 * xPct * xPct - (0.333393 + 0.00571749 * xPct) * tC;
+        // The mass fraction may be given as 0..1 or in percent.
+        double x = xIn <= 1 ? 100 * xIn : xIn;
+        double t = ToKelvin(tIn, units) - 273.15, p = ToPa(pIn, units) / 1000;
+        if (hasT && hasX) p = LithiumBromide.Pressure(t, x);
+        else if (hasP && hasX) t = LithiumBromide.Temperature(p, x);
+        else if (hasT && hasP) x = LithiumBromide.Concentration(t, p);
+        else throw new ArgumentException("LiBrH2O requires two state inputs among (T, P, x).");
 
         return propUpper switch
         {
-            "TEMPERATURE" => FromKelvin(tC + 273.15, units),
-            "PRESSURE" => FromPa(pPa, units),
-            "MASSFRACTION" => xPct / 100.0,
-            "ENTHALPY" => FromJPerKg(hJkg, units),
-            "CP" or "SPECHEAT" => FromJPerKgK(Math.Max(1500.0, cpJkgK), units),
-            "DENSITY" => rho,
-            "VOLUME" => FromM3PerKg(1.0 / Math.Max(800.0, rho), units),
+            "TEMPERATURE" => FromKelvin(t + 273.15, units),
+            "PRESSURE" => FromPa(1000 * p, units),
+            "MASSFRACTION" => x / 100,
+            "ENTHALPY" => FromJPerKg(1000 * LithiumBromide.Enthalpy(t, x), units),
+            "CP" or "SPECHEAT" => FromJPerKgK(1000 * LithiumBromide.SpecificHeat(t, x), units),
+            "VOLUME" => FromM3PerKg(LithiumBromide.Volume(t, x) / 1000, units),
+            "DENSITY" => 1 / FromM3PerKg(LithiumBromide.Volume(t, x) / 1000, units),
+            "VISCOSITY" when units.IsSI => LithiumBromide.Viscosity(t, x),
+            "CONDUCTIVITY" when units.IsSI => LithiumBromide.Conductivity(t, x),
             _ => throw new ArgumentException($"Unsupported LiBrH2O property '{propUpper}'.")
         };
     }

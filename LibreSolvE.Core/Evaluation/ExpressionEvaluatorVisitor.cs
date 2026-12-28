@@ -34,8 +34,12 @@ public partial class ExpressionEvaluatorVisitor
     private bool _warningsAsErrors;
     private bool _evaluationUsedNonExplicitVariable;
 
+    internal Dictionary<string, External.ExternalRoutine> Externals { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, FunctionDefNode> UserFunctions { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, ProcedureDefNode> UserProcedures { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
+    internal Dictionary<string, SubprogramDefNode> Subprograms { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<CallStatementNode, Tuple<int, UnitCheckReport>> _subprogramUnitChecks = new(ReferenceEqualityComparer.Instance);
+    private int _depth;
     public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int Calls, string Arguments, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
@@ -396,6 +400,9 @@ public partial class ExpressionEvaluatorVisitor
         if (UserFunctions.TryGetValue(funcCall.FunctionName, out var userFn))
             return ExecuteUserFunction(userFn, funcCall.Arguments);
 
+        // 8c. A function in a Windows DLL that was compiled for EES
+        if (Externals.TryGetValue(funcCall.FunctionName, out var external)) return CallExternal(external, funcCall.Arguments, 1)[0];
+
         // 9. Thermophysical properties: Enthalpy(Water, T=100, P=101.325)
         if (ThermophysicalProperties.IsPropertyFunction(funcCall.FunctionName))
             return EvaluateThermophysicalCall(funcCall);
@@ -486,17 +493,20 @@ public partial class ExpressionEvaluatorVisitor
 )
             return EvaluateLookupCall(fnUpper, funcCall);
 
+        if (fnUpper.EndsWith("_LIBR") && OwnFunctions.Contains(fnUpper))
+        {
+            if (funcCall.Arguments.Count != 3) throw new ArgumentException($"{funcCall.FunctionName} needs the units, 'SI' or 'Eng', and two values.");
+            return LithiumBromide.Function(fnUpper, EvaluateString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), Evaluate(funcCall.Arguments[2]));
+        }
+
         // 11. Built-in functions (expanding any ArrayRangeNode like MAX(err[1..M]) or SUM(X[1..N]))
         var expandedArgs = new List<double>();
         foreach (var arg in funcCall.Arguments)
         {
             if (arg is ArrayRangeNode range)
             {
-                int s = (int)Math.Round(Evaluate(range.Start));
-                int e = (int)Math.Round(Evaluate(range.End));
-                for (int idx = s; idx <= e; idx++)
+                foreach (string elemName in range.ElementNames(Evaluate))
                 {
-                    string elemName = $"{range.BaseName}[{idx}]";
                     if (!_variableStore.IsExplicitlySet(elemName) && !_variableStore.IsSolvedSet(elemName))
                         _evaluationUsedNonExplicitVariable = true;
                     expandedArgs.Add(_variableStore.GetVariable(elemName));
@@ -547,14 +557,57 @@ public partial class ExpressionEvaluatorVisitor
     /// <summary>Functions that this class evaluates itself and that are not in the function registry.</summary>
     private static readonly HashSet<string> OwnFunctions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "alpha_", "beta_", "c_", "cp_", "E_", "h_", "k_", "mu_", "Pr_", "rho_", "s_", "u_", "v_", "AvgLookup", "Differentiate", "Interpolate", "Interpolate1", "Interpolate2", "Interpolate2D", "Interpolate2DM", "IsIdealGas",
+        "alpha_", "beta_", "c_", "cp_", "E_", "h_", "k_", "mu_", "Pr_", "rho_", "s_", "u_", "v_", "AvgLookup", "P_LiBr", "T_LiBr", "X_LiBr", "H_LiBr", "V_LiBr", "Visc_LiBr", "Cond_LiBr", "Differentiate", "Interpolate", "Interpolate1", "Interpolate2", "Interpolate2D", "Interpolate2DM", "IsIdealGas",
         "Lookup", "Lookup$Row", "LookupCellEmpty", "LookupRow", "MaxLookup", "MinLookup", "NLookupCols", "NLookupColumns", "NLookupRows", "NRows", "NTableRuns", "RK4",
         "StringLen", "StringPos", "StringVal", "StrLen", "StrToNum", "SumLookup", "TableValue"
     };
 
     /// <summary>False for a call of a function that is defined nowhere.</summary>
     internal bool Knows(string function) => function.StartsWith("__", StringComparison.Ordinal) || function.EndsWith('$') || OwnFunctions.Contains(function) || TableAndFileFunctions.Contains(function)
-        || _functionRegistry.HasFunction(function) || ThermophysicalProperties.IsPropertyFunction(function) || UserFunctions.ContainsKey(function);
+        || _functionRegistry.HasFunction(function) || ThermophysicalProperties.IsPropertyFunction(function) || UserFunctions.ContainsKey(function) || Externals.ContainsKey(function);
+
+    private static readonly Lazy<ExpressionEvaluatorVisitor> Bare = new(() => new ExpressionEvaluatorVisitor(new VariableStore(), new FunctionRegistry(), null));
+
+    /// <summary>Whether LSE has this function or procedure without any library.</summary>
+    internal static bool IsBuiltIn(string name)
+    {
+        lock (Bare) return Bare.Value.Knows(name) || BuiltinProcedureSpecs.ContainsKey(name) || name.ToUpperInvariant() is "NASA" or "NH3H2O" or "ERROR" or "WARNING" or "CURVEFIT1D";
+    }
+
+    /// <summary>The first argument may be a text; X[1..5] stands for five numbers.</summary>
+    internal double[] CallExternal(External.ExternalRoutine routine, IReadOnlyList<ExpressionNode> arguments, int outputs)
+    {
+        string text = "";
+        int first = 0;
+        if (arguments.Count > 0 && IsTextArgument(arguments[0])) (text, first) = (EvaluateString(arguments[0]), 1);
+        return routine.Call(text, Elements(arguments).Skip(first).Select(Evaluate).ToArray(), outputs, PropertyNotes.Add);
+    }
+
+    /// <summary>The arguments with every array range written out as its elements.</summary>
+    private IReadOnlyList<ExpressionNode> Elements(IReadOnlyList<ExpressionNode> arguments) => !arguments.Any(a => a is ArrayRangeNode) ? arguments
+        : arguments.SelectMany(a => a is ArrayRangeNode range ? range.ElementNames(Evaluate).Select(n => (ExpressionNode)new VariableNode(n) { Line = a.Line }) : new[] { a }).ToList();
+
+    private void SetOutputs(IReadOnlyList<ExpressionNode> outputs, double[] values)
+    {
+        outputs = Elements(outputs);
+        for (int i = 0; i < Math.Min(values.Length, outputs.Count); i++)
+            if (outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, values[i]);
+            else if (outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), values[i]);
+    }
+
+    /// <summary>The units that a routine tells for a call: one for each argument (none for the text), or for each output.</summary>
+    internal string?[] UnitsOf(External.ExternalRoutine routine, IReadOnlyList<ExpressionNode> arguments, int outputs, bool ofOutputs)
+    {
+        int first = arguments.Count > 0 && IsTextArgument(arguments[0]) ? 1 : 0;
+        string text = "";
+        if (first == 1) try { text = EvaluateString(arguments[0]); } catch (InvalidOperationException) { }
+        // Before the solution some are unknown. Those that choose the units, such as a code or a count, are given in the call.
+        var inputs = arguments.Skip(first).Select(a => { try { return Evaluate(a); } catch (Exception unknown) when (unknown is not OperationCanceledException) { return 1.0; } }).ToArray();
+        string?[] units = routine.Units(text, inputs, outputs, ofOutputs);
+        return ofOutputs ? units : new string?[first].Concat(units).ToArray();
+    }
+
+    internal static bool IsTextArgument(ExpressionNode argument) => argument is StringLiteralNode || argument is VariableNode v && v.Name.EndsWith('$') || argument is FunctionCallNode f && f.FunctionName.EndsWith('$') || argument is BinaryOperationNode { Operator: BinaryOperator.Concat };
 
     private double EvaluateThermophysicalCall(FunctionCallNode funcCall)
     {
@@ -753,14 +806,16 @@ public partial class ExpressionEvaluatorVisitor
     {
         if (argExpr is ArrayRangeNode range)
         {
-            int s = (int)Math.Round(Evaluate(range.Start));
-            int e = (int)Math.Round(Evaluate(range.End));
-            for (int idx = s; idx <= e; idx++)
+            // A row or column of a table is a list for the procedure: A[2,1..3] is x[1], x[2] and x[3] in it.
+            if (range.SuffixIndices.All(x => x is not IndexRangeNode))
             {
-                string srcName = $"{range.BaseName}[{idx}]";
-                string dstName = $"{paramName}[{idx}]";
-                if (_variableStore.TryGetVariable(srcName, out double v))
-                    localStore.SetVariable(dstName, v);
+                int idx = (int)Math.Round(Evaluate(range.Start));
+                foreach (string srcName in range.ElementNames(Evaluate))
+                {
+                    if (_variableStore.TryGetVariable(srcName, out double v)) localStore.SetVariable($"{paramName}[{idx}]", v);
+                    idx++;
+                }
+                if (range.PrefixIndices.Count + range.SuffixIndices.Count > 0) return;
             }
             // Also copy 2D elements matching prefix `baseName[` if present
             string prefix = range.BaseName + "[";
@@ -899,12 +954,24 @@ public partial class ExpressionEvaluatorVisitor
             LookupTables = LookupTables,
             BaseDirectory = BaseDirectory,
             UserFunctions = UserFunctions,
+            Externals = Externals,
             UserProcedures = UserProcedures,
+            Subprograms = Subprograms,
+            _subprogramUnitChecks = _subprogramUnitChecks,
+            _depth = _depth,
             _frames = _frames,
             _bodies = _bodies
         };
         return child;
     }
+
+    /// <summary>An evaluator for equations that are solved inside a procedure body.</summary>
+    internal ExpressionEvaluatorVisitor CreateSolvingEvaluator(VariableStore store, StatementExecutor executor)
+        => new(store, _functionRegistry, executor, _warningsAsErrors)
+        {
+            Cancellation = Cancellation, LookupTables = LookupTables, BaseDirectory = BaseDirectory, UserFunctions = UserFunctions, Externals = Externals,
+            UserProcedures = UserProcedures, Subprograms = Subprograms, _subprogramUnitChecks = _subprogramUnitChecks, _depth = _depth + 1
+        };
 
     /// <summary>What the directives in a body say; read once.</summary>
     private sealed record BodyInfo(List<string> UnitDirectives, List<string> CommonNames, int MaxCalls);
@@ -953,6 +1020,10 @@ public partial class ExpressionEvaluatorVisitor
             frame.Evaluator._callResults.Clear();
 
             ImportCommonVariables(info.CommonNames, frame.Store);
+            // The run of the Parametric Table is the same in every body.
+            foreach (string counter in new[] { "TableRun#", "Loop#" })
+                if (_variableStore.TryGetVariable(counter, out double number)) frame.Store.SetVariable(counter, number);
+            if (_variableStore.HasStringVariable("TableName$")) frame.Store.SetStringVariable("TableName$", _variableStore.GetStringVariable("TableName$"));
             for (int i = 0; i < parameters.Count; i++) BindFormalArgument(frame.Store, parameters[i], arguments[i]);
 
             if (info.UnitDirectives.Count == 0) { frame.Evaluator.ExecuteProceduralBlock(body); return frame.Store; }
@@ -1223,6 +1294,14 @@ public partial class ExpressionEvaluatorVisitor
             return;
         }
 
+        if (Subprograms.TryGetValue(call.TargetName, out var subprogram)) { SolveSubprogram(subprogram, call); return; }
+
+        if (Externals.TryGetValue(call.TargetName, out var external))
+        {
+            SetOutputs(call.Outputs, CallExternal(external, call.Inputs, Elements(call.Outputs).Count));
+            return;
+        }
+
         if (PropertyProcedures.Expand(call) is { } properties)
         {
             var values = properties.Select(p => (p.Output, Value: Evaluate(p.Property))).ToList();
@@ -1235,13 +1314,8 @@ public partial class ExpressionEvaluatorVisitor
         {
             string sp = ExtractIdentifierOrString(call.Inputs[0]);
             double tVal = Evaluate(call.Inputs[1]);
-            var (cp, h, s) = EesEngineeringLibrary.EvaluateNasa(sp, tVal, _functionRegistry.UnitSystem);
-            double[] outs = { cp, h, s };
-            for (int i = 0; i < Math.Min(outs.Length, call.Outputs.Count); i++)
-            {
-                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outs[i]);
-                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outs[i]);
-            }
+            var (cp, h, s) = EesEngineeringLibrary.EvaluateNasa(sp, tVal);
+            SetOutputs(call.Outputs, new[] { cp, h, s });
             return;
         }
 
@@ -1250,33 +1324,81 @@ public partial class ExpressionEvaluatorVisitor
             int code = (int)Math.Round(Evaluate(call.Inputs[0]));
             double[] outs = AmmoniaWater.CallProcedure(
                 code, Evaluate(call.Inputs[1]), Evaluate(call.Inputs[2]), Evaluate(call.Inputs[3]));
-            for (int i = 0; i < Math.Min(outs.Length, call.Outputs.Count); i++)
-            {
-                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, outs[i]);
-                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), outs[i]);
-            }
+            SetOutputs(call.Outputs, outs);
             return;
         }
 
-        if (TryEvaluateBuiltinProcedure(call.TargetName, call.Inputs, out double[] builtinOuts))
+        if (TryEvaluateBuiltinProcedure(call.TargetName, Elements(call.Inputs), out double[] builtinOuts))
         {
-            for (int i = 0; i < Math.Min(builtinOuts.Length, call.Outputs.Count); i++)
-            {
-                if (call.Outputs[i] is VariableNode v) _variableStore.SetVariable(v.Name, builtinOuts[i]);
-                else if (call.Outputs[i] is ArrayAccessNode a) _variableStore.SetVariable(ResolveArrayName(a), builtinOuts[i]);
-            }
+            SetOutputs(call.Outputs, builtinOuts);
             return;
         }
 
         throw new KeyNotFoundException($"Procedure '{call.TargetName}' is not defined. If it is part of an EES library, {UserlibLoader.Hint}");
     }
 
+    /// <summary>
+    /// A CALL of a SUBPROGRAM or MODULE inside a FUNCTION or PROCEDURE. The equations of the main program do not contain it, so it is
+    /// solved here as a model of its own, with the inputs known, and the outputs are assigned.
+    /// </summary>
+    private void SolveSubprogram(SubprogramDefNode sub, CallStatementNode call)
+    {
+        if (_depth >= 20) throw new InvalidOperationException($"Line {call.Line}: {sub.Name} calls itself.");
+        var store = new VariableStore { UnitSystem = _functionRegistry.UnitSystem };
+        ExpressionNode Given(ExpressionNode argument, int i)
+        {
+            if (argument is ArrayRangeNode range)
+            {
+                var names = range.ElementNames(Evaluate).ToList();
+                for (int k = 0; k < names.Count; k++) store.SetVariable($"in{i}[{k + 1}]", _variableStore.GetVariable(names[k]));
+                return new ArrayRangeNode($"in{i}", new NumberNode(1), new NumberNode(names.Count)) { Line = call.Line };
+            }
+            string name = IsTextArgument(argument) ? $"in{i}$" : $"in{i}";
+            if (name.EndsWith('$')) store.SetStringVariable(name, EvaluateString(argument));
+            else store.SetVariable(name, ValueOf(argument));
+            return new VariableNode(name) { Line = call.Line };
+        }
+        var results = new List<(string To, string From)>();
+        ExpressionNode Wanted(ExpressionNode argument, int i)
+        {
+            if (argument is ArrayRangeNode range)
+            {
+                int count = 0;
+                foreach (string element in range.ElementNames(Evaluate)) results.Add((element, $"out{i}[{++count}]"));
+                return new ArrayRangeNode($"out{i}", new NumberNode(1), new NumberNode(count)) { Line = call.Line };
+            }
+            string to = argument is ArrayAccessNode a ? ResolveArrayName(a) : argument is VariableNode v ? v.Name : throw new InvalidOperationException($"Line {call.Line}: an output of {sub.Name} has to be a variable.");
+            string from = to.EndsWith('$') ? $"out{i}$" : $"out{i}";
+            results.Add((to, from));
+            return new VariableNode(from) { Line = call.Line };
+        }
+        var inputs = call.Inputs.Select(Given).ToList();
+        var model = new EesFileNode();
+        model.Statements.Add(new CallStatementNode(sub.Name, inputs, call.Outputs.Select(Wanted).ToList()) { Line = call.Line });
+        ImportCommonVariables(Subprograms.Values.SelectMany(s => AboutBody(s.Body).CommonNames).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), store);
+        foreach (string counter in new[] { "TableRun#", "Loop#" })
+            if (_variableStore.TryGetVariable(counter, out double number)) store.SetVariable(counter, number);
+
+        var settings = new SolverSettings { Cancellation = Cancellation };
+        // A value that the variable already has is a good start, as with two calls for the two states of a valve.
+        foreach (var (to, from) in results)
+            if (_variableStore.TryGetVariable(to, out double before) && double.IsFinite(before) && before != 0) settings.SetGuessValue(from, before);
+        var executor = new StatementExecutor(store, _functionRegistry, settings, this) { EarlierUnitCheck = _subprogramUnitChecks.GetValueOrDefault(call) };
+        executor.Execute(model);
+        if (executor.LastUnitReport != null) _subprogramUnitChecks.TryAdd(call, Tuple.Create(executor.ExpandedEquationCount, executor.LastUnitReport));
+        if (!executor.SolveRemainingAlgebraicEquations() || executor.HasErrors)
+            throw new InvalidOperationException($"{sub.Name} has no solution: {(executor.HasErrors ? string.Join("; ", executor.ExecutionErrors) : executor.LastSolveReport?.DiagnosticsMessage)}");
+        foreach (var (to, from) in results)
+            if (from.EndsWith('$')) _variableStore.SetStringVariable(to, store.GetStringVariable(from));
+            else _variableStore.SetVariable(to, store.GetVariable(from));
+    }
+
     internal static readonly Dictionary<string, (int MinInputs, int MaxOutputs, string[] ParamNames)> BuiltinProcedureSpecs =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            ["LiBrSSCflash"]           = (3, 5, new[] { "h", "P", "X" }),
-            ["AB_PR"]                  = (4, 3, new[] { "T", "Tc", "Pc", "omega" }),
-            ["AB_MIX_PR"]              = (6, 2, new[] { "y1", "a1", "a2", "b1", "b2", "k12" }),
+            ["Q_LiBr"]                 = (4, 5, new[] { "Units$", "H", "P", "Z" }),
+            ["AB_PR"]                  = (3, 2, new[] { "Tr", "Pr", "w" }),
+            ["AB_MIX_PR"]              = (5, 2, new[] { "N" }),
             ["PipeFlow"]               = (7, 6, new[] { "Fluid$", "T", "P", "m_dot", "D", "L", "RelRough" }),
             ["External_Flow_Plate"]    = (6, 5, new[] { "Fluid$", "T_inf", "T_s", "P", "u_inf", "L" }),
             ["External_Flow_Cylinder"] = (6, 5, new[] { "Fluid$", "T_inf", "T_s", "P", "u_inf", "D" }),
@@ -1290,7 +1412,7 @@ public partial class ExpressionEvaluatorVisitor
             ["Inertia_Circle"]         = (1, 4, new[] { "D" }),
             ["Inertia_HollowCircle"]   = (2, 4, new[] { "D_o", "D_i" }),
             ["Inertia_IBeam"]          = (4, 4, new[] { "b", "h", "t_f", "t_w" }),
-            ["PYTHON"]                 = (1, 16, new[] { "Script$" })
+            ["PYTHON"]                 = (1, 1000, new[] { "Script$" })
         };
 
     internal bool TryEvaluateBuiltinProcedure(string name, IReadOnlyList<ExpressionNode> inputs, out double[] outputs)
@@ -1313,21 +1435,19 @@ public partial class ExpressionEvaluatorVisitor
                 outputs = EesHandbookLibraries.ExecutePythonCall(script, nums.ToArray(), strIn, BaseDirectory);
                 return true;
             }
-            case "LIBRSSCFLASH" when inputs.Count >= 3:
-                outputs = EesScientificDllParity.LiBrFlash(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), u);
+            case "Q_LIBR" when inputs.Count == 4:
+                outputs = LithiumBromide.Procedure(EvaluateString(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), Evaluate(inputs[3]));
                 return true;
-            case "AB_PR" when inputs.Count >= 4:
+            case "AB_PR" when inputs.Count == 3:
             {
-                var (a, b, dadt) = EesScientificDllParity.PengRobinsonAB(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]), Evaluate(inputs[3]));
-                outputs = new[] { a, b, dadt };
+                var (a, b) = CubicEquations.PengRobinson(Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]));
+                outputs = new[] { a, b };
                 return true;
             }
-            case "AB_MIX_PR" when inputs.Count >= 6:
+            case "AB_MIX_PR" when inputs.Count >= 5:
             {
-                var (am, bm) = EesScientificDllParity.PengRobinsonMixBinary(
-                    Evaluate(inputs[0]), Evaluate(inputs[1]), Evaluate(inputs[2]),
-                    Evaluate(inputs[3]), Evaluate(inputs[4]), Evaluate(inputs[5]));
-                outputs = new[] { am, bm };
+                var (a, b) = CubicEquations.PengRobinsonMixture(inputs.Select(Evaluate).ToArray());
+                outputs = new[] { a, b };
                 return true;
             }
             case "PIPEFLOW" when inputs.Count >= 7:

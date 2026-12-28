@@ -27,6 +27,13 @@ lexer grammar EesLexer;
 
     public override Antlr4.Runtime.IToken Emit()
     {
+        // The end of a line ends the equation. This is decided here, not by a condition in front of a rule: with one, ANTLR cannot
+        // keep its start state and works out all rules again for every token, which made reading a text 20 times slower.
+        if (Type == NEWLINE && ShouldEmitImplicitSemi())
+        {
+            Type = SEMI;
+            Channel = Antlr4.Runtime.TokenConstants.DefaultChannel;
+        }
         var token = base.Emit();
         if (token.Channel == Antlr4.Runtime.TokenConstants.DefaultChannel)
         {
@@ -80,7 +87,7 @@ DOTDOT     : '..' ;
 // literal (ignoring whitespace). Array subscripts (`X[5]`, `err[1..M]`)
 // follow an ID. Tracking _lastNonHiddenType disambiguates both with zero
 // conflict and delivers the unit string directly to NumberNode in the AST.
-UNIT_ANNOTATION : {_lastNonHiddenType == NUMBER || _lastNonHiddenType == RPAREN || _afterArrayLiteral}? '[' ~[\r\n\]]+ ']' ;
+UNIT_ANNOTATION : '[' {_lastNonHiddenType == NUMBER || _lastNonHiddenType == RPAREN || _afterArrayLiteral}? ~[\r\n\]]+ ']' ;
 
 // --- Single-char Operators & Delimiters ---
 PLUS       : '+' ;
@@ -125,9 +132,8 @@ COMMENT_QUOTE : '"' ( '""' | ~'"' )* '"' -> channel(HIDDEN) ;
 // after a binary operator) so a following line starting with `-x + y = 0` or
 // `-LAP(u) = f` is NEVER concatenated onto the previous equation's RHS.
 // Horizontal whitespace (WS) is kept separate from NEWLINE so trailing spaces
-// before '\n' never suppress NL_SEMI!
+// before '\n' never suppress the end of the equation. Emit() turns NEWLINE into SEMI.
 LINE_CONT : '&' [ \t]* '\r'? '\n' -> channel(HIDDEN) ;
-NL_SEMI   : {ShouldEmitImplicitSemi()}? ('\r'? '\n')+ -> type(SEMI) ;
 NEWLINE   : ('\r'? '\n')+ -> channel(HIDDEN) ;
 
 // --- Horizontal Whitespace (including CP1252 non-breaking space U+00A0) ---

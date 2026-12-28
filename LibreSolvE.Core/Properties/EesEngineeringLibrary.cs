@@ -144,87 +144,13 @@ public static class EesEngineeringLibrary
     // 2. NASA / JANAF External Procedure: CALL NASA(Species$, T : cp, h, s)
     // =========================================================================
 
-    public static (double Cp, double H, double S) EvaluateNasa(string species, double T, UnitSystemConfig units)
+    /// <summary>T in K, cp and s in kJ/kmol-K and h in kJ/kmol whatever the unit system is, as in EES.</summary>
+    public static (double Cp, double H, double S) EvaluateNasa(string species, double T)
     {
-        string sp = (species ?? "N2").Trim().Trim('\'', '"');
-        // Primary: exact NASA Glenn CEA 9-coefficient database (2,041 species, 200 K - 20,000 K)
-        if (NasaCeaDatabase.TryEvaluate(sp, T, null, units, out double cpNasa, out double hNasa, out double sNasa, out _))
-            return (cpNasa, hNasa, sNasa);
-
-        // Fallback: built-in JANAF combustion radicals & condensed carbon
-        if (TryEvaluateNasaRadicalOrCondensed(sp, T, units, out var radResult))
-            return radResult;
-
-        var argsT = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["T"] = T };
-        double pRef = units.PressureUnit.ToUpperInvariant() switch
-        {
-            "PA" => 100000.0,
-            "KPA" => 100.0,
-            "BAR" => 1.0,
-            "MPA" => 0.1,
-            "PSIA" => 14.5037738,
-            "ATM" => 0.986923,
-            _ => 100.0
-        };
-        var argsTP = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase) { ["T"] = T, ["P"] = pRef };
-        double cp = ThermophysicalProperties.Evaluate("Cp", sp, argsT, units);
-        double h = ThermophysicalProperties.Evaluate("Enthalpy_JANAF", sp, argsT, units);
-        double s = ThermophysicalProperties.Evaluate("Entropy_JANAF", sp, argsTP, units);
-        return (cp, h, s);
-    }
-
-    // JANAF / NASA standard combustion radicals & condensed carbon: (MolarMass, Hf298_kJ_kmol, S298_kJ_kmolK, CpA, CpB, CpC)
-    private static readonly Dictionary<string, (double M, double Hf, double S0, double A, double B, double C)> NasaExtras =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["C"]      = (12.011,     0.0,     5.74,   8.5,  0.015,  -4.2e-6),
-            ["C(gr)"]  = (12.011,     0.0,     5.74,   8.5,  0.015,  -4.2e-6),
-            ["Carbon"] = (12.011,     0.0,     5.74,   8.5,  0.015,  -4.2e-6),
-            ["OH"]     = (17.007,  38987.0,  183.71,  28.8,  0.0028, -2.0e-7),
-            ["H"]      = (1.008,  217999.0,  114.72,  20.786, 0.0,    0.0),
-            ["O"]      = (15.999, 249175.0,  161.06,  21.2, -0.0002,  0.0),
-            ["N"]      = (14.007, 472680.0,  153.30,  20.786, 0.0,    0.0),
-            ["NO2"]    = (46.006,  33095.0,  240.03,  34.0,  0.016,  -4.5e-6),
-            ["N2O"]    = (44.013,  82050.0,  219.96,  35.5,  0.018,  -5.0e-6),
-            ["SO2"]    = (64.064,-296842.0,  248.22,  38.5,  0.014,  -3.8e-6),
-            ["HO2"]    = (33.007,  12550.0,  229.10,  33.2,  0.013,  -3.2e-6),
-            ["H2O2"]   = (34.015,-136106.0,  232.95,  41.5,  0.022,  -5.5e-6),
-            ["CH"]     = (13.019, 594130.0,  183.04,  28.5,  0.0042, -5.0e-7),
-            ["CH2"]    = (14.027, 386390.0,  194.90,  33.0,  0.011,  -2.5e-6),
-            ["CH3"]    = (15.035, 145690.0,  194.17,  36.0,  0.021,  -5.0e-6),
-            ["CN"]     = (26.018, 435140.0,  202.64,  28.8,  0.0048, -8.0e-7),
-            ["HCN"]    = (27.026, 135140.0,  201.82,  34.5,  0.016,  -3.8e-6),
-        };
-
-    private static bool TryEvaluateNasaRadicalOrCondensed(string species, double T, UnitSystemConfig units, out (double Cp, double H, double S) res)
-    {
-        if (!NasaExtras.TryGetValue(species, out var p))
-        {
-            res = default;
-            return false;
-        }
-        double tK = Math.Clamp(ThermophysicalProperties.ToKelvin(T, units), 200.0, 6000.0);
-        double EvalCp(double t) => Math.Clamp(p.A + p.B * Math.Min(t, 2200.0) + p.C * Math.Min(t, 2200.0) * Math.Min(t, 2200.0), 6.0, 90.0);
-        double cpMol = EvalCp(tK);
-        double hMol = p.Hf;
-        double sMol = p.S0;
-        int steps = 24;
-        double dt = (tK - 298.15) / steps;
-        for (int i = 0; i < steps; i++)
-        {
-            double tm = 298.15 + (i + 0.5) * dt;
-            double cpm = EvalCp(tm);
-            hMol += cpm * dt;
-            sMol += (cpm / tm) * dt;
-        }
-        bool molar = units.MassBasis.Equals("molar", StringComparison.OrdinalIgnoreCase);
-        double massDiv = molar ? 1.0 : p.M;
-        double eScale = units.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) ? 1000.0
-            : units.EnergyUnit.Equals("Btu", StringComparison.OrdinalIgnoreCase) ? (1.0 / 1.05505585 / 2.20462262)
-            : 1.0;
-        double tScale = units.TemperatureUnit is "F" or "R" ? 5.0 / 9.0 : 1.0;
-        res = (cpMol / massDiv * eScale * tScale, hMol / massDiv * eScale, sMol / massDiv * eScale * tScale);
-        return true;
+        string name = species.Trim().Trim('\'', '"');
+        if (!NasaCeaDatabase.TryGetSpecies(name, out var found)) throw new ArgumentException($"NASA: there is no substance '{name}' in the database.");
+        var (cp, h, s) = NasaCeaDatabase.EvaluateMolarSI(found, T);
+        return (cp, h, s); // J/mol is kJ/kmol
     }
 
     // =========================================================================

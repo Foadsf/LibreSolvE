@@ -236,21 +236,47 @@ public sealed partial class LookupTableStore
         if (lines.Count == 0) return tbl;
 
         var sep = lines[0].Contains('\t') ? '\t' : ',';
-        var firstCols = lines[0].Split(sep).Select(s => s.Trim().Trim('"')).ToList();
+        // Separators inside "..." or '...' belong to the cell.
+        List<string> Cells(string line)
+        {
+            var cells = new List<string>();
+            int start = 0;
+            char quote = '\0';
+            for (int i = 0; i <= line.Length; i++)
+            {
+                if (i < line.Length && quote != '\0') { if (line[i] == quote) quote = '\0'; continue; }
+                if (i < line.Length && line[i] is ('"' or '\'') && line[start..i].Trim().Length == 0 && line.IndexOf(line[i], i + 1) > 0) { quote = line[i]; continue; }
+                if (i < line.Length && line[i] != sep) continue;
+                cells.Add(line[start..i].Trim());
+                start = i + 1;
+            }
+            return cells;
+        }
+        var firstCols = Cells(lines[0]).Select(s => s.Trim('"')).ToList();
         bool hasHeader = !firstCols.All(c => double.TryParse(c, NumberStyles.Any, CultureInfo.InvariantCulture, out _));
         int dataStart = hasHeader ? 1 : 0;
 
         if (hasHeader)
-            tbl.Columns.AddRange(firstCols);
+            foreach (string title in firstCols)
+            {
+                var parts = Regex.Match(title, @"^(.*\S)\s*\[([^\]]*)\]$");
+                tbl.Columns.Add(parts.Success ? parts.Groups[1].Value : title);
+                tbl.Units.Add(parts.Groups[2].Value);
+            }
         else
             for (int i = 0; i < firstCols.Count; i++) tbl.Columns.Add($"Col{i + 1}");
 
         for (int r = dataStart; r < lines.Count; r++)
         {
-            var parts = lines[r].Split(sep);
+            var parts = Cells(lines[r]);
             var row = new double[tbl.Columns.Count];
-            for (int c = 0; c < Math.Min(parts.Length, row.Length); c++)
-                double.TryParse(parts[c].Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out row[c]);
+            Array.Fill(row, double.NaN);
+            for (int c = 0; c < Math.Min(parts.Count, row.Length); c++)
+            {
+                var cell = Session.ModelFiles.Cell(parts[c].Length > 1 && parts[c][0] == '"' && parts[c][^1] == '"' ? parts[c][1..^1].Replace("\"\"", "\"") : parts[c]);
+                row[c] = cell.Number;
+                if (cell.Text is { } text) tbl.Text[(tbl.Rows.Count, c)] = text;
+            }
             tbl.Rows.Add(row);
         }
         return tbl;
@@ -731,7 +757,8 @@ public static partial class FormattedEquationRenderer
         {
             case NumberNode n:
                 string ns = n.Value.ToString("G8", CultureInfo.InvariantCulture);
-                return n.UnitAnnotation is null ? ns : $"{ns} [{n.UnitAnnotation}]";
+                if (n.UnitAnnotation is null) return n.Value < 0 && parentPrec > 1 ? $"({ns})" : ns;
+                return parentPrec > 2 ? $"({ns} [{n.UnitAnnotation}])" : $"{ns} [{n.UnitAnnotation}]";
             case VariableNode v:
                 return FormatIdent(v.Name);
             case StringLiteralNode sl:
@@ -739,11 +766,12 @@ public static partial class FormattedEquationRenderer
             case ArrayAccessNode a:
                 return $"{FormatIdent(a.BaseName)}{ToSubscript(string.Join(",", a.Indices.Select(i => FormatExpr(i))))}";
             case ArrayRangeNode r:
-                return $"{FormatIdent(r.BaseName)}[{FormatExpr(r.Start)}..{FormatExpr(r.End)}]";
+                return $"{FormatIdent(r.BaseName)}[{string.Join(",", r.PrefixIndices.Select(p => FormatExpr(p)).Append($"{FormatExpr(r.Start)}..{FormatExpr(r.End)}").Concat(r.SuffixIndices.Select(x => x is IndexRangeNode more ? $"{FormatExpr(more.Start)}..{FormatExpr(more.End)}" : FormatExpr(x))))}]";
             case NamedArgNode na:
                 return $"{FormatIdent(na.Name)}={FormatExpr(na.Value)}";
             case UnaryOperationNode u:
-                return u.Operator == UnaryOperator.Minus ? $"-{FormatExpr(u.Operand, 3)}" : $"+{FormatExpr(u.Operand, 3)}";
+                string signed = (u.Operator == UnaryOperator.Minus ? "-" : "+") + FormatExpr(u.Operand, 3);
+                return parentPrec > 1 ? $"({signed})" : signed;
             case BinaryOperationNode b:
             {
                 int prec = b.Operator switch
@@ -757,7 +785,7 @@ public static partial class FormattedEquationRenderer
                 if (b.Operator == BinaryOperator.Power && b.Right is NumberNode expNum &&
                     Math.Abs(expNum.Value - Math.Round(expNum.Value)) < 1e-9 && Math.Abs(expNum.Value) < 100)
                 {
-                    res = $"{FormatExpr(b.Left, 4)}{ToSuperscript(((int)Math.Round(expNum.Value)).ToString())}";
+                    res = $"{FormatExpr(b.Left, 5)}{ToSuperscript(((int)Math.Round(expNum.Value)).ToString())}";
                 }
                 else
                 {
@@ -771,7 +799,9 @@ public static partial class FormattedEquationRenderer
                         BinaryOperator.Concat => " ‖ ",
                         _ => " "
                     };
-                    res = $"{FormatExpr(b.Left, prec)}{sym}{FormatExpr(b.Right, prec)}";
+                    // a - (b - c), a / (b · c) and a^(b^c) need their brackets.
+                    int right = b.Operator is BinaryOperator.Subtract or BinaryOperator.Divide or BinaryOperator.Power ? prec + 1 : prec;
+                    res = $"{FormatExpr(b.Left, b.Operator == BinaryOperator.Power ? prec + 1 : prec)}{sym}{FormatExpr(b.Right, right)}";
                 }
                 return prec < parentPrec ? $"({res})" : res;
             }

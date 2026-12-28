@@ -8,6 +8,8 @@ using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Ast;
 
+using LibreSolvE.Core.External;
+
 namespace LibreSolvE.Core.IO;
 
 /// <summary>
@@ -19,7 +21,7 @@ namespace LibreSolvE.Core.IO;
 public static partial class UserlibLoader
 {
     /// <summary>How to make EES's libraries available; the end of a sentence in error messages.</summary>
-    public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB file, or put it in a Userlib folder next to the model.";
+    public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB or .DLL file, or put it in a Userlib folder next to the model.";
 
     [GeneratedRegex(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex DefinitionRegexPattern();
@@ -53,8 +55,11 @@ public static partial class UserlibLoader
     public static void LoadInto(EesFileNode model, string source, string? modelFolder, LookupTableStore tables, Func<string, EesFileNode> parser)
     {
         var folders = GetSearchDirectories(modelFolder);
-        if (folders.Count == 0) return;
-        var files = folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories)).ToList();
+        var inclusions = Included.Matches(source).Select(m => m.Groups[1].Value).ToLookup(ExternalRoutine.IsLibrary);
+        var included = inclusions[true].SelectMany(ExternalRoutine.In).ToList();
+        if (folders.Count == 0 && !inclusions.Any()) return;
+        var files = inclusions[false].Select(f => Path.GetDirectoryName(f)!).Distinct().SelectMany(Directory.EnumerateFiles).Where(f => Path.GetExtension(f).ToLowerInvariant() is not (".lib" or ".lse"))
+            .Concat(folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories))).Distinct().ToList();
 
         var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".csv")) lookups.TryAdd(Path.GetFileNameWithoutExtension(f), f);
@@ -65,7 +70,8 @@ public static partial class UserlibLoader
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse"))
             if (ReadLibrary(f, parser) is { } library)
                 foreach (string name in library.Public) definedIn.TryAdd(name, library);
-        if (definedIn.Count == 0) return;
+        var dlls = files.Where(ExternalRoutine.IsLibrary).ToList();
+        if (definedIn.Count == 0 && dlls.Count == 0 && included.Count == 0) return;
 
         var own = model.Functions.Select(f => f.Name).Concat(model.Procedures.Select(p => p.Name)).Concat(model.Subprograms.Select(p => p.Name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var loaded = new HashSet<Library>();
@@ -73,7 +79,16 @@ public static partial class UserlibLoader
         var seen = new HashSet<string>(queue, StringComparer.OrdinalIgnoreCase);
         while (queue.TryDequeue(out string? name))
         {
-            if (own.Contains(name) || !definedIn.TryGetValue(name, out var library) || !loaded.Add(library)) continue;
+            if (own.Contains(name)) continue;
+            // A DLL that the model includes comes before everything; one in the library folders only gives what LSE does not have itself.
+            if (included.Find(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } wanted) { model.Externals[name] = wanted; continue; }
+            if (!definedIn.TryGetValue(name, out var library))
+            {
+                if (dlls.Count > 0 && !Evaluation.ExpressionEvaluatorVisitor.IsBuiltIn(name)
+                    && dlls.SelectMany(ExternalRoutine.In).FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { } found) model.Externals[name] = found;
+                continue;
+            }
+            if (!loaded.Add(library)) continue;
             var (ast, error) = library.Parsed.Value;
             if (ast == null) throw new InvalidDataException($"'{name}' is defined in the library file '{library.Path}', which could not be read: {error}");
             model.Functions.AddRange(ast.Functions.Where(f => own.Add(f.Name)));
@@ -82,6 +97,10 @@ public static partial class UserlibLoader
             foreach (string call in library.Calls) if (seen.Add(call)) queue.Enqueue(call);
         }
     }
+
+    [GeneratedRegex(@"^\s*\$Include '(.+\.(?:(?:dlf|dlp|fdl|dll)(?:64)?|lib))'\s*$", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex IncludedPattern();
+    private static readonly Regex Included = IncludedPattern();
 
     private static HashSet<string> CallsIn(string source)
         => CallRegex.Matches(CommentRegex.Replace(source, " ")).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase);

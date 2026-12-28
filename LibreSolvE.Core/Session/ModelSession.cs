@@ -534,7 +534,13 @@ public sealed partial class ModelSession
         var (column, lastColumn) = command.Option("C") is { Length: > 0 } c ? Scope.Range(c) : (1, table.Columns.Count);
         table = table.Part(row, column, lastRow, lastColumn);
         string extension = Path.GetExtension(file).ToLowerInvariant();
-        if (extension is ".lkt" or ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files can be read but not written. A .txt file with the options /E /N holds the same and opens in EES as a Lookup table.");
+        if (extension == ".lkt")
+        {
+            Messages.Add($"Wrote {ModelFiles.WriteLookup(file, Folder, IO.EesLibraryFiles.WriteLookup(table, out var withoutUnits))}");
+            if (withoutUnits.Count > 0) Messages.Add($"The units of {string.Join(", ", withoutUnits)} did not fit in the file, which has room for 30 characters for a name with its units.");
+            return;
+        }
+        if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. A .lkt file holds the same and opens in EES as a Lookup table.");
         Write(file, table.ToText(extension == ".csv" ? ',' : '\t', command.Has("N"), command.Has("T"), command.Has("E") && extension == ".txt", !command.Has("Q")), command.Has("A"));
     }
 

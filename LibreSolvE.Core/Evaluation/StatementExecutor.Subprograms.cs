@@ -40,6 +40,11 @@ public partial class StatementExecutor
         var names = new Renaming($"__sub{++_subprogramCalls}_{sub.Name}_");
         for (int i = 0; i < formals.Count; i++) names.Add(formals[i].Replace(" ", ""), actuals[i], text => IndexValue(text, sizes, sub, call), Whole);
 
+        // $Common names are variables of the main program.
+        foreach (string name in sub.Body.OfType<DirectiveNode>().Select(d => d.Text.Trim()).Where(d => d.StartsWith("$Common", StringComparison.OrdinalIgnoreCase))
+                     .SelectMany(d => d[7..].Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)))
+            names.Scalars.TryAdd(name, new VariableNode(name) { Line = call.Line });
+
         var definitions = sub.Body.Where(s => s is EquationNode { LeftHandSide: VariableNode v } && sizes.ContainsKey(v.Name)).ToHashSet();
         var body = new List<StatementNode>();
         foreach (var statement in sub.Body)
@@ -77,6 +82,7 @@ public partial class StatementExecutor
             {
                 case ArrayAccessNode a: a.Indices.ForEach(Take); break;
                 case ArrayRangeNode r: Take(r.Start); Take(r.End); r.PrefixIndices.ForEach(Take); r.SuffixIndices.ForEach(Take); break;
+                case IndexRangeNode i: Take(i.Start); Take(i.End); break;
                 case BinaryOperationNode b: Look(b.Left); Look(b.Right); break;
                 case UnaryOperationNode u: Look(u.Operand); break;
                 case NamedArgNode n: Look(n.Value); break;
@@ -169,6 +175,8 @@ public partial class StatementExecutor
                 return new ArrayAccessNode(names.Prefix + a.BaseName, All(a.Indices)) { Line = a.Line };
             case ArrayRangeNode r when names.Arrays.TryGetValue(r.BaseName, out var array):
                 return new ArrayRangeNode(array.Range.BaseName, Shifted(r.Start, array.Shift), Shifted(r.End, array.Shift), array.Range.PrefixIndices, array.Range.SuffixIndices) { Line = r.Line };
+            case IndexRangeNode i:
+                return new IndexRangeNode(Go(i.Start), Go(i.End)) { Line = i.Line };
             case ArrayRangeNode r:
                 return new ArrayRangeNode(names.Prefix + r.BaseName, Go(r.Start), Go(r.End), All(r.PrefixIndices), All(r.SuffixIndices)) { Line = r.Line };
             case ArrayLiteralNode l:
