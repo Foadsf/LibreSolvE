@@ -130,7 +130,24 @@ they write. A model can write only data files (`.csv`, `.dat`, `.tab`, `.txt`, `
 inside a model cannot delete or replace other files or start a program. `lse --no-files` writes nothing.
 A path on a Windows drive, or in a folder that does not exist, is taken next to the model.
 
-**Macros.** `lse macro file.emf [model]`, or File > Play Macro in the apps, plays an EES macro:
+**Libraries.** The functions, tables, fluids and DLLs in these folders count in every model, the first one that has a name wins:
+those opened with File > Load Library or `--library`, those in `LSE_USERLIB_DIR`, those in the Preferences, `Userlib` next to the
+model, and `Userlib` next to the program. Folders inside them count too.
+
+**Preferences and Default Info.** The apps and `lse` share `LibreSolvE/preferences.json` in the user's data folder. Default Info gives
+guess, limits and units by the first letter of a variable, for variables that the model says nothing about; it can change which root is
+found, so `lse --no-preferences` leaves it out and `lse verify-ees` never uses it. The unit system chosen for new models is written into
+them as a `$UnitSystem` line. EES's `.PRF`, `.DVI` and `.VAR` files are not read as preferences.
+
+**Autosave.** Changes that are not saved go to a copy every 5 minutes (Preferences, 0 for never). As in EES it lies next to the
+model with `~` before its name, and it is removed when the model is saved or its changes are given up. When an app finds a copy that
+is newer than the model, it asks which one to open.
+
+**Calls.** Outputs of a `CALL` can be left out, at the end or between commas: `CALL P(1: , y)`. `$RequiredOutputs` is accepted. The
+variables of a module are listed as `Turbine\2.h`: the module, the number of the call, and the name. An error inside a function,
+procedure or subprogram tells its line and from where it was called, like EES's TraceBack.
+
+**Macros.** `lse macro file.emf [model]`, or File > Open or Create Macro and Play Macro in the apps, plays an EES macro:
 opening and saving, solving, tables, Min/Max, uncertainty, lookup tables, plots, property plots,
 `REPEAT`/`UNTIL`, `IF`, `GOTO`, the clipboard, `EXCEL.` on `.xlsx` files and `WORD.` on `.docx` files. A macro starts a
 program only after you agree (`--allow-run` on the command line). `Print` commands print, or write a PDF.
@@ -141,7 +158,7 @@ The serial port commands work on a real port. MATLAB commands run in [GNU Octave
 files, and most of those are 32-bit Windows programs, which no 64-bit program can load. LibreSolvE runs them in a small
 separate program: directly on Windows, and with [Wine](https://www.winehq.org) on Linux and macOS (for 32-bit files, a Wine
 that runs 32-bit programs). `$Include 'my.dll'` makes the routines of a file known; files beside an included library, in the
-`Userlib` folder next to the model, or in `LSE_USERLIB_DIR` are found by name. `lse dll my.dll` lists what is in a file. The units
+`Userlib` folder next to the model, or in another library folder are found by name. `lse dll my.dll` lists what is in a file. The units
 that a routine states for its arguments and results take part in the unit check. A routine that fails or crashes stops the
 calculation with its message, not the app. A call takes about 1 ms. A DLL is a
 program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, and `LSE_WINEPREFIX`
@@ -286,7 +303,7 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
-- EES's Make Distributable Program, Debug window and Report window.
+- EES's Make Distributable Program, Debug window, Report window and Library Manager. The macro window does not record what you do in the menus.
 - A text file (`.lse`) holds the equations only. The apps ask before they save a model with tables or a Diagram window as text.
 - Purge Unused Variables leaves an empty record in the `.EES` file where it removes one between others, because tables and
   plots refer to variables by position.

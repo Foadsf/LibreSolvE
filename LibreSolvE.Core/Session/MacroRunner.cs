@@ -41,10 +41,20 @@ public sealed partial class MacroRunner
     public bool RunFile(string path)
     {
         if (!File.Exists(path)) throw new FileNotFoundException($"There is no macro file '{path}'.");
+        return Run(ReadFile(path));
+    }
+
+    /// <summary>The commands in a macro file.</summary>
+    /// <exception cref="InvalidDataException">The file is a picture.</exception>
+    public static string ReadFile(string path)
+    {
         byte[] bytes = File.ReadAllBytes(path);
         if (bytes.Contains((byte)0)) throw new InvalidDataException($"'{Path.GetFileName(path)}' is not an EES macro. Pictures (Enhanced Metafiles) have the same extension.");
-        return Run(System.Text.Encoding.Latin1.GetString(bytes));
+        return System.Text.Encoding.Latin1.GetString(bytes);
     }
+
+    /// <summary>Writes commands as EES reads them: Windows line ends and one byte for a character.</summary>
+    public static void WriteFile(string path, string text) => File.WriteAllText(path, text.ReplaceLineEndings("\r\n"), System.Text.Encoding.Latin1);
 
     [GeneratedRegex(@"^(?:LABEL\s+)?(\d{1,5})\s*:(?!=)\s*(.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex LabelPattern();
@@ -496,7 +506,12 @@ public sealed partial class MacroRunner
                 break;
             case "PRINT": Write("  " + _session.Print(c.Arguments)); break;
             case "CHECKBOX" or "RADIOBUTTON": Control(c, first == "CHECKBOX"); break;
-            case "LOADLIB": Environment.SetEnvironmentVariable("LSE_USERLIB_DIR", ModelFiles.Resolve(FileName(line, "LOADLIB"), _session.Folder)); break;
+            case "LOADLIB":
+            {
+                string named = ModelFiles.Resolve(FileName(line, "LOADLIB"), _session.Folder);
+                IO.UserlibLoader.LoadFolder(File.Exists(named) ? Path.GetDirectoryName(named)! : named);
+                break;
+            }
             default: throw new NotSupportedException($"'{(first.Length > 0 ? line.Split(' ', '(')[0] : line)}' is not a macro command.");
         }
         _session.Changed();

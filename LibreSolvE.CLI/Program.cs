@@ -39,6 +39,18 @@ internal static class Program
             return 0;
         }
 
+        // The libraries and Default Info of the Preferences count here too. A comparison with EES has to be the same on every computer.
+        if (args.Contains("--no-preferences")) args = args.Where(a => a != "--no-preferences").ToArray();
+        else if (args[0].ToLowerInvariant() is not ("verify-ees" or "bench")) Preferences.Load().Apply();
+        while (Array.IndexOf(args, "--library") is >= 0 and var at)
+        {
+            if (at + 1 == args.Length) { Console.Error.WriteLine("Error: --library needs a folder."); return 2; }
+            try { UserlibLoader.LoadFolder(args[at + 1]); }
+            catch (InvalidDataException ex) { Console.Error.WriteLine($"Error: {ex.Message}"); return 2; }
+            args = args.Where((_, i) => i != at && i != at + 1).ToArray();
+        }
+        if (args.Length == 0) { PrintUsage(); return 0; }
+
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
         if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
@@ -1418,6 +1430,8 @@ internal static class Program
         Console.WriteLine("  --plot-dir <dir>               Save the plots of the file and of {$PLOT ...} as SVG");
         Console.WriteLine("  --export-csv <file.csv>        Export solution, integral, or parametric table as CSV");
         Console.WriteLine("  --no-files                     Do not carry out $Export, $SaveTable, $RunMacroAfter ... after solving");
+        Console.WriteLine("  --library <folder>             Use the .LIB, .LKT and DLL files in a folder; may be given more than once");
+        Console.WriteLine("  --no-preferences               Leave out the libraries and Default Info that the apps keep in their Preferences");
         Console.WriteLine("  --json                         Machine-readable JSON output");
         Console.WriteLine("  -q, --quiet                    Suppress console output (exit code only)");
     }

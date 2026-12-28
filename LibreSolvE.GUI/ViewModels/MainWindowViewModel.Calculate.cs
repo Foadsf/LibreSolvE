@@ -276,7 +276,11 @@ public partial class MainWindowViewModel
     public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _tablesChanged || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
     private int _savedDiagram;
 
-    private void MarkSaved() => (_savedText, _savedDiagram, _tablesChanged) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0, false);
+    private void MarkSaved()
+    {
+        (_savedText, _savedDiagram, _tablesChanged) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0, false);
+        DropAutosave();
+    }
 
     /// <summary>False when the user wants to go on editing. Asks only when equations would be lost.</summary>
     public async Task<bool> MayDiscardAsync()
@@ -284,6 +288,7 @@ public partial class MainWindowViewModel
         if (_window == null || !HasUnsavedChanges || string.IsNullOrWhiteSpace(EquationsVM.EquationText)) return true;
         int choice = await AskAsync("Unsaved changes", $"Save the changes to {(string.IsNullOrEmpty(_filePath) ? "this model" : Path.GetFileName(_filePath))}?", "Save", "Don't save", "Cancel");
         if (choice == 0) { await SaveFileAsync(); return !HasUnsavedChanges; }
+        if (choice == 1) DropAutosave();
         return choice == 1;
     }
 

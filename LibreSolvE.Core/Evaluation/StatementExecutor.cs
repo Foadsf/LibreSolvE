@@ -301,6 +301,9 @@ public partial class StatementExecutor
         }
 
         ApplyLaterVarInfo();
+        if (_solverSettings.LetterDefaults != null)
+            foreach (string name in _allExpandedEquations.SelectMany(e => new[] { e.LeftHandSide, e.RightHandSide }).Concat(_callStatements.SelectMany(c => c.Inputs.Concat(c.Outputs))).SelectMany(CollectVars).Distinct(StringComparer.OrdinalIgnoreCase))
+                if (_solverSettings.DefaultFor(name) is { Units.Length: > 0 } start && string.IsNullOrWhiteSpace(_variableStore.GetUnit(name))) _variableStore.SetUnit(name, start.Units);
 
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;

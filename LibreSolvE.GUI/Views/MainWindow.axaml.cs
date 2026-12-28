@@ -27,6 +27,7 @@ public partial class MainWindow : Window
         AddHandler(GotFocusEvent, (_, e) => { if ((e.Source as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) is { } cells) (_edited, _editedCells) = (null, cells); else if (e.Source is TextBox box) (_edited, _editedCells) = (box, null); }, RoutingStrategies.Bubble);
         Closing += OnClosing;
         if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
+        else Opened += async (_, _) => await viewModel.OfferAutosavedAsync();
     }
 
     private bool _mayClose;

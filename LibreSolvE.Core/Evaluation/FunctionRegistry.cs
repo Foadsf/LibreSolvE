@@ -64,7 +64,7 @@ public class FunctionRegistry
     public FunctionInfo GetFunctionInfo(string name)
     {
         if (_functions.TryGetValue(name, out var info)) return info;
-        throw new KeyNotFoundException($"Function '{name}' is not registered.");
+        throw new KeyNotFoundException($"There is no function '{name}'. If it is part of an EES library, {IO.UserlibLoader.Hint}");
     }
 
     public double EvaluateFunction(string name, double[] args)

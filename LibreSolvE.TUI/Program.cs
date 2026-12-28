@@ -72,7 +72,9 @@ internal static class Program
         Application.Init();
         try
         {
-            var win = new WorkbenchWindow(initialFile, macro);
+            var preferences = Preferences.Load();
+            preferences.Apply();
+            var win = new WorkbenchWindow(initialFile, macro, preferences);
             Application.Top.Add(win);
             Application.Run();
         }
@@ -129,8 +131,9 @@ internal sealed partial class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile, string? macro) : base($" LibreSolvE {LseEngine.Version} ")
+    public WorkbenchWindow(string? initialFile, string? macro, Preferences preferences) : base($" LibreSolvE {LseEngine.Version} ")
     {
+        _preferences = preferences;
         X = 0; Y = 0;
         Width = Dim.Fill();
         Height = Dim.Fill();
@@ -156,6 +159,8 @@ internal sealed partial class WorkbenchWindow : Window
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
             ("_File", "_Print...", Key.CtrlMask | Key.P, "Ctrl+P", () => Print()),
             ("_File", "_Recent Files...", Key.Null, "", OpenRecent),
+            ("_File", "Load Li_brary...", Key.Null, "", LoadLibrary),
+            ("_File", "Open or Cr_eate Macro...", Key.Null, "", EditMacro),
             ("_File", "Play _Macro...", Key.Null, "", ChooseMacro),
             ("_File", "Report (_HTML)...", Key.Null, "", () => SaveReport(".html")),
             ("_File", "Report (_LaTeX)...", Key.Null, "", () => SaveReport(".tex")),
@@ -175,6 +180,8 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
             ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
             ("_Options", "_Constants", Key.Null, "", ShowConstants),
+            ("_Options", "_Default Info...", Key.Null, "", EditDefaultInfo),
+            ("_Options", "P_references...", Key.Null, "", EditPreferences),
             ("_Options", "_Purge Unused Variables...", Key.Null, "", PurgeUnused),
             ("_Options", "Unit _System...", Key.Null, "", ChooseUnitSystem),
             ("_Options", "Stop C_riteria...", Key.Null, "", ChooseStopCriteria),
@@ -319,7 +326,7 @@ internal sealed partial class WorkbenchWindow : Window
         else if (macro == null) LoadTemplate(RankineTemplate, "Rankine cycle");
         else Show(null, "");
         _editor.SetFocus();
-        if (macro != null) Loaded += () => { Stop(); PlayMacro(macro); };
+        Loaded += () => { StartAutosave(); if (macro != null) { Stop(); PlayMacro(macro); } else OfferAutosaved(); };
     }
 
     private static TextView MakeReadOnlyView() => new()
@@ -416,6 +423,7 @@ internal sealed partial class WorkbenchWindow : Window
         }
         RecentFiles.Add(path);
         Show(path, _doc.EquationsText);
+        if (IsCurrentTop) OfferAutosaved();
     }
 
     private void LoadTemplate(string code, string name)
@@ -431,6 +439,7 @@ internal sealed partial class WorkbenchWindow : Window
         if (IsSaved) return true;
         int choice = MessageBox.Query("Unsaved changes", $"Save the changes to {(_currentFile == null ? "this model" : Path.GetFileName(_currentFile))}?", "Save", "Don't save", "Cancel");
         if (choice == 0) { Save(_currentFile); return IsSaved; }
+        if (choice == 1) DropAutosave();
         return choice == 1;
     }
 
@@ -442,10 +451,10 @@ internal sealed partial class WorkbenchWindow : Window
     {
         if (!MayDiscard()) return;
         _doc = new EesDocument();
-        Show(null, "");
+        Show(null, _preferences.NewModelText(), solve: false);
     }
 
-    private void Show(string? path, string equations)
+    private void Show(string? path, string equations, bool solve = true)
     {
         Stop();
         _currentFile = path;
@@ -456,7 +465,7 @@ internal sealed partial class WorkbenchWindow : Window
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
         ShowStoredTables();
         RenderPlots(null, null);
-        if (equations.Length > 0) SolveCurrent();
+        if (solve && equations.Length > 0) SolveCurrent();
         else Banner("New model. F2 solves, F1 lists the keys.");
     }
 
@@ -493,14 +502,7 @@ internal sealed partial class WorkbenchWindow : Window
         {
             if (IsEesPath(path))
             {
-                var copy = _doc.IsBinarySource ? _doc.CloneForEditing() : _doc;
-                copy.EquationsText = Source;
-                if (_lastResult is { Succeeded: true, Store: not null } solved)
-                {
-                    copy.UnitSystem = solved.UnitSystem;
-                    copy.SetSolution(solved.Store, solved.IntegralTable);
-                }
-                _session?.StoreIn(copy);
+                var copy = DocumentToSave();
                 EesBinaryCodec.WriteFile(copy, path);
                 note = copy.SavingNote;
             }
@@ -516,6 +518,19 @@ internal sealed partial class WorkbenchWindow : Window
         MarkSaved();
         Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
+    }
+
+    private EesDocument DocumentToSave()
+    {
+        var copy = _doc.IsBinarySource ? _doc.CloneForEditing() : _doc;
+        copy.EquationsText = Source;
+        if (_lastResult is { Succeeded: true, Store: not null } solved)
+        {
+            copy.UnitSystem = solved.UnitSystem;
+            copy.SetSolution(solved.Store, solved.IntegralTable);
+        }
+        _session?.StoreIn(copy);
+        return copy;
     }
 
     /// <summary>A text file holds only equations. Changed tables or a changed Diagram go to an .ees file next to it if the user wants; false after Cancel.</summary>
@@ -680,21 +695,23 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void ChooseMacro()
     {
-        var dialog = new OpenDialog("Play Macro", "An EES macro (.emf)") { DirectoryPath = _currentDir };
-        Application.Run(dialog);
-        if (!dialog.Canceled && dialog.FilePath?.ToString() is { } path && File.Exists(path)) PlayMacro(path);
+        if (MayDiscardMacro() && AskForMacro("Play Macro") is { } path) PlayMacro(path);
     }
 
     private void PlayMacro(string path)
     {
-        string name = Path.GetFileName(path);
+        if (ReadMacro(path)) PlayMacroText(Path.GetFileName(path), _macro);
+    }
+
+    private void PlayMacroText(string name, string text)
+    {
         var log = new List<string>();
         ShowTab(_macroView);
         WithSession($"Playing {name}", session =>
         {
             session.MayChangeFiles = true;
             var runner = new MacroRunner(session) { Logged = line => { lock (log) log.Add(line); } };
-            try { return runner.RunFile(path) ? null : runner.Error; }
+            try { return runner.Run(text) ? null : runner.Error; }
             finally { session.MayChangeFiles = false; }
         }, error =>
         {

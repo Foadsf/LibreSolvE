@@ -21,7 +21,7 @@ namespace LibreSolvE.Core.IO;
 public static partial class UserlibLoader
 {
     /// <summary>How to make EES's libraries available; the end of a sentence in error messages.</summary>
-    public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB or .DLL file, or put it in a Userlib folder next to the model.";
+    public const string Hint = "choose the folder with the .LIB or .DLL file with File > Load Library, name it with --library or LSE_USERLIB_DIR, or put the file in a Userlib folder next to the model.";
 
     [GeneratedRegex(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex DefinitionRegexPattern();
@@ -42,9 +42,39 @@ public static partial class UserlibLoader
     private static readonly ConcurrentDictionary<string, (DateTime Stamp, Library? Library)> Libraries = new();
     private static readonly ConcurrentDictionary<string, (DateTime Stamp, LookupTable Table)> Tables = new();
 
+    /// <summary>The folders in the user's Preferences.</summary>
+    public static IReadOnlyList<string> PreferredFolders { get; set; } = Array.Empty<string>();
+
+    private static readonly List<string> LoadedFolders = new();
+
+    /// <summary>All files in a folder and below. One that has gone, such as that of a memory stick, or that may not be read has none.</summary>
+    private static IReadOnlyList<string> FilesIn(string folder)
+    {
+        try { return Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }).ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+    }
+
+    /// <summary>EES's Load Library: every model can use the libraries, tables and DLLs in the folder until the app ends.</summary>
+    /// <returns>The names that the libraries define, and how many other files there are for models.</returns>
+    /// <exception cref="InvalidDataException">There is nothing for EES in the folder.</exception>
+    public static (IReadOnlyList<string> Names, int Others) LoadFolder(string folder)
+    {
+        folder = Path.GetFullPath(folder);
+        if (!Directory.Exists(folder)) throw new InvalidDataException($"There is no folder {folder}.");
+        var files = FilesIn(folder);
+        var names = files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse").Select(f => ReadLibrary(f, LseEngine.ParseToAst)).OfType<Library>().SelectMany(l => l.Public).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        int others = files.Count(f => ExternalRoutine.IsLibrary(f) || Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".mhe" or ".idg");
+        if (names.Count + others == 0) throw new InvalidDataException($"There are no libraries (.lib, .lkt, .dll, .dlf, .dlp, .fdl) in {folder}.");
+        lock (LoadedFolders) if (!LoadedFolders.Contains(folder)) LoadedFolders.Insert(0, folder);
+        return (names, others);
+    }
+
     public static IReadOnlyList<string> GetSearchDirectories(string? modelFolder)
     {
-        var folders = (Environment.GetEnvironmentVariable("LSE_USERLIB_DIR") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        List<string> folders;
+        lock (LoadedFolders) folders = LoadedFolders.ToList();
+        folders.AddRange((Environment.GetEnvironmentVariable("LSE_USERLIB_DIR") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        folders.AddRange(PreferredFolders);
         if (!string.IsNullOrWhiteSpace(modelFolder)) folders.Add(Path.Combine(modelFolder, "Userlib"));
         folders.Add(Path.Combine(AppContext.BaseDirectory, "Userlib"));
         return folders.Where(Directory.Exists).Select(Path.GetFullPath).Distinct().ToList();
@@ -59,7 +89,7 @@ public static partial class UserlibLoader
         var included = inclusions[true].SelectMany(ExternalRoutine.In).ToList();
         if (folders.Count == 0 && !inclusions.Any()) return;
         var files = inclusions[false].Select(f => Path.GetDirectoryName(f)!).Distinct().SelectMany(Directory.EnumerateFiles).Where(f => Path.GetExtension(f).ToLowerInvariant() is not (".lib" or ".lse"))
-            .Concat(folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories))).Distinct().ToList();
+            .Concat(folders.SelectMany(FilesIn)).Distinct().ToList();
 
         Properties.UserFluids.Load(files);
         var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

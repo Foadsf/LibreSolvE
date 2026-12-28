@@ -1,0 +1,112 @@
+// LibreSolvE.Conformance/PreferencesTests.cs
+using System;
+using System.IO;
+using LibreSolvE.Core;
+using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
+using LibreSolvE.Core.Session;
+using Xunit;
+
+namespace LibreSolvE.Conformance;
+
+public class PreferencesTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("lse-prefs-").FullName;
+    public void Dispose() => Directory.Delete(_folder, recursive: true);
+
+    [Fact]
+    public void Preferences_ComeBackAsTheyWereSaved()
+    {
+        string file = Path.Combine(_folder, "new", "preferences.json");
+        var given = new Preferences { LibraryFolders = { "/a b" }, UnitSystem = "SI K bar kJ mass", AutosaveMinutes = 0, FontSize = 17, DarkTheme = true, Letters = Preferences.ParseLetters("t guess=300 lower=0 units=K\nP* units='bar' upper=1e5\n\nx") };
+        given.Save(file);
+        var read = Preferences.Load(file);
+        Assert.Equal((given.LibraryFolders[0], given.UnitSystem, 0, 17.0, true), (read.LibraryFolders[0], read.UnitSystem, read.AutosaveMinutes, read.FontSize, read.DarkTheme));
+        Assert.Equal("P upper=100000 units=bar\nT guess=300 lower=0 units=K", read.LettersText());
+        Assert.Equal("$UnitSystem SI K bar kJ mass\n\n", read.NewModelText());
+    }
+
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("{\"LibraryFolders\":null,\"Letters\":{\"T\":null},\"FontSize\":-5}")]
+    public void ADamagedFile_IsNoReasonNotToStart(string text)
+    {
+        string file = Path.Combine(_folder, "p.json");
+        File.WriteAllText(file, text);
+        var read = Preferences.Load(file);
+        Assert.Empty(read.LibraryFolders);
+        Assert.Empty(read.Letters);
+        Assert.InRange(read.FontSize, 8, 40);
+    }
+
+    [Theory]
+    [InlineData("Temp guess=3", "one letter")]
+    [InlineData("T guess=warm", "needs a number")]
+    [InlineData("T gess=3", "none of")]
+    [InlineData("T lower=5 upper=1", "above")]
+    [InlineData("T guess=0 lower=5", "outside")]
+    public void AWrongLine_IsExplained(string line, string reason)
+        => Assert.Contains(reason, Assert.Throws<FormatException>(() => Preferences.ParseLetters(line)).Message);
+
+    [Fact]
+    public void AUnitSystem_IsChecked()
+    {
+        Assert.Equal("SI C kPa", Preferences.CheckedUnitSystem(" $UnitSystem  SI  C kPa "));
+        Assert.Throws<FormatException>(() => Preferences.CheckedUnitSystem("SI furlong"));
+    }
+
+    [Fact]
+    public void AnAutosavedCopy_IsFoundUntilTheModelIsSaved()
+    {
+        string model = Path.Combine(_folder, "m.lse");
+        File.WriteAllText(model, "x=1");
+        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddMinutes(-1));
+        Assert.Null(Autosave.LeftBy(model));
+        Assert.True(Autosave.Write(new EesDocument { EquationsText = "x=2" }, model));
+        string copy = Autosave.LeftBy(model)!;
+        Assert.Equal("~m.lse.ees", Path.GetFileName(copy));
+        Assert.Equal("x=2", EesBinaryCodec.ReadFile(copy).EquationsText.Trim());
+        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddMinutes(1));
+        Assert.Null(Autosave.LeftBy(model));
+        Autosave.Discard(model);
+        Assert.Equal(new[] { model }, Directory.GetFiles(_folder));
+        Assert.Equal("~M.EES", Path.GetFileName(Autosave.CopyOf("/x/M.EES")));
+    }
+
+    [Fact]
+    public void ALoadedFolder_CountsInEveryModel()
+    {
+        Assert.Throws<InvalidDataException>(() => UserlibLoader.LoadFolder(_folder));
+        Directory.CreateDirectory(Path.Combine(_folder, "deep"));
+        File.WriteAllText(Path.Combine(_folder, "deep", "mine.lib"), "function thriceloaded(q)\n thriceloaded=3*q\nend\n");
+        Assert.False(LseEngine.Run("y=thriceloaded(4)").SolveSucceeded);
+        Assert.Equal("thriceloaded", Assert.Single(UserlibLoader.LoadFolder(_folder).Names), ignoreCase: true);
+        Assert.Equal(12, LseEngine.Run("y=thriceloaded(4)").Store!.GetVariable("y"));
+    }
+
+    [Fact]
+    public void AFolderThatVanishesOrCannotBeRead_StopsNoModel()
+    {
+        string lib = Path.Combine(_folder, "stick"), closed = Path.Combine(lib, "closed");
+        Directory.CreateDirectory(closed);
+        File.WriteAllText(Path.Combine(lib, "v.lib"), "function vanishing(q)\n vanishing=q\nend\n");
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(closed, UnixFileMode.None);
+        UserlibLoader.LoadFolder(lib);
+        Assert.Equal(7, LseEngine.Run("y=vanishing(7)").Store!.GetVariable("y"));
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        Directory.Delete(lib, recursive: true);
+        Assert.True(LseEngine.Run("y=7").SolveSucceeded);
+        Assert.Contains("Load Library", LseEngine.Run("y=vanishing(7)").FailureMessage);
+    }
+
+    [Fact]
+    public void DefaultInfo_ChoosesTheRootAndTheUnits_UnlessTheModelSaysMore()
+    {
+        LseExecutionResult Solve(string text) => LseEngine.Run(text, new LseRunOptions { SolverSettings = new SolverSettings { LetterDefaults = Preferences.ParseLetters("x guess=-5 upper=0\nT units=K") } });
+        var result = Solve("x_1^2=4\nT_a=2*x_1\nT_b=20 [C]\n");
+        Assert.Equal(-2, result.Store!.GetVariable("x_1"), 9);
+        Assert.Equal(("K", "C"), (result.Store.GetUnit("T_a"), result.Store.GetUnit("T_b")));
+        Assert.Equal(2, Solve("$VarInfo x_1 guess=3 lower=0 upper=10\nx_1^2=4\n").Store!.GetVariable("x_1"), 9);
+        Assert.Equal(2, LseEngine.Run("x_1^2=4").Store!.GetVariable("x_1"), 9);
+    }
+}

@@ -648,8 +648,8 @@ public partial class MainWindowViewModel : ViewModelBase
         ShowPiWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = false; ShowThermoPi = true; });
         ToggleFindBarCommand = new RelayCommand(() => { ShowFindBar = !ShowFindBar; if (ShowFindBar) UpdateFindCount(); });
         ReplaceAllCommand = new RelayCommand(ExecuteReplaceAll);
-        ZoomInCommand = new RelayCommand(() => EditorFontSize += 1.0);
-        ZoomOutCommand = new RelayCommand(() => EditorFontSize -= 1.0);
+        ZoomInCommand = new RelayCommand(() => Zoom(1));
+        ZoomOutCommand = new RelayCommand(() => Zoom(-1));
         ImportLookupCsvCommand = new AsyncRelayCommand(ImportLookupCsvAsync);
         PlotLookupTableCommand = new RelayCommand(PlotSelectedLookupTable);
         CopyArraysCsvCommand = new AsyncRelayCommand(CopyArraysCsvAsync);
@@ -666,6 +666,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         PopulateFunctionRefs();
         PopulateExamples();
+        TakePreferences();
 
         if (!string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
         {
@@ -681,6 +682,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         _window = window;
         StartDiagramTimers();
+        StartAutosave();
     }
 
     private void PopulateExamples()
@@ -788,7 +790,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RefreshParametricTables();
         ClearSolution();
         WindowTitle = "Untitled - LibreSolvE";
-        EquationsVM.EquationText = "";
+        EquationsVM.EquationText = _preferences.NewModelText();
         MarkSaved();
         ErrorBanner = "";
         OpenDiagram(false);
@@ -820,10 +822,9 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void ToggleTheme()
     {
-        _isDarkTheme = !_isDarkTheme;
-        if (Application.Current != null)
-            Application.Current.RequestedThemeVariant = _isDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
-        ThemeButtonLabel = _isDarkTheme ? "Light" : "Dark";
+        SetTheme(!_isDarkTheme);
+        _preferences.DarkTheme = _isDarkTheme;
+        KeepPreferences();
         RebuildPlots(_lastResult, _lastSweepPlot);
     }
 
@@ -1361,7 +1362,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public async void OpenRecent(string path)
     {
         if (!await MayDiscardAsync()) return;
-        try { DropSession(); LoadModelFromDisk(path); }
+        try { DropSession(); LoadModelFromDisk(path); await OfferAutosavedAsync(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { StatusText = $"{Path.GetFileName(path)}: {ex.Message}"; }
     }
 
@@ -1589,6 +1590,7 @@ public partial class MainWindowViewModel : ViewModelBase
             if (!string.IsNullOrEmpty(localPath) && File.Exists(localPath))
             {
                 LoadModelFromDisk(localPath);
+                await OfferAutosavedAsync();
             }
             else
             {

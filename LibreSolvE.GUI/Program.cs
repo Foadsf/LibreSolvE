@@ -11,6 +11,9 @@ sealed class Program
     /// <summary>A macro named on the command line, played when the window is open.</summary>
     public static string? InitialMacroPath { get; private set; }
 
+    /// <summary>What the user keeps for every model. Read once; the window writes it.</summary>
+    public static LibreSolvE.Core.Session.Preferences Preferences { get; private set; } = new();
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -38,6 +41,8 @@ sealed class Program
         // The files that a macro opens are usually beside it.
         if (InitialMacroPath != null && InitialFilePath == null)
             System.IO.Directory.SetCurrentDirectory(System.IO.Path.GetDirectoryName(InitialMacroPath = System.IO.Path.GetFullPath(InitialMacroPath))!);
+        Preferences = LibreSolvE.Core.Session.Preferences.Load();
+        Preferences.Apply();
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

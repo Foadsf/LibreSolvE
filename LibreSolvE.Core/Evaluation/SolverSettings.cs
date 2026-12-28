@@ -43,6 +43,12 @@ public class SolverSettings
         if (!_variableSettings.TryGetValue(variableName, out var settings))
         {
             settings = new VariableSettings();
+            if (DefaultFor(variableName) is { } start)
+            {
+                if (start.Guess is { } guess) (settings.GuessValue, settings.HasGuessValue) = (guess, true);
+                if (start.Lower is { } lower) (settings.LowerBound, settings.HasLowerBound) = (lower, true);
+                if (start.Upper is { } upper) (settings.UpperBound, settings.HasUpperBound) = (upper, true);
+            }
             _variableSettings[variableName] = settings;
         }
         return settings;
@@ -76,10 +82,19 @@ public class SolverSettings
     }
 
     public bool HasGuessValue(string variableName)
-        => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue;
+        => _variableSettings.TryGetValue(variableName, out var s) ? s.HasGuessValue : DefaultFor(variableName)?.Guess != null;
+
+    /// <summary>EES's Default Info by first letter, in capitals: it counts for a variable that has no information of its own.</summary>
+    public IReadOnlyDictionary<char, LetterDefault>? LetterDefaults { get; set; } = PreferredDefaults;
+
+    /// <summary>What new settings start with, from the user's Preferences.</summary>
+    public static IReadOnlyDictionary<char, LetterDefault>? PreferredDefaults { get; set; }
+
+    internal LetterDefault? DefaultFor(string variableName)
+        => LetterDefaults is { } all && variableName.Length > 0 && all.TryGetValue(char.ToUpperInvariant(variableName[0]), out var start) ? start : null;
 
     public double GetGuessValue(string variableName, double defaultValue = 1.0)
-        => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : defaultValue;
+        => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : s == null && DefaultFor(variableName)?.Guess is { } start ? start : defaultValue;
 
     /// <summary>Records the iterations of the main program; not copied, so that functions and subprograms leave no trace.</summary>
     internal SolverTrace? Trace { get; set; }
@@ -100,7 +115,8 @@ public class SolverSettings
             Cancellation = Cancellation,
             EnableFallbackRetry = EnableFallbackRetry,
             EnableBroydenUpdates = EnableBroydenUpdates,
-            HasSources = HasSources
+            HasSources = HasSources,
+            LetterDefaults = LetterDefaults
         };
         foreach (var kvp in _variableSettings)
         {
@@ -118,6 +134,19 @@ public class SolverSettings
             };
         }
         return copy;
+    }
+}
+
+/// <summary>What variables that begin with a letter have as long as nothing else is said about them.</summary>
+public sealed record LetterDefault(double? Guess = null, double? Lower = null, double? Upper = null, string Units = "")
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsEmpty => Guess == null && Lower == null && Upper == null && string.IsNullOrEmpty(Units);
+
+    public override string ToString()
+    {
+        static string N(double v) => v.ToString("G10", System.Globalization.CultureInfo.InvariantCulture);
+        return string.Join(' ', new[] { Guess is { } g ? "guess=" + N(g) : null, Lower is { } l ? "lower=" + N(l) : null, Upper is { } u ? "upper=" + N(u) : null, string.IsNullOrEmpty(Units) ? null : "units=" + Units }.OfType<string>());
     }
 }
 
