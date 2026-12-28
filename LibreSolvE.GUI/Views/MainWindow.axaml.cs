@@ -11,13 +11,15 @@ namespace LibreSolvE.GUI.Views;
 
 public partial class MainWindow : Window
 {
-    public MainWindow()
+    /// <summary>For the designer and the XAML loader, which need a constructor without arguments.</summary>
+    public MainWindow() : this(new MainWindowViewModel()) { }
+
+    /// <summary>A view model opens and solves the model of the command line, so there must be only one.</summary>
+    public MainWindow(MainWindowViewModel viewModel)
     {
         InitializeComponent();
-        if (DataContext == null)
-            DataContext = new MainWindowViewModel();
-        if (DataContext is MainWindowViewModel vm)
-            vm.SetWindow(this);
+        DataContext = viewModel;
+        viewModel.SetWindow(this);
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
