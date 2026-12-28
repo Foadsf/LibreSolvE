@@ -347,6 +347,7 @@ public static partial class LseEngine
             Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
             foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
             foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
+            foreach (var (name, guess, lower, upper) in superset.Sources) settings.SetSources(name, guess, lower, upper);
 
             var store = new VariableStore();
             var registry = new FunctionRegistry();
@@ -540,6 +541,7 @@ public static partial class LseEngine
         Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
         foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
         foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
+        foreach (var (name, guess, lower, upper) in superset.Sources) settings.SetSources(name, guess, lower, upper);
 
         EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
 

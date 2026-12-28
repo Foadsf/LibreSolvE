@@ -835,20 +835,12 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var row in VariableInfoRows)
         {
             if (string.IsNullOrWhiteSpace(row.Name)) continue;
-            if (row.GuessText != row.InitialGuessText && double.TryParse(row.GuessText, NumberStyles.Any, CultureInfo.InvariantCulture, out double g) && double.IsFinite(g))
-                ss.SetGuessValue(row.Name, g);
-
-            double? lo = null, hi = null;
-            string lt = (row.LowerText ?? "").Trim();
-            if (!string.IsNullOrEmpty(lt) && !lt.Contains("inf", StringComparison.OrdinalIgnoreCase) &&
-                double.TryParse(lt, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv))
-                lo = lv;
-            string ut = (row.UpperText ?? "").Trim();
-            if (!string.IsNullOrEmpty(ut) && !ut.Contains("inf", StringComparison.OrdinalIgnoreCase) &&
-                double.TryParse(ut, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv))
-                hi = uv;
-            if (lo.HasValue || hi.HasValue)
-                ss.SetBounds(row.Name, lo, hi);
+            var entered = new EesVariableInfo { Name = row.Name };
+            try { entered.SetEntries(row.GuessText == row.InitialGuessText ? entered.Entries("", "").Guess : row.GuessText, row.LowerText, row.UpperText); }
+            catch (FormatException ex) { throw new FormatException($"Variable Info of {row.Name}: {ex.Message}"); }
+            if (entered.HasNonDefaultGuess && entered.GuessFrom == null) ss.SetGuessValue(row.Name, entered.GuessValue);
+            ss.SetBounds(row.Name, entered.LowerBound, entered.UpperBound);
+            ss.SetSources(row.Name, entered.GuessFrom, entered.LowerFrom, entered.UpperFrom);
         }
         return ss;
     }
@@ -1065,10 +1057,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 row = new VariableInfoRowItem
                 {
                     Name = name,
-                    GuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
-                    InitialGuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
-                    LowerText = vs.HasLowerBound ? vs.LowerBound.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
-                    UpperText = vs.HasUpperBound ? vs.UpperBound.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
+                    GuessText = vs.GuessFrom ?? FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
+                    InitialGuessText = vs.GuessFrom ?? FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
+                    LowerText = vs.LowerFrom != null ? vs.LowerFrom : vs.HasLowerBound ? vs.LowerBound.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
+                    UpperText = vs.UpperFrom != null ? vs.UpperFrom : vs.HasUpperBound ? vs.UpperBound.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
                     Units = unit,
                     ValueFormatted = value
                 };
@@ -1252,7 +1244,8 @@ public partial class MainWindowViewModel : ViewModelBase
         int updated = 0;
         foreach (var row in VariableInfoRows)
         {
-            if (_lastResult.Store.TryGetVariable(row.Name, out double v) && double.IsFinite(v))
+            // A guess that is the name of a variable stays: it follows that variable.
+            if (_lastResult.Store.TryGetVariable(row.Name, out double v) && double.IsFinite(v) && (row.GuessText.Length == 0 || !char.IsLetter(row.GuessText[0])))
             {
                 row.GuessText = v.ToString("G8", CultureInfo.InvariantCulture);
                 updated++;
@@ -1577,15 +1570,14 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task ImportRisAsync() => await OpenFileAsync();
 
     private static string FormatGuess(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
-    private static string FormatBound(double? v, string unbounded) => v.HasValue ? FormatGuess(v.Value) : unbounded;
 
     private static VariableInfoRowItem ToRow(EesVariableInfo v) => new()
     {
         Name = v.Name,
-        GuessText = FormatGuess(v.GuessValue),
-        InitialGuessText = FormatGuess(v.GuessValue),
-        LowerText = FormatBound(v.LowerBound, "-inf"),
-        UpperText = FormatBound(v.UpperBound, "+inf"),
+        GuessText = v.Entries("-inf", "+inf").Guess,
+        InitialGuessText = v.Entries("-inf", "+inf").Guess,
+        LowerText = v.Entries("-inf", "+inf").Lower,
+        UpperText = v.Entries("-inf", "+inf").Upper,
         Units = v.Units,
         ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
     };
@@ -1619,9 +1611,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (!byName.TryGetValue(row.Name, out var v))
                 doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
-            if (row.GuessText != FormatGuess(v.GuessValue) && Num(row.GuessText, out double g)) v.SetGuess(g);
-            if (row.LowerText != FormatBound(v.LowerBound, "-inf")) v.LowerBound = Num(row.LowerText, out double lo) ? lo : null;
-            if (row.UpperText != FormatBound(v.UpperBound, "+inf")) v.UpperBound = Num(row.UpperText, out double hi) ? hi : null;
+            v.SetEntries(row.GuessText, row.LowerText, row.UpperText);
             v.Units = row.Units;
         }
         return doc;

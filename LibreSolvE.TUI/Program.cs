@@ -468,11 +468,7 @@ internal sealed partial class WorkbenchWindow : Window
             options.SolverSettings.ChangeTolerance = _doc.ChangeTolerance;
             options.SolverSettings.MaxIterations = Math.Max(options.SolverSettings.MaxIterations, _doc.MaxIterations);
             options.VariableUnits = _doc.Variables.Where(v => v.Units.Length > 0).ToDictionary(v => v.Name, v => v.Units, StringComparer.OrdinalIgnoreCase);
-            foreach (var v in _doc.Variables)
-            {
-                if (v.HasNonDefaultGuess) options.SolverSettings.SetGuessValue(v.Name, v.GuessValue);
-                options.SolverSettings.SetBounds(v.Name, v.LowerBound, v.UpperBound);
-            }
+            _doc.ApplyVariableInfo(options.SolverSettings);
         }
         return (_doc, options);
     }
@@ -748,27 +744,22 @@ internal sealed partial class WorkbenchWindow : Window
         return info;
     }
 
-    private static string Limit(double? v, string unlimited) => v?.ToString("G6", CultureInfo.InvariantCulture) ?? unlimited;
-
     private void ShowVariableInfo()
     {
         var names = (_lastResult?.Store?.GetAllVariableNames() ?? _doc.Variables.Select(v => v.Name)).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
         if (names.Count == 0) { Banner("No variables yet: solve the model first (F2)."); return; }
-        string Row(string n) => InfoOf(n) is var v ? $"{n,-20} {v.GuessValue,12:G6} {Limit(v.LowerBound, "-infinity"),12} {Limit(v.UpperBound, "infinity"),12}  {v.Units}" : "";
+        string Row(string n) => InfoOf(n) is var v && v.Entries("-infinity", "infinity") is var e ? $"{n,-20} {e.Guess,12} {e.Lower,12} {e.Upper,12}  {v.Units}" : "";
         var dialog = new Dialog("Variable Information", 84, 22);
         dialog.Add(new Label($"{"Variable",-20} {"Guess",12} {"Lower",12} {"Upper",12}  Units") { X = 1, Y = 0 });
         var list = new ListView(names.Select(Row).ToList()) { X = 1, Y = 1, Width = Dim.Fill(1), Height = Dim.Fill(2) };
         list.OpenSelectedItem += e =>
         {
             var info = InfoOf(names[e.Item]);
-            Ask(info.Name, new[] { ("Guess", TextGrid.Number(info.GuessValue)), ("Lower", Limit(info.LowerBound, "-infinity")), ("Upper", Limit(info.UpperBound, "infinity")), ("Units", info.Units) }, values =>
+            var now = info.Entries("-infinity", "infinity");
+            Ask(info.Name, new[] { ("Guess", now.Guess), ("Lower", now.Lower), ("Upper", now.Upper), ("Units", info.Units) }, values =>
             {
-                double? Bound(string t) => t.Contains("inf", StringComparison.OrdinalIgnoreCase) || t.Length == 0 ? null : Parse(t);
-                double guess = Parse(values[0]);
-                double? low = Bound(values[1]), high = Bound(values[2]);
-                if (low > high || guess < low || guess > high) throw new FormatException("The guess must lie between the limits.");
-                if (guess != Parse(TextGrid.Number(info.GuessValue))) info.SetGuess(guess);
-                (info.LowerBound, info.UpperBound, info.Units) = (low, high, values[3]);
+                info.SetEntries(values[0], values[1], values[2]);
+                info.Units = values[3];
             });
             list.SetSource(names.Select(Row).ToList());
             list.SelectedItem = e.Item;

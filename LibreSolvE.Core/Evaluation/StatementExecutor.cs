@@ -1079,6 +1079,19 @@ public partial class StatementExecutor
         _ => null
     };
 
+    /// <summary>Inputs that no equation has, because they only give other variables their guess or limits.</summary>
+    private void BindSources()
+    {
+        if (!_solverSettings.HasSources || SourceEesDocument is not { IsBinarySource: true } document) return;
+        foreach (string name in _solverSettings.AllVariableSettings.Values.SelectMany(s => s.Sources).Distinct(StringComparer.OrdinalIgnoreCase).Where(n => !IsKnown(n)).ToList())
+            if (document.Variables.Find(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { IsStringVariable: false, SolvedValue: { } value } input && double.IsFinite(value)
+                && (ExternalInputSource(input) ?? (input.SolveBlock == 0 && !InTableRun ? "saved in the .EES file; no equation has it" : null)) is { } source && !_algebraicEquations.Any(e => OpenVariables(e).Contains(name)))
+            {
+                _variableStore.SetVariable(input.Name, value);
+                _boundInputs.Add(new InputBinding(input.Name, value, source));
+            }
+    }
+
     /// <summary>
     /// Supplies the inputs that live outside the Equations window and fails when variables stay undefined.
     /// In a native .EES file those are the variables EES recorded as "not solved by any block" (see
@@ -1087,6 +1100,7 @@ public partial class StatementExecutor
     /// </summary>
     private bool CloseOpenSystem(bool includeIntegrals)
     {
+        BindSources();
         var eqs = new List<HashSet<string>>();
         foreach (var eq in _algebraicEquations)
         {
@@ -1911,21 +1925,21 @@ public partial class StatementExecutor
         return list.ToArray();
     }
 
-    private sealed record VarInfoDirective(IReadOnlyList<string> Variables, double? Guess, double? Lower, double? Upper, string? Units);
+    private sealed record VarInfoDirective(IReadOnlyList<string> Variables, double? Guess, double? Lower, double? Upper, string? Units, IReadOnlyDictionary<string, string> Sources);
 
     // Directives are re-applied on every run of a table, sweep or optimization, so each is parsed once.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VarInfoDirective> ParsedVarInfo = new();
     [GeneratedRegex(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$")]
     private static partial Regex VarInfoRangePattern();
     private static readonly Regex VarInfoRange = VarInfoRangePattern();
-    [GeneratedRegex(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z][^\s=,;'\[\]]*(?:\[[^\[\]]+\])?)", RegexOptions.IgnoreCase)]
     private static partial Regex VarInfoNumberPattern();
     private static readonly Regex VarInfoNumber = VarInfoNumberPattern();
     [GeneratedRegex(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase)]
     private static partial Regex VarInfoUnitsPattern();
     private static readonly Regex VarInfoUnits = VarInfoUnitsPattern();
 
-    /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'</summary>
+    /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'; the name of a variable can stand for a number.</summary>
     private static VarInfoDirective ParseVarInfo(DirectiveNode directive)
     {
         string text = directive.Text.Trim();
@@ -1940,11 +1954,13 @@ public partial class StatementExecutor
                 targets.Add(parts[1]);
         }
         var numbers = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (Match m in VarInfoNumber.Matches(text))
-            if (double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v)) numbers.TryAdd(m.Groups[1].Value, v);
+            if (VariableSettings.NameIn(m.Groups[2].Value) is { } source) sources.TryAdd(m.Groups[1].Value, source);
+            else if (double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v)) numbers.TryAdd(m.Groups[1].Value, v);
         double? Number(string key) => numbers.TryGetValue(key, out double v) ? v : null;
         var units = VarInfoUnits.Match(text);
-        return new VarInfoDirective(targets, Number("guess"), Number("lower"), Number("upper"), units.Success ? units.Groups[1].Value : null);
+        return new VarInfoDirective(targets, Number("guess"), Number("lower"), Number("upper"), units.Success ? units.Groups[1].Value : null, sources);
     }
 
     private void ApplyVarInfo(DirectiveNode directive)
@@ -1954,6 +1970,7 @@ public partial class StatementExecutor
         {
             if (info.Guess.HasValue) _solverSettings.SetGuessValue(name, info.Guess.Value);
             if (info.Lower.HasValue || info.Upper.HasValue) _solverSettings.SetBounds(name, info.Lower, info.Upper);
+            if (info.Sources.Count > 0) _solverSettings.SetSources(name, info.Sources.GetValueOrDefault("guess"), info.Sources.GetValueOrDefault("lower"), info.Sources.GetValueOrDefault("upper"));
             if (info.Units != null) _variableStore.SetUnit(name, info.Units);
         }
     }

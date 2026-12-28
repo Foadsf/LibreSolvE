@@ -112,14 +112,14 @@ internal sealed partial class WorkbenchWindow
 
     private void ResetGuesses()
     {
-        foreach (var info in _doc.Variables) (info.GuessValue, info.HasNonDefaultGuess) = (1, false);
+        foreach (var info in _doc.Variables) info.ResetGuess();
         DropSession();
         Banner("All guess values are 1 again.");
     }
 
     private void ResetLimits()
     {
-        foreach (var info in _doc.Variables) (info.LowerBound, info.UpperBound) = (null, null);
+        foreach (var info in _doc.Variables) info.ResetLimits();
         DropSession();
         Banner("All limits are removed.");
     }

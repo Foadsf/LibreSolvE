@@ -214,6 +214,7 @@ internal sealed class RealFluid
 
     public double SurfaceTension(double t)
     {
+        if (Name.Equals("WATER", StringComparison.OrdinalIgnoreCase)) return t < Tc ? 0.2358 * Math.Pow(1 - t / Tc, 1.256) * (1 - 0.625 * (1 - t / Tc)) : 0;   // IAPWS R1-76 (2014)
         double sum = 0;
         if (t < _sigmaTc)
             foreach (var (a, n) in _sigma) sum += a * Math.Pow(1 - t / _sigmaTc, n);

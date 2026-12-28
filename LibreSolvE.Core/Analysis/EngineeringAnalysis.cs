@@ -520,6 +520,8 @@ public sealed partial class SupersetDirectives
     public List<string> PlotCommands { get; } = new();
     public Dictionary<string, double> Guesses { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (double? Min, double? Max)> Bounds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Guesses and limits given as the name of another variable.</summary>
+    public List<(string Variable, string? Guess, string? Lower, string? Upper)> Sources { get; } = new();
     public List<ParametricSweepSpec> ParametricSweeps { get; } = new();
     public List<BuckinghamDirectiveSpec> BuckinghamSpecs { get; } = new();
     public Dictionary<string, string> DisplayUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -549,19 +551,22 @@ public static partial class SupersetDirectiveParser
             switch (kind)
             {
                 case "GUESS":
-                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"))
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]*\])?)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]+\])?)"))
                     {
-                        if (double.TryParse(kv.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val))
+                        if (Evaluation.VariableSettings.NameIn(kv.Groups[2].Value) is { } source) result.Sources.Add((kv.Groups[1].Value, source, null, null));
+                        else if (double.TryParse(kv.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val))
                             result.Guesses[kv.Groups[1].Value] = val;
                     }
                     break;
 
                 case "BOUNDS":
-                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*\[\s*([^,\]]*)\s*,\s*([^\]]*)\s*\]"))
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]*\])?)\s*=\s*\[\s*([^,\[\]]*(?:\[[^\[\]]*\])?)\s*,\s*([^,\[\]]*(?:\[[^\[\]]*\])?)\s*\]"))
                     {
+                        string? lower = Evaluation.VariableSettings.NameIn(kv.Groups[2].Value), upper = Evaluation.VariableSettings.NameIn(kv.Groups[3].Value);
+                        if (lower != null || upper != null) result.Sources.Add((kv.Groups[1].Value, null, lower, upper));
                         double? lo = double.TryParse(kv.Groups[2].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double l) ? l : null;
                         double? hi = double.TryParse(kv.Groups[3].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double h) ? h : null;
-                        result.Bounds[kv.Groups[1].Value] = (lo, hi);
+                        if (lo != null || hi != null) result.Bounds[kv.Groups[1].Value] = (lo, hi);
                     }
                     break;
 

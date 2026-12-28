@@ -65,7 +65,13 @@ public static partial class UserlibLoader
         var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".csv")) lookups.TryAdd(Path.GetFileNameWithoutExtension(f), f);
         if (lookups.Count > 0)
-            tables.Fallback = name => lookups.TryGetValue(Path.GetFileNameWithoutExtension(name.Replace('\\', '/')), out string? path) ? ReadTable(path) : null;
+        {
+            // EES also writes a salt with its percentages: 'Salt (45% NaNO3, 55% KNO3)' is the file Salt(45NaNO3_55KNO3).lkt.
+            static string Plain(string name) => name.Replace(" ", "").Replace("%", "").Replace(',', '_');
+            var plain = new Lazy<Dictionary<string, string>>(() => lookups.DistinctBy(f => Plain(f.Key), StringComparer.OrdinalIgnoreCase).ToDictionary(f => Plain(f.Key), f => f.Value, StringComparer.OrdinalIgnoreCase));
+            tables.Fallback = name => lookups.TryGetValue(Path.GetFileNameWithoutExtension(name.Replace('\\', '/')), out string? path)
+                || name.Contains('(') && plain.Value.TryGetValue(Plain(name), out path) ? ReadTable(path) : null;
+        }
 
         var definedIn = new Dictionary<string, Library>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse"))

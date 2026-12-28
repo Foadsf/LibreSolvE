@@ -326,7 +326,9 @@ public sealed partial class ModelSession
         {
             double? lo = lower ?? info.LowerBound ?? (settings.HasLowerBound ? settings.LowerBound : null), hi = upper ?? info.UpperBound ?? (settings.HasUpperBound ? settings.UpperBound : null);
             (info.LowerBound, info.UpperBound) = (lo, hi);
-            Options.SolverSettings.SetBounds(name, lo, hi);
+            if (lower != null) info.LowerFrom = null;
+            if (upper != null) info.UpperFrom = null;
+            Options.SolverSettings.SetBounds(name, lower != null || info.LowerFrom == null ? lo : null, upper != null || info.UpperFrom == null ? hi : null);
         }
         if (units != null)
         {
@@ -338,12 +340,12 @@ public sealed partial class ModelSession
     public void UpdateGuesses()
     {
         if (Solution is not { Succeeded: true, Store: { } store }) throw new InvalidOperationException("There is no solution to take the guess values from.");
-        foreach (string name in store.GetAllVariableNames()) if (double.IsFinite(store.GetVariable(name))) SetVariableInfo(name, guess: store.GetVariable(name));
+        foreach (string name in store.GetAllVariableNames()) if (double.IsFinite(store.GetVariable(name)) && Document.Variables.Find(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.GuessFrom == null) SetVariableInfo(name, guess: store.GetVariable(name));
     }
 
     public void ResetGuesses()
     {
-        foreach (var info in Document.Variables) (info.GuessValue, info.HasNonDefaultGuess) = (1, false);
+        foreach (var info in Document.Variables) info.ResetGuess();
         var old = Options.SolverSettings;
         var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds };
         foreach (var (name, v) in old.AllVariableSettings) if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
@@ -588,13 +590,13 @@ public sealed partial class ModelSession
     {
         // As $VarInfo lines, which an equation file or $Include can read.
         var text = new StringBuilder();
-        foreach (var v in Document.Variables.Where(v => v.HasNonDefaultGuess || v.LowerBound != null || v.UpperBound != null || v.Units.Length > 0))
+        foreach (var v in Document.Variables.Where(v => v.HasNonDefaultGuess || v.GuessFrom != null || v.HasLimits || v.Units.Length > 0))
         {
             string Number(double value) => ModelFiles.Number(value);
             text.Append("$VarInfo ").Append(v.Name);
-            if (v.HasNonDefaultGuess) text.Append(" guess=").Append(Number(v.GuessValue));
-            if (v.LowerBound is { } lower) text.Append(" lower=").Append(Number(lower));
-            if (v.UpperBound is { } upper) text.Append(" upper=").Append(Number(upper));
+            if (v.GuessFrom != null || v.HasNonDefaultGuess) text.Append(" guess=").Append(v.GuessFrom ?? Number(v.GuessValue));
+            if (v.LowerFrom != null || v.LowerBound != null) text.Append(" lower=").Append(v.LowerFrom ?? Number(v.LowerBound!.Value));
+            if (v.UpperFrom != null || v.UpperBound != null) text.Append(" upper=").Append(v.UpperFrom ?? Number(v.UpperBound!.Value));
             if (v.Units.Length > 0) text.Append(" units='").Append(v.Units).Append('\'');
             text.Append("\r\n");
         }

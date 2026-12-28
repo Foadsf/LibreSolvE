@@ -166,6 +166,7 @@ public sealed partial class TarjanBlockSolver
         }
 
         var sccs = RunTarjanScc(n, adj);
+        if (_settings.HasSources) SolveSourcesFirst(sccs, adj, unknowns, unknownIndex);
         // Tarjan emits SCCs in reverse topological order of outgoing edges ->
         // Since u -> w means "u depends on w", w's SCC is emitted BEFORE u's SCC!
         // That means `sccs` is ALREADY in exact bottom-up solve order!
@@ -188,6 +189,8 @@ public sealed partial class TarjanBlockSolver
                 .Distinct()
                 .OrderBy(dep => dep)
                 .ToList();
+
+            if (_settings.HasSources) TakeFromSources(blockVars, name => unknownIndex.TryGetValue(name, out int i) && varToBlock[i] >= bIdx);
 
             BlockDiagnostic diag;
             if (blockEqs.Count == 1)
@@ -1230,6 +1233,59 @@ public sealed partial class TarjanBlockSolver
     {
         for (int j = 0; j < vars.Count; j++)
             _store.SetSolvedVariable(vars[j], x[j]);
+    }
+
+    /// <summary>
+    /// Puts the blocks of variables that give another variable its guess or limits before the block of that variable. A source that itself
+    /// depends on that variable stays where it is; the number in the Variable Info then counts.
+    /// </summary>
+    private void SolveSourcesFirst(List<List<int>> blocks, List<int>[] adj, IReadOnlyList<string> unknowns, Dictionary<string, int> unknownIndex)
+    {
+        int[] blockOf = new int[adj.Length];
+        for (int b = 0; b < blocks.Count; b++) foreach (int v in blocks[b]) blockOf[v] = b;
+        var needs = blocks.Select((vars, b) => vars.SelectMany(v => adj[v]).Select(v => blockOf[v]).Where(o => o != b).ToHashSet()).ToArray();
+        bool Reaches(int from, int to)
+        {
+            var seen = new HashSet<int> { from };
+            var open = new Stack<int>(seen);
+            while (open.TryPop(out int b))
+            {
+                if (b == to) return true;
+                foreach (int next in needs[b]) if (seen.Add(next)) open.Push(next);
+            }
+            return false;
+        }
+        bool moved = false;
+        for (int v = 0; v < unknowns.Count; v++)
+            foreach (string source in _settings.AllVariableSettings.TryGetValue(unknowns[v], out var info) ? info.Sources : Enumerable.Empty<string>())
+                if (unknownIndex.TryGetValue(source, out int s) && !Reaches(blockOf[s], blockOf[v])) moved |= needs[blockOf[v]].Add(blockOf[s]);
+        if (!moved) return;
+
+        var ordered = new List<List<int>>();
+        var entered = new bool[blocks.Count];
+        var path = new Stack<(int Block, bool Leave)>(Enumerable.Range(0, blocks.Count).Reverse().Select(b => (b, false)));
+        while (path.TryPop(out var step))
+        {
+            if (step.Leave) { ordered.Add(blocks[step.Block]); continue; }
+            if (entered[step.Block]) continue;
+            entered[step.Block] = true;
+            path.Push((step.Block, true));
+            foreach (int need in needs[step.Block]) if (!entered[need]) path.Push((need, false));
+        }
+        blocks.Clear();
+        blocks.AddRange(ordered);
+    }
+
+    private void TakeFromSources(IReadOnlyList<string> variables, Func<string, bool> isUnsolved)
+    {
+        foreach (string name in variables)
+        {
+            if (!_settings.AllVariableSettings.TryGetValue(name, out var info)) continue;
+            double? Value(string? source) => source != null && !isUnsolved(source) && _store.HasVariable(source) && _store.GetVariable(source) is var v && double.IsFinite(v) ? v : null;
+            if (Value(info.GuessFrom) is { } guess) (info.GuessValue, info.HasGuessValue) = (guess, true);
+            if (Value(info.LowerFrom) is { } lower) (info.LowerBound, info.HasLowerBound) = (lower, true);
+            if (Value(info.UpperFrom) is { } upper) (info.UpperBound, info.HasUpperBound) = (upper, true);
+        }
     }
 
     private double GetInitialGuess(string varName)

@@ -1,6 +1,8 @@
 // LibreSolvE.Core/Evaluation/SolverSettings.cs
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace LibreSolvE.Core.Evaluation;
 
@@ -51,13 +53,26 @@ public class SolverSettings
         var settings = GetVariableSettings(variableName);
         settings.GuessValue = guessValue;
         settings.HasGuessValue = true;
+        settings.GuessFrom = null;
+    }
+
+    /// <summary>True when a guess or a limit comes from another variable.</summary>
+    internal bool HasSources { get; private set; }
+
+    /// <summary>Takes the guess or a limit from another variable, as EES does when its Variable Info window has a name there; null changes nothing.</summary>
+    public void SetSources(string variableName, string? guess, string? lower, string? upper)
+    {
+        if (guess == null && lower == null && upper == null) return;
+        var settings = GetVariableSettings(variableName);
+        (settings.GuessFrom, settings.LowerFrom, settings.UpperFrom) = (guess ?? settings.GuessFrom, lower ?? settings.LowerFrom, upper ?? settings.UpperFrom);
+        HasSources = true;
     }
 
     public void SetBounds(string variableName, double? lowerBound, double? upperBound)
     {
         var settings = GetVariableSettings(variableName);
-        if (lowerBound.HasValue) { settings.LowerBound = lowerBound.Value; settings.HasLowerBound = true; }
-        if (upperBound.HasValue) { settings.UpperBound = upperBound.Value; settings.HasUpperBound = true; }
+        if (lowerBound.HasValue) { settings.LowerBound = lowerBound.Value; settings.HasLowerBound = true; settings.LowerFrom = null; }
+        if (upperBound.HasValue) { settings.UpperBound = upperBound.Value; settings.HasUpperBound = true; settings.UpperFrom = null; }
     }
 
     public bool HasGuessValue(string variableName)
@@ -84,7 +99,8 @@ public class SolverSettings
             MaxTimeSeconds = MaxTimeSeconds,
             Cancellation = Cancellation,
             EnableFallbackRetry = EnableFallbackRetry,
-            EnableBroydenUpdates = EnableBroydenUpdates
+            EnableBroydenUpdates = EnableBroydenUpdates,
+            HasSources = HasSources
         };
         foreach (var kvp in _variableSettings)
         {
@@ -95,14 +111,17 @@ public class SolverSettings
                 LowerBound = kvp.Value.LowerBound,
                 HasLowerBound = kvp.Value.HasLowerBound,
                 UpperBound = kvp.Value.UpperBound,
-                HasUpperBound = kvp.Value.HasUpperBound
+                HasUpperBound = kvp.Value.HasUpperBound,
+                GuessFrom = kvp.Value.GuessFrom,
+                LowerFrom = kvp.Value.LowerFrom,
+                UpperFrom = kvp.Value.UpperFrom
             };
         }
         return copy;
     }
 }
 
-public class VariableSettings
+public partial class VariableSettings
 {
     public double GuessValue { get; set; } = 1.0;
     public bool HasGuessValue { get; set; }
@@ -110,4 +129,16 @@ public class VariableSettings
     public bool HasLowerBound { get; set; }
     public double UpperBound { get; set; } = double.MaxValue;
     public bool HasUpperBound { get; set; }
+    /// <summary>Variables that give the guess and the limits; the numbers above count until those have values.</summary>
+    public string? GuessFrom { get; set; }
+    public string? LowerFrom { get; set; }
+    public string? UpperFrom { get; set; }
+    internal IEnumerable<string> Sources => new[] { GuessFrom, LowerFrom, UpperFrom }.OfType<string>();
+
+    /// <summary>The text as the name of a variable or an array element, or null when it cannot be one.</summary>
+    internal static string? NameIn(string text)
+        => Name().IsMatch(text = text.Trim()) && text.ToUpperInvariant() is not ("INF" or "INFINITY" or "NAN") ? text : null;
+
+    [GeneratedRegex(@"^[A-Za-z][^\s=,;:'""()+\-*/^{}\[\]]*(?:\[[^\[\]]+\])?$")]
+    private static partial Regex Name();
 }
