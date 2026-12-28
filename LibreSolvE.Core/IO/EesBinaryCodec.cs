@@ -222,6 +222,41 @@ public sealed partial class EesDocument
     public byte[]? RawPreVarTrailer { get; set; }
     public byte[]? RawPostVarTrailer { get; set; }
 
+    /// <summary>Records of the file whose variables were purged.</summary>
+    internal HashSet<int> PurgedRecords { get; } = new();
+
+    /// <summary>The variables that nothing in the model refers to.</summary>
+    /// <param name="solved">A solution of the equations: loops and ranges name variables that the text does not.</param>
+    public IReadOnlyList<EesVariableInfo> UnusedVariables(LseExecutionResult solved)
+    {
+        var used = new HashSet<string>(solved.VariableNames.Concat(solved.Store?.GetAllStringVariables().Select(t => t.Key) ?? Array.Empty<string>()), StringComparer.OrdinalIgnoreCase);
+        // What directives, functions and procedures name counts as well, but not what stands in comments.
+        used.UnionWith(Regex.Matches(Regex.Replace(EquationsText, @"\{[^{}$][^{}]*\}|""[^""\r\n]*""", " "), @"[A-Za-z][\w#\\`|]*\$?(\[[\d, ]+\])?").Select(m => m.Value.Replace(" ", "")));
+        used.UnionWith(ParametricTables.SelectMany(t => t.Columns));
+        used.UnionWith(Diagram?.Variables ?? Array.Empty<string>());
+        // Plots name the variables on their axes, with units behind them.
+        foreach (var series in Plots.SelectMany(p => p.ToPlotData().Series).Concat((PlotStates ?? Array.Empty<EesPlotState>()).SelectMany(p => p.Data.Series))) used.UnionWith(new[] { series.XName ?? "", series.Name ?? "" });
+        var known = Variables.DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(v => v.Name, StringComparer.OrdinalIgnoreCase);
+        var open = new Queue<string>(used);
+        while (open.TryDequeue(out string? name))
+            if (known.TryGetValue(name, out var v))
+                foreach (string? source in new[] { v.GuessFrom, v.LowerFrom, v.UpperFrom }) if (source != null && used.Add(source)) open.Enqueue(source);
+        return Variables.Where(v => !used.Contains(v.Name)).ToList();
+    }
+
+    /// <summary>
+    /// Forgets variables, as Purge Unused Variables does. In an .EES file only records at the end can be taken out, because others are referred
+    /// to by number; the rest lose their settings and give their place to new variables.
+    /// </summary>
+    public void Purge(IEnumerable<EesVariableInfo> variables)
+    {
+        foreach (var v in variables.ToList())
+        {
+            Variables.Remove(v);
+            if (v.RecordIndex >= 0) PurgedRecords.Add(v.RecordIndex);
+        }
+    }
+
     /// <summary>A copy with its own equations and Variable Info. The tables are shared: runs and macros fill them in.</summary>
     public EesDocument CloneForEditing()
     {
@@ -234,6 +269,8 @@ public sealed partial class EesDocument
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
         copy.EquationsText = EquationsText;
+        copy.PurgedRecords.UnionWith(PurgedRecords);
+        copy.Variables.RemoveAll(v => PurgedRecords.Contains(v.RecordIndex));
         for (int i = 0; i < Variables.Count; i++)
         {
             if (i == copy.Variables.Count) copy.Variables.Add(new EesVariableInfo { Name = Variables[i].Name });
@@ -489,7 +526,7 @@ public static partial class EesBinaryCodec
 
     private static bool IsZip(ReadOnlySpan<byte> b) => b.Length > 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
 
-    private static string DecodeText(byte[] raw)
+    internal static string DecodeText(byte[] raw)
     {
         if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
         int bom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
@@ -655,7 +692,8 @@ public static partial class EesBinaryCodec
         {
             doc.NoteOnSaving(before.Sections is { LacksDiagram: false } ? null : "This file was from before EES 9.37 and is now in the layout of today, without its Diagram window.");
             var anew = new EesDocument { EquationsText = NormalizeLineEndings(doc.EquationsText ?? "") + doc.TrailingMetaComments, UnitSystem = doc.UnitSystem, ResidualTolerance = doc.ResidualTolerance, ChangeTolerance = doc.ChangeTolerance, MaxIterations = doc.MaxIterations };
-            anew.Variables.AddRange(doc.Variables);
+            anew.Variables.AddRange(before.Variables.Select(o => doc.PurgedRecords.Contains(o.RecordIndex) ? new EesVariableInfo { Name = o.Name } : doc.Variables.First(v => v.RecordIndex == o.RecordIndex)));
+            anew.Variables.AddRange(doc.Variables.Where(v => v.RecordIndex < 0));
             anew.CopyContents(doc);
             anew.Sections = before.Sections;
             return BuildNew(anew, before);
@@ -687,9 +725,24 @@ public static partial class EesBinaryCodec
         // Variable records keep their positions (tables refer to them by index); new ones go at the end.
         var added = new List<EesVariableInfo>();
         var oldByIndex = before.Variables.ToDictionary(v => v.RecordIndex);
+        var free = doc.PurgedRecords.Order().ToList();
+        void WriteWhole(EesVariableInfo v, int index)
+        {
+            var record = new byte[EesVarRecordSize];
+            WriteVariableRecord(v, record, 0);
+            record.AsSpan(0, layout.RecordSize).CopyTo(tail.AsSpan(layout.Records + index * layout.RecordSize));
+        }
         foreach (var v in doc.Variables)
         {
-            if (v.RecordIndex < 0) { added.Add(v); continue; }
+            if (v.RecordIndex < 0)
+            {
+                // A new variable can have the place of one that was purged, and must have it when that one had its name.
+                if (free.Count == 0) { added.Add(v); continue; }
+                int place = Math.Max(0, free.FindIndex(i => oldByIndex[i].Name.Equals(v.Name, StringComparison.OrdinalIgnoreCase)));
+                WriteWhole(v, free[place]);
+                free.RemoveAt(place);
+                continue;
+            }
             var o = oldByIndex[v.RecordIndex];
             int r = layout.Records + v.RecordIndex * layout.RecordSize;
             if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); if (!layout.IsOld) WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
@@ -699,6 +752,15 @@ public static partial class EesBinaryCodec
             if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
             if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
+        }
+        if (free.Count > 0)
+        {
+            // Records after the last one in use can go. The others have to stay, because tables, plots and the Diagram refer to records by number.
+            int count = BitConverter.ToUInt16(tail, layout.Count), kept = count;
+            while (kept > 0 && free.Contains(kept - 1)) kept--;
+            foreach (int index in free.Where(i => i < kept)) WriteWhole(new EesVariableInfo { Name = oldByIndex[index].Name }, index);
+            BitConverter.GetBytes((ushort)kept).CopyTo(tail, layout.Count);
+            tail = tail[..(layout.Records + kept * layout.RecordSize)].Concat(tail[(layout.Records + count * layout.RecordSize)..]).ToArray();
         }
         if (added.Count > 0 && tail.Length >= layout.Records &&
             (layout.IsOld || BitConverter.ToUInt32(tail, TrailerRecSizeOffset) == EesVarRecordSize))

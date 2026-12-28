@@ -378,6 +378,15 @@ public sealed partial class MacroRunner
                 _session.Document.ParametricTables.Add(table);
                 break;
             }
+            case "STOREPARAMETRIC":
+                _session.StoreParametric(_session.Parametric(c.Need(0, "the name of a table")), Scope.Text(c.Need(1, "the name of a file")));
+                break;
+            case "RETRIEVEPARAMETRIC":
+            {
+                var table = _session.RetrieveParametric(Existing(Scope.Text(c.Need(0, "the name of a file"))));
+                Write($"  table '{table.Name}': {table.Rows.Count} runs, {table.Columns.Count} variables");
+                break;
+            }
             case "DELETEPARAMETRIC": _session.Document.ParametricTables.Remove(_session.Parametric(c.Need(0, "the name of a table"))); break;
             case "INSERTPARAMETRICRUNS" or "INSERTPARAMETRICROWS" or "DELETEPARAMETRICRUNS" or "DELETEPARAMETRICROWS":
             {

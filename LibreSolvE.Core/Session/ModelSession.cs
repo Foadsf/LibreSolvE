@@ -288,6 +288,10 @@ public sealed partial class ModelSession
         }
     }
 
+    /// <summary>For expressions that the user enters next to a model, such as the equation of a table's column: they know the solution, if there is one.</summary>
+    public static ModelScope ScopeOf(LseExecutionResult? result, LookupTableStore tables, string? folder)
+        => new(result is { Succeeded: true, Store: { } store } ? Given(store) : new VariableStore { UnitSystem = result?.UnitSystem ?? new() }, tables, folder, result?.Ast);
+
     private static LookupTable AsLookup(EesParametricTable table)
     {
         var lookup = new LookupTable(table.Name, table.Columns) { IsParametric = true };
@@ -551,6 +555,33 @@ public sealed partial class ModelSession
         Write(file, $"{rows}\t-{columns.Count}\r\n{before}{text}", false);
     }
 
+    /// <summary>Store Parametric Table: the entered values with the names, formats and units, in a .TXT file that EES can retrieve.</summary>
+    public string StoreParametric(EesParametricTable table, string file)
+    {
+        NeedText(file);
+        string path = ModelFiles.Write(file, Folder, ParametricTableFile.Write(table, Document), append: false);
+        Messages.Add($"Wrote {path}");
+        return path;
+    }
+
+    /// <summary>Retrieve Parametric Table: adds the table of a .TXT file, under the name of the file.</summary>
+    public EesParametricTable RetrieveParametric(string file)
+    {
+        NeedText(file);
+        string path = ModelFiles.Resolve(file, Folder), first = Path.GetFileNameWithoutExtension(path), name = first;
+        if (!File.Exists(path)) throw new FileNotFoundException($"There is no file '{path}'.", path);
+        for (int i = 2; Document.ParametricTables.Any(t => t.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)); i++) name = $"{first} {i}";
+        var table = ParametricTableFile.Read(IO.EesBinaryCodec.DecodeText(File.ReadAllBytes(path)), name, Document);
+        Document.ParametricTables.Add(table);
+        _scope = null;
+        return table;
+    }
+
+    private static void NeedText(string file)
+    {
+        if (Path.GetExtension(file).ToLowerInvariant() is ".par" or ".par64") throw new NotSupportedException("The binary .PAR files of EES are not supported. Store Parametric Table writes a .TXT file with the same table when you give it that extension.");
+    }
+
     /// <summary>'Table' 'File' /A /C1..10 /E /N /R2..5 /T /Q</summary>
     public void SaveTable(CommandText command, IReadOnlyList<string> arguments)
     {
@@ -568,7 +599,7 @@ public sealed partial class ModelSession
             if (withoutUnits.Count > 0) Messages.Add($"The units of {string.Join(", ", withoutUnits)} did not fit in the file, which has room for 30 characters for a name with its units.");
             return;
         }
-        if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. A .lkt file holds the same and opens in EES as a Lookup table.");
+        if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. {(extension == ".lkt64" ? "A .lkt file holds the same and opens in EES as a Lookup table." : "StoreParametric writes a .txt file that Retrieve Parametric Table of EES reads.")}");
         Write(file, table.ToText(extension == ".csv" ? ',' : '\t', command.Has("N"), command.Has("T"), command.Has("E") && extension == ".txt", !command.Has("Q")), command.Has("A"));
     }
 
@@ -645,15 +676,21 @@ public sealed partial class ModelSession
 /// <summary>Changes to a Parametric table. Rows count from 1.</summary>
 internal static class ParametricEdit
 {
-    public static void AddColumn(EesParametricTable table, string name)
+    public static void AddColumn(EesParametricTable table, string name) => InsertColumn(table, table.Columns.Count, name);
+
+    public static void InsertColumn(EesParametricTable table, int at, string name)
     {
-        table.Columns.Add(name);
-        for (int r = 0; r < table.Rows.Count; r++)
-        {
-            table.Rows[r] = table.Rows[r].Append(double.NaN).ToArray();
-            table.IsInput[r] = table.IsInput[r].Append(false).ToArray();
-            table.Text[r] = table.Text[r].Append(null).ToArray();
-        }
+        at = Math.Clamp(at, 0, table.Columns.Count);
+        static T[] With<T>(T[] row, int at, T value) => row[..at].Append(value).Concat(row[at..]).ToArray();
+        table.Columns.Insert(at, name);
+        for (int r = 0; r < table.Rows.Count; r++) (table.Rows[r], table.IsInput[r], table.Text[r]) = (With(table.Rows[r], at, double.NaN), With(table.IsInput[r], at, false), With(table.Text[r], at, null));
+    }
+
+    public static void DeleteColumn(EesParametricTable table, int column)
+    {
+        static T[] Without<T>(T[] row, int at) => row[..at].Concat(row[(at + 1)..]).ToArray();
+        table.Columns.RemoveAt(column);
+        for (int r = 0; r < table.Rows.Count; r++) (table.Rows[r], table.IsInput[r], table.Text[r]) = (Without(table.Rows[r], column), Without(table.IsInput[r], column), Without(table.Text[r], column));
     }
 
     public static void InsertRows(EesParametricTable table, int after, int count)

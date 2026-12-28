@@ -284,6 +284,6 @@ public partial class MainWindowViewModel
         }
         if (session.Solution != null) ShowSolution(session.Solution, session.Options.SolverSettings);
         else RebuildPlots(null, null);
-        if (session.TableResult is { } table) ParametricSummaryText = $"{table.ConvergedRuns} of {table.TotalRuns} runs solved\n\n{TextGrid.Of(table)}";
+        if (session.TableResult is { } table) ShowTableResult("Parametric table", table);
     }
 }

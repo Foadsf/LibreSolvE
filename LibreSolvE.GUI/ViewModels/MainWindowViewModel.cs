@@ -766,7 +766,7 @@ public partial class MainWindowViewModel : ViewModelBase
         MarkSaved();
         ErrorBanner = "";
         OpenDiagram(false);
-        StatusText = "New model";
+        KpiSummary = StatusText = "New model";
     }
 
     private void ToggleCommentEquations()
@@ -914,6 +914,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
+        ShowParametricGrid(); // units may be new
         SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false);
         IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
         RebuildPlots(res, null);
@@ -1190,9 +1191,11 @@ public partial class MainWindowViewModel : ViewModelBase
         if (string.IsNullOrEmpty(_selectedLookupTableName) || !_activeLookupTables.TryGetTable(_selectedLookupTableName, out var tbl))
         {
             LookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+            ShowLookupGrid();
             return;
         }
-        LookupTableText = $"{tbl.Name}: {tbl.Rows.Count} rows, {tbl.Columns.Count} columns\n\n{TextGrid.Of(tbl)}";
+        LookupTableText = $"{tbl.Name}: {tbl.Rows.Count} rows, {tbl.Columns.Count} columns";
+        ShowLookupGrid();
     }
 
     private async Task ImportLookupCsvAsync()
@@ -1214,6 +1217,7 @@ public partial class MainWindowViewModel : ViewModelBase
         try { tbl = LookupTableStore.LoadFile(path); }
         catch (Exception ex) when (ex is IOException or FormatException or InvalidDataException or UnauthorizedAccessException) { ErrorBanner = $"{Path.GetFileName(path)}: {ex.Message}"; return; }
         _activeLookupTables.AddTable(tbl);
+        _tablesChanged = true;
         RefreshLookupTableList();
         SelectedLookupTableName = tbl.Name;
         StatusText = $"Imported Lookup Table '{tbl.Name}' ({tbl.Rows.Count} rows x {tbl.Columns.Count} cols).";
@@ -1635,7 +1639,7 @@ public partial class MainWindowViewModel : ViewModelBase
         else
         {
             await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
-            StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram ? "; its Diagram window needs an .ees file" : "")}";
+            StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? $"; its {(HasDiagram ? "Diagram window" : "tables")} can only be saved in an .ees file" : "")}";
         }
         MarkSaved();
     }
@@ -1646,7 +1650,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save LibreSolvE (.lse) or Native EES (.ees) Model",
-            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? HasDiagram ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
+            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
             DefaultExtension = ".lse",
             FileTypeChoices = new[]
             {

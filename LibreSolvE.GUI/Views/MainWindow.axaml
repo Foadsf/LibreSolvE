@@ -65,6 +65,7 @@
                     <MenuItem Header="_Delete" InputGesture="Delete" Click="OnEditMenu" Tag="Delete" />
                     <MenuItem Header="Select _All" InputGesture="Ctrl+A" Click="OnEditMenu" Tag="SelectAll" />
                     <Separator />
+                    <MenuItem Header="Array _Editor..." InputGesture="Ctrl+Alt+A" Click="OnTables" Tag="ArrayEditor" />
                     <MenuItem Header="Toggle _Comment" InputGesture="Ctrl+OemQuestion" Command="{Binding ToggleCommentCommand}" />
                     <Separator />
                     <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
@@ -82,6 +83,7 @@
                     <MenuItem Header="_Function Info" InputGesture="Ctrl+Alt+F" Command="{Binding ToggleFuncInfoCommand}" />
                     <MenuItem Header="_Unit Conversion Info" Command="{Binding ToggleUnitConverterCommand}" />
                     <MenuItem Header="_Constants" Click="OnShowConstants" />
+                    <MenuItem Header="_Purge Unused Variables..." Click="OnTables" Tag="Purge" />
                     <Separator />
                     <MenuItem Header="Unit _System and Stop Criteria..." InputGesture="Ctrl+Alt+S" Click="OnShowUnitSystem" />
                     <Separator />
@@ -105,12 +107,26 @@
                     <MenuItem Header="Sto_p" InputGesture="Escape" Command="{Binding StopCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Tables">
-                    <MenuItem Header="_Parametric Table" Command="{Binding ShowParametricWindowCommand}" />
-                    <MenuItem Header="_Lookup Tables" InputGesture="Ctrl+Shift+D1" Command="{Binding ShowLookupWindowCommand}" />
-                    <MenuItem Header="_Integral Table" InputGesture="Ctrl+I" Command="{Binding ShowIntegralWindowCommand}" />
-                    <MenuItem Header="_Arrays Table" InputGesture="Ctrl+Y" Command="{Binding ShowArraysWindowCommand}" />
+                    <MenuItem Header="_New Parametric Table..." Click="OnTables" Tag="NewParametric" />
+                    <MenuItem Header="_Alter Values..." Click="OnTables" Tag="AlterValues" />
+                    <MenuItem Header="_Retrieve Parametric Table..." Click="OnTables" Tag="RetrieveParametric" />
+                    <MenuItem Header="_Store Parametric Table..." Click="OnTables" Tag="StoreParametric" />
+                    <MenuItem Header="Insert _Runs..." Click="OnTables" Tag="InsertRuns" />
+                    <MenuItem Header="Delete R_uns" Click="OnTables" Tag="DeleteRuns" />
+                    <MenuItem Header="Insert _Variables..." Click="OnTables" Tag="InsertVars" />
+                    <MenuItem Header="Delete Var_iables" Click="OnTables" Tag="DeleteVars" />
+                    <MenuItem Header="_Delete Parametric Table..." Click="OnTables" Tag="DeleteParametric" />
                     <Separator />
-                    <MenuItem Header="_Curve Fit" Command="{Binding ShowCurveFitWindowCommand}" />
+                    <MenuItem Header="New _Lookup Table..." Click="OnTables" Tag="NewLookup" />
+                    <MenuItem Header="_Open Lookup Table..." Command="{Binding ImportLookupCsvCommand}" />
+                    <MenuItem Header="Insert Lookup Ro_ws..." Click="OnTables" Tag="InsertRows" />
+                    <MenuItem Header="Delete Lookup Rows" Click="OnTables" Tag="DeleteRows" />
+                    <MenuItem Header="Insert Lookup _Columns..." Click="OnTables" Tag="InsertColumns" />
+                    <MenuItem Header="Delete Lookup Columns" Click="OnTables" Tag="DeleteColumns" />
+                    <MenuItem Header="Delete Lookup _Table..." Click="OnTables" Tag="DeleteLookup" />
+                    <MenuItem Header="Save Looku_p Table..." Command="{Binding ExportLookupCsvCommand}" />
+                    <Separator />
+                    <MenuItem Header="Linear Re_gression (Curve Fit)" Command="{Binding ShowCurveFitWindowCommand}" />
                 </MenuItem>
                 <MenuItem Header="_Plots">
                     <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
@@ -122,7 +138,11 @@
                     <MenuItem Header="_Formatted Equations" InputGesture="F10" Command="{Binding ShowFormattedWindowCommand}" />
                     <MenuItem Header="_Solution" InputGesture="Ctrl+U" Command="{Binding ShowSolutionWindowCommand}" />
                     <MenuItem Header="_Arrays" InputGesture="Ctrl+Y" Command="{Binding ShowArraysWindowCommand}" />
+                    <MenuItem Header="_Parametric Table" InputGesture="Ctrl+T" Command="{Binding ShowParametricWindowCommand}" />
+                    <MenuItem Header="_Lookup Table" InputGesture="Ctrl+Shift+D1" Command="{Binding ShowLookupWindowCommand}" />
+                    <MenuItem Header="_Integral Table" InputGesture="Ctrl+I" Command="{Binding ShowIntegralWindowCommand}" />
                     <MenuItem Header="_Residuals" InputGesture="F11" Command="{Binding ShowBlocksResidualsWindowCommand}" />
+                    <MenuItem Header="Computational Flo_w" InputGesture="Ctrl+F11" Click="OnTables" Tag="Flow" />
                     <MenuItem Header="_Diagram" InputGesture="Ctrl+D" Command="{Binding ShowDiagramWindowCommand}" />
                     <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
                     <Separator />
@@ -1003,14 +1023,26 @@
                                                     <CheckBox Content="Log spacing" IsChecked="{Binding SweepLogSpaced}" FontSize="11.5" VerticalAlignment="Bottom" Margin="0,0,10,10" />
                                                 </WrapPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Plot Y" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepPlotY}" Width="105" /></StackPanel>
+                                                <Button Classes="subtle" Content="New Table..." Click="OnTables" Tag="NewParametric" VerticalAlignment="Bottom" Margin="0,0,8,6" />
+                                                <Button Classes="subtle" Content="Alter Values..." Click="OnTables" Tag="AlterValues" IsVisible="{Binding IsStoredTable}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                                 <Button Classes="accent" Content="Solve Table" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                                 <Button Classes="subtle" Content="Export CSV..." Command="{Binding ExportSweepCsvCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding ParametricSummaryText}" IsReadOnly="True" AcceptsReturn="True"
+                                        <Panel>
+                                        <DockPanel IsVisible="{Binding IsStoredTable}">
+                                            <ScrollViewer DockPanel.Dock="Top" MaxHeight="96" Margin="2,0,0,8">
+                                                <TextBlock Text="{Binding ParametricSummaryText}" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" />
+                                            </ScrollViewer>
+                                            <Border BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1">
+                                                <views:TableGrid x:Name="ParametricCells" Table="{Binding ParametricGridTable}" Host="{Binding}" IsEnabled="{Binding !IsSolving}" />
+                                            </Border>
+                                        </DockPanel>
+                                        <TextBox IsVisible="{Binding IsSweep}" Text="{Binding ParametricSummaryText}" IsReadOnly="True" AcceptsReturn="True"
                                                  Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                                  FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                        </Panel>
                                     </DockPanel>
 
                                     <!-- Optimization (All 6 EES Minmaxu Algorithms + N-D) -->
@@ -1090,15 +1122,16 @@
                                             <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="Table:" FontSize="12" Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0" />
                                                 <ComboBox ItemsSource="{Binding LookupTableNames}" SelectedItem="{Binding SelectedLookupTableName}" Width="180" FontSize="12" Margin="0,0,10,0" />
+                                                <Button Classes="subtle" Content="New..." Click="OnTables" Tag="NewLookup" Margin="0,0,8,0" />
                                                 <Button Classes="subtle" Content="Import CSV/LKT..." Command="{Binding ImportLookupCsvCommand}" Margin="0,0,8,0" />
                                                 <Button Classes="subtle" Content="Export CSV..." Command="{Binding ExportLookupCsvCommand}" Margin="0,0,8,0" />
                                                 <Button Classes="accent" Content="Plot Table" Command="{Binding PlotLookupTableCommand}" />
                                             </WrapPanel>
                                         </Border>
-                                        <TextBox Text="{Binding LookupTableText}" IsReadOnly="True" AcceptsReturn="True"
-                                                 Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
-                                                 FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="10"
-                                                 ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                        <TextBlock DockPanel.Dock="Top" Text="{Binding LookupTableText}" TextWrapping="Wrap" FontSize="11.5" Foreground="{DynamicResource TextSecondary}" Margin="2,0,0,8" />
+                                        <Border BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1" IsVisible="{Binding HasLookupTable}">
+                                            <views:TableGrid x:Name="LookupCells" Table="{Binding LookupGridTable}" Host="{Binding}" IsEnabled="{Binding !IsSolving}" />
+                                        </Border>
                                     </DockPanel>
                                 </Grid>
                             </DockPanel>

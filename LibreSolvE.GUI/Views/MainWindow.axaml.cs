@@ -2,6 +2,7 @@
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using LibreSolvE.GUI.ViewModels;
 using System;
 using System.Linq;
@@ -23,7 +24,7 @@ public partial class MainWindow : Window
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
-        AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox box) _edited = box; }, RoutingStrategies.Bubble);
+        AddHandler(GotFocusEvent, (_, e) => { if ((e.Source as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) is { } cells) (_edited, _editedCells) = (null, cells); else if (e.Source is TextBox box) (_edited, _editedCells) = (box, null); }, RoutingStrategies.Bubble);
         Closing += OnClosing;
         if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
     }
@@ -72,6 +73,9 @@ public partial class MainWindow : Window
             (ctrl, Key.U) => Run(vm.ShowSolutionWindowCommand),
             (ctrl, Key.Y) => Run(vm.ShowArraysWindowCommand),
             (ctrl, Key.I) => Run(vm.ShowIntegralWindowCommand),
+            (ctrl, Key.T) => Run(vm.ShowParametricWindowCommand),
+            (ctrl, Key.F11) => vm.ShowComputationalFlow,
+            (ctrlAlt, Key.A) => vm.EditArray,
             (ctrl, Key.D) => Run(vm.ShowDiagramWindowCommand),
             (ctrl, Key.D1) => Run(vm.ShowPlotsWindowCommand),
             (ctrlShift, Key.D1) => Run(vm.ShowLookupWindowCommand),
@@ -154,12 +158,65 @@ public partial class MainWindow : Window
 
     /// <summary>The field that had the focus before the menu took it: the commands of the Edit menu are for that one.</summary>
     private TextBox? _edited;
+    private TableGrid? _editedCells;
+
+    private void OnTables(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        void Cells(TableGrid grid, bool shown, ICommand window, string what, Action run)
+        {
+            if (vm.IsSolving) return;
+            window.Execute(null);
+            grid.Commit();
+            if (shown) run();
+            else vm.Report($"There is no {what} table yet. Create one with New {what} Table in the Tables menu.");
+        }
+        void Parametric(Action run) => Cells(ParametricCells, vm.IsStoredTable, vm.ShowParametricWindowCommand, "Parametric", run);
+        void Lookup(Action run) => Cells(LookupCells, vm.HasLookupTable, vm.ShowLookupWindowCommand, "Lookup", run);
+        switch ((sender as Control)?.Tag)
+        {
+            case "NewParametric": vm.NewParametricTable(); break;
+            case "AlterValues" when _editedCells == LookupCells && LookupCells.IsEffectivelyVisible: LookupCells.AlterValues(); break;
+            case "AlterValues": Parametric(ParametricCells.AlterValues); break;
+            case "RetrieveParametric": vm.RetrieveParametricTable(); break;
+            case "StoreParametric": Parametric(vm.StoreParametricTable); break;
+            case "InsertRuns": Parametric(ParametricCells.InsertRows); break;
+            case "DeleteRuns": Parametric(ParametricCells.DeleteRows); break;
+            case "InsertVars": Parametric(ParametricCells.InsertColumns); break;
+            case "DeleteVars": Parametric(ParametricCells.DeleteColumns); break;
+            case "DeleteParametric": Parametric(vm.DeleteParametricTable); break;
+            case "NewLookup": vm.NewLookupTable(); break;
+            case "InsertRows": Lookup(LookupCells.InsertRows); break;
+            case "DeleteRows": Lookup(LookupCells.DeleteRows); break;
+            case "InsertColumns": Lookup(LookupCells.InsertColumns); break;
+            case "DeleteColumns": Lookup(LookupCells.DeleteColumns); break;
+            case "DeleteLookup": Lookup(vm.DeleteLookupTable); break;
+            case "ArrayEditor": vm.EditArray(); break;
+            case "Purge": vm.PurgeUnusedVariables(); break;
+            case "Flow": vm.ShowComputationalFlow(); break;
+        }
+    }
+
+    /// <summary>Brings a line of the equations to the front, selected.</summary>
+    public void SelectLine(int line)
+    {
+        string text = Editor.Text ?? "";
+        int start = 0;
+        for (int i = 1; i < line && start >= 0; i++) start = text.IndexOf('\n', start) + 1 is > 0 and var next ? next : -1;
+        if (start < 0) return;
+        int end = text.IndexOf('\n', start);
+        Activate();
+        Editor.Focus();
+        Editor.CaretIndex = start;
+        (Editor.SelectionStart, Editor.SelectionEnd) = (start, end < 0 ? text.Length : end);
+        Editor.ScrollToLine(line - 1);
+    }
 
     private void OnEditMenuOpened(object? sender, RoutedEventArgs e)
     {
         var box = _edited ?? Editor;
         foreach (var item in ((MenuItem)sender!).Items.OfType<MenuItem>())
-            item.IsEnabled = item.Tag switch
+            item.IsEnabled = _editedCells != null ? item.Tag is not ("Undo" or "Redo") : item.Tag switch
             {
                 "Undo" => box.CanUndo,
                 "Redo" => box.CanRedo,
@@ -172,6 +229,7 @@ public partial class MainWindow : Window
 
     private void OnEditMenu(object? sender, RoutedEventArgs e)
     {
+        if (_editedCells != null) { _editedCells.Edit((string)((MenuItem)sender!).Tag!); return; }
         var box = _edited ?? Editor;
         box.Focus();
         switch ((sender as MenuItem)?.Tag)

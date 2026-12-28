@@ -1,0 +1,396 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.IO;
+
+namespace LibreSolvE.Core.Session;
+
+public enum SeriesKind { LinearToLast, Increment, Multiplier, LogarithmicToLast }
+
+/// <summary>Whether a series of values starts again after some rows (1, 2, 3, 1, 2, 3) or stays for some rows (1, 1, 1, 2, 2, 2).</summary>
+public enum SeriesPattern { None, RepeatEvery, HoldFor }
+
+/// <summary>
+/// A table that a user edits cell by cell: a Parametric table, a Lookup table or the values of an array. Rows and columns count from 0.
+/// </summary>
+public abstract class GridTable
+{
+    public abstract string Name { get; }
+    /// <summary>What is edited; two grids on the same table have the same one.</summary>
+    public virtual object Source => this;
+    public abstract int RowCount { get; }
+    public abstract int ColumnCount { get; }
+    public abstract (string Name, string Unit) Heading(int column);
+    public abstract DataCell this[int row, int column] { get; set; }
+    /// <summary>True for a value that the user gave, false for one that was calculated.</summary>
+    public virtual bool IsEntered(int row, int column) => !this[row, column].IsEmpty;
+    public abstract void InsertRows(int at, int count);
+    public abstract void DeleteRows(int first, int count);
+    public abstract void InsertColumn(int at, string name, string unit = "");
+    public abstract void DeleteColumn(int column);
+
+    public string Text(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? TextGrid.Number(cell.Number);
+
+    /// <summary>What an editor shows for a cell that the user is about to change: all digits.</summary>
+    public string EditText(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? ModelFiles.Number(cell.Number);
+
+    /// <summary>What the user typed: a number, a text, or nothing.</summary>
+    /// <exception cref="FormatException">The column takes no text.</exception>
+    public virtual void Enter(int row, int column, string text)
+    {
+        text = text.Trim();
+        if (text == EditText(row, column)) return;
+        this[row, column] = text.Length == 0 ? DataCell.Empty
+            : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && double.IsFinite(value) ? new DataCell(value)
+            : new DataCell(double.NaN, text.Length > 1 && text[0] == '\'' && text[^1] == '\'' ? text[1..^1] : text);
+    }
+
+    /// <summary>Cells as text with tabs between them, as spreadsheets take it.</summary>
+    public string Copy(int row, int column, int lastRow, int lastColumn, bool headings = false)
+    {
+        var lines = new List<string>();
+        var columns = Enumerable.Range(column, Math.Max(0, Math.Min(lastColumn, ColumnCount - 1) - column + 1)).ToList();
+        if (headings) lines.Add(string.Join('\t', columns.Select(c => Heading(c) is var (name, unit) && unit.Length > 0 ? $"{name} [{unit}]" : Heading(c).Name)));
+        for (int r = row; r <= Math.Min(lastRow, RowCount - 1); r++) lines.Add(string.Join('\t', columns.Select(c => EditText(r, c))));
+        return string.Join("\r\n", lines) + "\r\n";
+    }
+
+    /// <summary>Puts text with tabs between its cells into the table from a cell on. The table gets the rows it needs; columns beyond the last are an error.</summary>
+    public void Paste(int row, int column, string text)
+    {
+        var lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Select(l => l.Split('\t')).ToList();
+        int width = lines.Max(l => l.Length);
+        if (column + width > ColumnCount) throw new FormatException($"{width} columns do not fit from column {column + 1} on; the table has {ColumnCount}.");
+        if (row + lines.Count > RowCount) InsertRows(RowCount, row + lines.Count - RowCount);
+        for (int r = 0; r < lines.Count; r++)
+            for (int c = 0; c < lines[r].Length; c++) Enter(row + r, column + c, lines[r][c]);
+    }
+
+    public void Clear(int row, int column, int lastRow, int lastColumn)
+    {
+        for (int r = Math.Max(0, row); r <= Math.Min(lastRow, RowCount - 1); r++)
+            for (int c = Math.Max(0, column); c <= Math.Min(lastColumn, ColumnCount - 1); c++) this[r, c] = DataCell.Empty;
+    }
+
+    /// <summary>EES's Alter Values. The table grows when <paramref name="last"/> is beyond its end.</summary>
+    /// <param name="second">The last value, the increment or the multiplier.</param>
+    public void Alter(int column, int first, int last, double value, SeriesKind kind, double second, SeriesPattern pattern = SeriesPattern.None, int every = 0)
+    {
+        if (first < 0 || last < first) throw new FormatException("The first row must be 1 or more and not after the last row.");
+        if (pattern != SeriesPattern.None && every < 1) throw new FormatException("A pattern needs a number of rows.");
+        int rows = last - first + 1, terms = pattern switch { SeriesPattern.RepeatEvery => Math.Min(every, rows), SeriesPattern.HoldFor => (rows + every - 1) / every, _ => rows };
+        if (kind == SeriesKind.LogarithmicToLast && !(value * second > 0)) throw new FormatException("A logarithmic series needs a first and a last value of the same sign, neither of them 0.");
+        if (last >= RowCount) InsertRows(RowCount, last + 1 - RowCount);
+        for (int k = 0; k < rows; k++)
+        {
+            int i = pattern switch { SeriesPattern.RepeatEvery => k % every, SeriesPattern.HoldFor => k / every, _ => k };
+            double part = terms > 1 ? (double)i / (terms - 1) : 0;
+            this[first + k, column] = new DataCell(kind switch
+            {
+                SeriesKind.LinearToLast => i > 0 && i == terms - 1 ? second : value + (second - value) * part,
+                SeriesKind.Increment => value + i * second,
+                SeriesKind.Multiplier => value * Math.Pow(second, i),
+                _ => i > 0 && i == terms - 1 ? second : value * Math.Pow(second / value, part)
+            });
+        }
+    }
+
+    private static readonly Regex Reference = new(@"#(\d+)(?:\[([^\[\]]+)\])?");
+
+    /// <summary>
+    /// Fills a column by an equation as in EES's Lookup tables: #2 is the value in column 2 of the same row, #2[5] the one in row 5, and #R the
+    /// number of the row, so that #2[#R-1] is the value above.
+    /// </summary>
+    public void Fill(int column, int first, int last, string equation, Func<string, double> evaluate)
+    {
+        var values = new double[last - first + 1];
+        for (int r = first; r <= last; r++)
+        {
+            string row = Regex.Replace(equation, @"#[Rr]\b", (r + 1).ToString(CultureInfo.InvariantCulture)), cells = Reference.Replace(row, m =>
+            {
+                int c = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) - 1, at = m.Groups[2].Success ? (int)Math.Round(evaluate(m.Groups[2].Value)) - 1 : r;
+                if (c < 0 || c >= ColumnCount) throw new FormatException($"There is no column {c + 1}.");
+                if (at < 0 || at >= RowCount) return "0";
+                return this[at, c].Number is var v && double.IsFinite(v) ? "(" + ModelFiles.Number(v) + ")" : throw new FormatException($"Row {at + 1} of column {c + 1} has no number.");
+            });
+            values[r - first] = evaluate(cells);
+        }
+        for (int r = first; r <= last; r++) this[r, column] = new DataCell(values[r - first]);
+    }
+
+    /// <summary>Puts the rows in the order of a column; rows without a value in it go to the end.</summary>
+    public void Sort(int column, bool descending)
+    {
+        var rows = Enumerable.Range(0, RowCount).Select(r => Enumerable.Range(0, ColumnCount).Select(c => (Cell: this[r, c], Entered: IsEntered(r, c))).ToArray()).ToList();
+        var full = rows.Where(r => !r[column].Cell.IsEmpty);
+        var by = Comparer<DataCell>.Create((a, b) => a.Text != null || b.Text != null ? string.Compare(a.Text ?? "", b.Text ?? "", StringComparison.OrdinalIgnoreCase) : a.Number.CompareTo(b.Number));
+        var sorted = (descending ? full.OrderByDescending(r => r[column].Cell, by) : full.OrderBy(r => r[column].Cell, by)).Concat(rows.Where(r => r[column].Cell.IsEmpty)).ToList();
+        for (int r = 0; r < sorted.Count; r++)
+            for (int c = 0; c < ColumnCount; c++) Put(r, c, sorted[r][c].Cell, sorted[r][c].Entered);
+    }
+
+    protected virtual void Put(int row, int column, DataCell cell, bool entered) => this[row, column] = cell;
+}
+
+/// <summary>A run of the table solves the model with the entered values; empty cells are calculated.</summary>
+public sealed class ParametricGrid : GridTable
+{
+    private readonly EesParametricTable _table;
+    private readonly Func<string, string> _unitOf;
+    public ParametricGrid(EesParametricTable table, Func<string, string> unitOf) => (_table, _unitOf) = (table, unitOf);
+    public EesParametricTable Table => _table;
+    public override object Source => _table;
+    public override string Name => _table.Name;
+    public override int RowCount => _table.Rows.Count;
+    public override int ColumnCount => _table.Columns.Count;
+    public override (string Name, string Unit) Heading(int column) => (_table.Columns[column], _unitOf(_table.Columns[column]));
+    public override bool IsEntered(int row, int column) => _table.IsInput[row][column];
+    public override DataCell this[int row, int column]
+    {
+        get => new(_table.Rows[row][column], _table.Text[row][column] is { Length: > 0 } text ? text : null);
+        set
+        {
+            if (value.Text != null && !ModelScope.IsText(_table.Columns[column])) throw new FormatException($"'{value.Text}' is not a number.");
+            ParametricEdit.Set(_table, row + 1, column, value);
+        }
+    }
+    protected override void Put(int row, int column, DataCell cell, bool entered)
+    {
+        this[row, column] = cell;
+        _table.IsInput[row][column] = entered;
+    }
+    public override void InsertRows(int at, int count) => ParametricEdit.InsertRows(_table, at, count);
+    public override void DeleteRows(int first, int count) => ParametricEdit.DeleteRows(_table, first + 1, count);
+    public override void InsertColumn(int at, string name, string unit = "")
+    {
+        name = name.Trim();
+        if (!ModelScope.IsName(name) && VariableNameIn(name) == null) throw new FormatException($"'{name}' cannot be the name of a variable.");
+        if (_table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new FormatException($"The table has a column {name} already.");
+        ParametricEdit.InsertColumn(_table, at, name);
+    }
+    private static string? VariableNameIn(string text) => Evaluation.VariableSettings.NameIn(text);
+    public override void DeleteColumn(int column) => ParametricEdit.DeleteColumn(_table, column);
+
+    /// <summary>A new table with empty runs.</summary>
+    public static EesParametricTable New(EesDocument document, string name, IEnumerable<string> variables, int runs)
+    {
+        name = name.Trim();
+        if (name.Length == 0) throw new FormatException("The table needs a name.");
+        if (document.ParametricTables.Any(t => t.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase))) throw new FormatException($"There is a Parametric table '{name}' already.");
+        if (runs is < 1 or > 1_000_000) throw new FormatException("The number of runs must be 1 or more.");
+        var table = new EesParametricTable { Name = name };
+        ParametricEdit.InsertRows(table, 0, runs);
+        var grid = new ParametricGrid(table, _ => "");
+        foreach (string variable in variables) grid.InsertColumn(grid.ColumnCount, variable);
+        if (table.Columns.Count == 0) throw new FormatException("The table needs at least one variable.");
+        document.ParametricTables.Add(table);
+        return table;
+    }
+
+    public static string FreeName(EesDocument document)
+        => Enumerable.Range(1, int.MaxValue).Select(i => $"Table {i}").First(n => !document.ParametricTables.Any(t => t.Name.Trim().Equals(n, StringComparison.OrdinalIgnoreCase)));
+}
+
+public sealed class LookupGrid : GridTable
+{
+    private readonly LookupTable _table;
+    public LookupGrid(LookupTable table) => _table = table;
+    public override object Source => _table;
+    public override string Name => _table.Name;
+    public override int RowCount => _table.Rows.Count;
+    public override int ColumnCount => _table.Columns.Count;
+    public override (string Name, string Unit) Heading(int column) => (_table.Columns[column], column < _table.Units.Count ? _table.Units[column] : "");
+    public override DataCell this[int row, int column]
+    {
+        get => _table.Text.TryGetValue((row, column), out string? text) ? new(double.NaN, text) : column < _table.Rows[row].Length ? new(_table.Rows[row][column]) : DataCell.Empty;
+        set => TableEdit.Set(_table, row + 1, column, value);
+    }
+    public override void InsertRows(int at, int count) => TableEdit.InsertRows(_table, at, count);
+    public override void DeleteRows(int first, int count) => TableEdit.DeleteRows(_table, first + 1, count);
+    public override void InsertColumn(int at, string name, string unit = "") => TableEdit.InsertColumn(_table, at, name.Trim() is { Length: > 0 } n ? n : throw new FormatException("The column needs a name."), unit.Trim());
+    public override void DeleteColumn(int column) => TableEdit.DeleteColumn(_table, column);
+
+    public static LookupTable New(LookupTableStore tables, string name, int columns, int rows)
+    {
+        name = name.Trim();
+        if (name.Length == 0) throw new FormatException("The table needs a name.");
+        if (tables.GetAllTables().Any(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) throw new FormatException($"There is a Lookup table '{name}' already.");
+        if (columns is < 1 or > 10_000 || rows is < 1 or > 1_000_000) throw new FormatException("The table needs at least one row and one column.");
+        var table = new LookupTable(name, Enumerable.Range(1, columns).Select(i => $"Column{i}"));
+        TableEdit.InsertRows(table, 0, rows);
+        tables.AddTable(table);
+        return table;
+    }
+
+    public static string FreeName(LookupTableStore tables)
+        => Enumerable.Range(1, int.MaxValue).Select(i => $"Lookup {i}").First(n => !tables.GetAllTables().Any(t => t.Name.Equals(n, StringComparison.OrdinalIgnoreCase)));
+}
+
+/// <summary>
+/// EES's Array Editor: the elements of an array in the main program. The equations for them stand between the comments {Array A} and
+/// {Array A end}, by which they are found again. A cell takes anything that can be on the right of an equation.
+/// </summary>
+public sealed class ArrayGrid : GridTable
+{
+    private readonly List<List<string>> _cells = new();
+    private readonly string _name;
+    private bool _isMatrix;
+
+    private ArrayGrid(string name) => _name = name;
+    public override string Name => _name;
+    public override int RowCount => _cells.Count;
+    public override int ColumnCount => _cells.Count == 0 ? 0 : _cells[0].Count;
+    public override (string Name, string Unit) Heading(int column) => (_isMatrix || ColumnCount > 1 ? $"{_name}[i,{column + 1}]" : $"{_name}[i]", "");
+    public override DataCell this[int row, int column]
+    {
+        get => _cells[row][column] is { Length: > 0 } text ? new(double.NaN, text) : DataCell.Empty;
+        set => _cells[row][column] = value.IsEmpty ? "" : value.Text ?? ModelFiles.Number(value.Number);
+    }
+
+    /// <summary>What is typed stays as it is, with its unit or as the expression it is.</summary>
+    public override void Enter(int row, int column, string text)
+    {
+        text = text.Trim();
+        if (text.IndexOfAny(new[] { '\n', '\r', '{', '}', ';' }) >= 0) throw new FormatException("A cell takes one value or expression.");
+        _cells[row][column] = text;
+    }
+
+    public override void InsertRows(int at, int count)
+    {
+        for (int i = 0; i < count; i++) _cells.Insert(Math.Clamp(at, 0, _cells.Count), Enumerable.Repeat("", Math.Max(1, ColumnCount)).ToList());
+    }
+    public override void DeleteRows(int first, int count) => _cells.RemoveRange(first, Math.Min(count, _cells.Count - first));
+    public override void InsertColumn(int at, string name, string unit = "")
+    {
+        foreach (var row in _cells) row.Insert(Math.Clamp(at, 0, row.Count), "");
+        _isMatrix = true;
+    }
+    public override void DeleteColumn(int column) { foreach (var row in _cells) row.RemoveAt(column); }
+
+    private static string Main(string source)
+    {
+        // Same length as the source: comments (but not the marks), routines and directive lines are blank.
+        string Blank(Match m) => new(m.Value.Select(c => c is '\n' or '\r' ? c : ' ').ToArray());
+        source = Regex.Replace(source, @"\{[^{}]*\}|""[^""\r\n]*""|//[^\r\n]*", Blank);
+        return Regex.Replace(source, @"(?mis)^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\b.*?^[ \t]*END\b[^\r\n]*", Blank);
+    }
+
+    private static readonly Regex Element = new(@"(?m)(?<=^|;)[ \t]*([A-Za-z][^\s=\[\];:,()+\-*/^]*)\[[ \t]*(\d+)[ \t]*(?:,[ \t]*(\d+)[ \t]*)?\][ \t]*=[ \t]*([^;\r\n]*?)[ \t]*(?=;|\r?$)");
+
+    /// <summary>The arrays with elements that the main program sets one by one.</summary>
+    public static IReadOnlyList<string> NamesIn(string source)
+        => Element.Matches(Main(source)).Select(m => m.Groups[1].Value).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>The array as the equations have it, or a new one.</summary>
+    public static ArrayGrid Of(string source, string name, int rows = 10, int columns = 1)
+    {
+        name = name.Trim();
+        if (!Regex.IsMatch(name, @"^[A-Za-z][^\s=\[\];:,()+\-*/^{}""']*$")) throw new FormatException($"'{name}' cannot be the name of an array.");
+        var found = Element.Matches(Main(source)).Where(m => m.Groups[1].Value.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+        var grid = new ArrayGrid(found.Count > 0 ? found[0].Groups[1].Value : name) { _isMatrix = found.Any(m => m.Groups[3].Success) || columns > 1 && found.Count == 0 };
+        int Index(Group g) => int.TryParse(g.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int i) && i <= 100_000 ? i : throw new FormatException($"{name}[{g.Value}] is outside what the editor can show.");
+        if (found.Any(m => Index(m.Groups[2]) == 0 || m.Groups[3].Success && Index(m.Groups[3]) == 0)) throw new FormatException($"{name} has an element with index 0, which the editor cannot show.");
+        if (found.Count > 0) (rows, columns) = (found.Max(m => Index(m.Groups[2])), found.Max(m => m.Groups[3].Success ? Index(m.Groups[3]) : 1));
+        if (rows < 1 || columns < 1 || (long)rows * columns > 1_000_000) throw new FormatException("The array needs at least one row and one column, and at most a million elements.");
+        for (int r = 0; r < rows; r++) grid._cells.Add(Enumerable.Repeat("", columns).ToList());
+        foreach (var m in found) grid._cells[Index(m.Groups[2]) - 1][m.Groups[3].Success ? Index(m.Groups[3]) - 1 : 0] = m.Groups[4].Value;
+        return grid;
+    }
+
+    /// <summary>
+    /// The equations with the array as it is now. Its elements go between the comments, at the place of the comments or of the first element
+    /// there was; equations for them elsewhere in the main program are removed, for they would set the same variables twice.
+    /// </summary>
+    public string WriteInto(string source)
+    {
+        string newline = source.Contains("\r\n") ? "\r\n" : "\n";
+        string Index(int r, int c) => _isMatrix || ColumnCount > 1 ? $"{r + 1},{c + 1}" : $"{r + 1}";
+        var lines = new List<string>();
+        for (int r = 0; r < RowCount; r++)
+        {
+            var row = Enumerable.Range(0, ColumnCount).Where(c => _cells[r][c].Length > 0).Select(c => $"{_name}[{Index(r, c)}]={_cells[r][c]}").ToList();
+            if (row.Count > 0) lines.Add(string.Join("; ", row));
+        }
+        string block = lines.Count == 0 ? "" : $"{{Array {_name}}}{newline}{string.Join(newline, lines)}{newline}{{Array {_name} end}}";
+
+        string escaped = Regex.Escape(_name);
+        var marked = Regex.Match(source, $@"\{{\u00AD?[ \t]*Array[ \t]+{escaped}[ \t]*\}}[\s\S]*?\{{\u00AD?[ \t]*Array[ \t]+{escaped}[ \t]+end[ \t]*\}}(\r?\n)?", RegexOptions.IgnoreCase);
+        int at = marked.Success ? marked.Index : -1;
+        if (marked.Success) source = source.Remove(marked.Index, marked.Length);
+        foreach (var m in Element.Matches(Main(source)).Where(m => m.Groups[1].Value.Equals(_name, StringComparison.OrdinalIgnoreCase)).Reverse())
+        {
+            int start = m.Index, end = m.Index + m.Length;
+            if (end < source.Length && source[end] == ';') end++;
+            // A line on which nothing else stands goes with the element.
+            int from = source.LastIndexOf('\n', Math.Max(0, start - 1)) + 1, to = source.IndexOf('\n', end) is >= 0 and var next ? next + 1 : source.Length;
+            if (start == 0) from = 0;
+            if (source[from..start].Trim().Length == 0 && source[end..to].Trim().Length == 0) (start, end) = (from, to);
+            source = source.Remove(start, end - start);
+            if (!marked.Success) at = start;
+            else if (start < at) at -= end - start;
+        }
+        if (block.Length == 0) return source;
+        if (at < 0) return source.TrimEnd() is { Length: > 0 } body ? body + newline + block + newline : block + newline;
+        string before = source[..at], after = source[at..];
+        if (before.Length > 0 && !before.EndsWith('\n')) before += newline;
+        return before + block + newline + after;
+    }
+}
+
+/// <summary>
+/// The .TXT form of EES's Store and Retrieve Parametric Table: a line with the names of the variables, each with its format in parentheses,
+/// a line with their units, and a line for each run in which the calculated cells are empty. Tabs separate the columns.
+/// </summary>
+public static class ParametricTableFile
+{
+    private static readonly Regex Header = new(@"^\s*(\S+?)\s*(?:\(([ADEFGNST])(\d+)\))?\s*$", RegexOptions.IgnoreCase);
+
+    public static string Write(EesParametricTable table, EesDocument document)
+    {
+        var variables = document.Variables.DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(v => v.Name, StringComparer.OrdinalIgnoreCase);
+        string Format(string column)
+        {
+            var (style, digits) = variables.TryGetValue(column, out var v) ? v.Format : ((byte)3, (byte)3);
+            return ModelScope.IsText(column) ? "S0" : style switch { 1 => $"F{digits}", 2 => $"E{digits}", _ => $"A{digits}" };
+        }
+        var text = new StringBuilder();
+        void Line(IEnumerable<string> cells) => text.Append(string.Join('\t', cells)).Append("\r\n");
+        Line(table.Columns.Select(c => $"{c} ({Format(c)})"));
+        Line(table.Columns.Select(c => variables.TryGetValue(c, out var v) ? v.Units : ""));
+        for (int r = 0; r < table.Rows.Count; r++)
+            Line(table.Columns.Select((_, c) => !table.IsInput[r][c] ? "" : table.Text[r][c] is { Length: > 0 } s ? s : ModelFiles.Number(table.Rows[r][c])));
+        return text.ToString();
+    }
+
+    /// <summary>Reads a table and gives the variables that the model does not have yet the units and formats of the file.</summary>
+    public static EesParametricTable Read(string text, string name, EesDocument document)
+    {
+        var lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+        if (lines.Length < 2 || lines[0].Trim().Length == 0) throw new InvalidDataException("A Parametric table file has the names of the variables in its first line and their units in the second.");
+        var heads = lines[0].TrimEnd('\t').Split('\t').Select(h => Header.Match(h) is { Success: true } m ? m : throw new InvalidDataException($"'{h.Trim()}' in the first line is not the name of a variable.")).ToList();
+        var units = lines[1].Split('\t').Select(u => Regex.Replace(u, @"\{[^{}]*\}", "").Trim()).ToList();       // {alternate units}
+        var table = new EesParametricTable { Name = name };
+        ParametricEdit.InsertRows(table, 0, lines.Length - 2);
+        var grid = new ParametricGrid(table, _ => "");
+        foreach (var head in heads) grid.InsertColumn(grid.ColumnCount, head.Groups[1].Value);
+        for (int r = 2; r < lines.Length; r++)
+        {
+            var cells = lines[r].Split('\t');
+            for (int c = 0; c < Math.Min(cells.Length, heads.Count); c++)
+                try { grid.Enter(r - 2, c, cells[c]); }
+                catch (FormatException ex) { throw new InvalidDataException($"Line {r + 1}, {table.Columns[c]}: {ex.Message}"); }
+        }
+        for (int c = 0; c < heads.Count; c++)
+        {
+            string unit = c < units.Count ? units[c] : "";
+            var variable = document.Variables.Find(v => v.Name.Equals(table.Columns[c], StringComparison.OrdinalIgnoreCase));
+            if (variable != null) { if (variable.Units.Length == 0) variable.Units = unit; continue; }
+            var added = new EesVariableInfo { Name = table.Columns[c], Units = unit, IsStringVariable = ModelScope.IsText(table.Columns[c]) };
+            byte digits = byte.TryParse(heads[c].Groups[3].Value, out byte d) ? d : (byte)3;
+            added.Format = heads[c].Groups[2].Value.ToUpperInvariant() switch { "F" => (1, digits), "E" => (2, digits), "S" => (4, digits), _ => (3, 3) };
+            document.Variables.Add(added);
+        }
+        return table;
+    }
+}

@@ -118,7 +118,8 @@ public partial class MainWindowViewModel
             if (!SetProperty(ref _selectedParametricTable, value ?? VaryOneVariable)) return;
             OnPropertyChanged(nameof(IsStoredTable));
             OnPropertyChanged(nameof(IsSweep));
-            if (StoredTable is { } table) ParametricSummaryText = $"{table.Name}, as saved in the file. Solve Table (F3) calculates it.\n\n{TextGrid.Of(table)}";
+            ShowParametricGrid();
+            if (StoredTable != null) ParametricSummaryText = "Values in bold are given, empty cells are calculated by Solve Table (F3).";
         }
     }
     private EesParametricTable? StoredTable => _loadedEesDocument?.ParametricTables.FirstOrDefault(t => t.Name == _selectedParametricTable);
@@ -132,19 +133,13 @@ public partial class MainWindowViewModel
 
     private void RefreshParametricTables()
     {
-        SelectedParametricTable = VaryOneVariable;
-        ParametricTableNames.Clear();
-        foreach (var t in _loadedEesDocument?.ParametricTables ?? new()) ParametricTableNames.Add(t.Name);
-        ParametricTableNames.Add(VaryOneVariable);
-        SelectedParametricTable = ParametricTableNames[0];
+        ListParametricTables(null);
         ForEachRun = false;
         _lastSweepPlot = null;
         // Names belong to the model that was open before.
         SweepVariable = SweepPlotY = SweepStart = SweepEnd = OptObjective = OptDecision = OptLower = OptUpper = UncTarget = UncInputs = "";
         ContourXVar = ContourYVar = ContourZVar = ContourXRange = ContourYRange = "";
         AnalysisOutputText = "Results appear here.";
-        OnPropertyChanged(nameof(SelectedParametricTable));
-        OnPropertyChanged(nameof(HasParametricTables));
         if (IsSweep) ParametricSummaryText = "Name a variable, its range and the number of runs, then Solve Table.";
     }
 
@@ -186,11 +181,22 @@ public partial class MainWindowViewModel
 
     private void ShowTable(string title, ParametricTableResult result, string yColumn)
     {
-        ParametricSummaryText = $"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved\n\n{TextGrid.Of(result)}";
+        ShowTableResult(title, result);
         _lastSweepPlot = (result, yColumn);
         RebuildPlots(_lastResult, _lastSweepPlot);
         KpiSummary = StatusText = $"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved";
         ShowRequestedWindow(result.Runs.LastOrDefault(r => r is { Succeeded: true }));
+    }
+
+    private string _tableResultText = "";
+
+    private void ShowTableResult(string title, ParametricTableResult result)
+    {
+        string solved = $"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved";
+        // The table itself has the results where there is one.
+        ParametricSummaryText = StoredTable == null ? $"{solved}\n\n{TextGrid.Of(result)}" : string.Join("\n", result.Notes.Select(n => "! " + n).Prepend(solved).Concat(result.Failures.Select(f => $"Run {f.Key + 1}: {f.Value}")));
+        ShowParametricGrid();
+        _tableResultText = TextGrid.Of(result);
     }
 
     private void RunOptimize()
@@ -218,7 +224,7 @@ public partial class MainWindowViewModel
             WithSession("Min/Max Table", session => session.OptimizeTable(table, spec, 1, int.MaxValue), result =>
             {
                 ShowTable(goal, result, spec.ObjectiveVariable);
-                AnalysisOutputText = ParametricSummaryText;
+                AnalysisOutputText = StoredTable == null ? ParametricSummaryText : $"{ParametricSummaryText}\n\n{_tableResultText}";
             });
         else
             WithSession("Min/Max", session => session.Optimize(spec), best =>
@@ -244,7 +250,7 @@ public partial class MainWindowViewModel
             WithSession("Uncertainty Table", session => session.PropagateTable(table, targets, inputs, 1, int.MaxValue), result =>
             {
                 ShowTable("Uncertainty", result, "U_" + targets[0]);
-                AnalysisOutputText = ParametricSummaryText;
+                AnalysisOutputText = StoredTable == null ? ParametricSummaryText : $"{ParametricSummaryText}\n\n{_tableResultText}";
             });
         else
             WithSession("Uncertainty Propagation", session => session.Propagate(targets, inputs), results =>
@@ -267,10 +273,10 @@ public partial class MainWindowViewModel
     // ----- Unsaved changes -----
 
     private string _savedText = "";
-    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
+    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _tablesChanged || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
     private int _savedDiagram;
 
-    private void MarkSaved() => (_savedText, _savedDiagram) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0);
+    private void MarkSaved() => (_savedText, _savedDiagram, _tablesChanged) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0, false);
 
     /// <summary>False when the user wants to go on editing. Asks only when equations would be lost.</summary>
     public async Task<bool> MayDiscardAsync()
