@@ -12,7 +12,7 @@ using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.GUI.Views;
 
-/// <summary>What an item of a Diagram window says and how it looks. Only what the item has is asked for.</summary>
+/// <summary>What an item of a Diagram window says and how it looks. Only what the item has is asked for. The result is true after OK.</summary>
 public sealed class DiagramItemDialog : Window
 {
     private readonly StackPanel _rows = new() { Spacing = 8 };
@@ -28,7 +28,10 @@ public sealed class DiagramItemDialog : Window
         var names = variables.Select(v => v.Name).ToList();
         if (shows)
         {
-            variable = new ComboBox { ItemsSource = names, SelectedIndex = names.FindIndex(n => n.Equals(item.Variable, StringComparison.OrdinalIgnoreCase)), HorizontalAlignment = HorizontalAlignment.Stretch };
+            // A new item shows the first variable that is not in the Diagram yet.
+            int chosen = names.FindIndex(n => n.Equals(item.Variable, StringComparison.OrdinalIgnoreCase));
+            if (chosen < 0) chosen = Math.Min(names.Count - 1, Math.Max(0, names.FindIndex(n => !diagram.Items.Any(i => n.Equals(i.Variable, StringComparison.OrdinalIgnoreCase)))));
+            variable = new ComboBox { ItemsSource = names, SelectedIndex = chosen, HorizontalAlignment = HorizontalAlignment.Stretch };
             Row("Variable", variable);
         }
         TextBox? caption = item.Kind is DiagramKind.Text or DiagramKind.CheckBox or DiagramKind.RadioGroup || item.IsButton ? Row("Text", new TextBox { Text = item.Caption }) : null;
@@ -78,6 +81,7 @@ public sealed class DiagramItemDialog : Window
             static uint ColorOf(TextBox box) => Color.TryParse(box.Text, out Color c) ? (uint)(c.R | c.G << 8 | c.B << 16) : throw new ArgumentException($"'{box.Text}' is not a colour. Write it as #RRGGBB.");
             try
             {
+                if (variable is { SelectedIndex: < 0 }) throw new ArgumentException("There is no variable to show. Solve the model, or give it equations, first.");
                 var place = new DiagramRect(Value(left, "Left"), Value(top, "Top"), Value(width, "Width"), Value(height, "Height"));
                 var entries = options?.Text?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 diagram.Set(item,
@@ -90,7 +94,7 @@ public sealed class DiagramItemDialog : Window
                     action: action != null ? (CalculateAction)action.SelectedIndex : null, table: table != null ? (int)Value(table, "Table number") : null,
                     options: entries != null && !entries.SequenceEqual(Diagram.OptionsOf(item)) ? entries : null, whenOff: off?.Text, whenOn: on?.Text);
                 if (place != r) diagram.Move(item, place);
-                Close();
+                Close(true);
             }
             catch (ArgumentException wrong) { (_wrong.Text, _wrong.IsVisible) = (wrong.Message, true); }
         };

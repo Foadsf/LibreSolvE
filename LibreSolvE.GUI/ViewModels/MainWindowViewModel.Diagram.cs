@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Platform.Storage;
@@ -271,11 +272,16 @@ public partial class MainWindowViewModel : IDiagramUser
     void IDiagramUser.Moved(DiagramItem item, DiagramRect to) { Diagram!.Move(item, to); DrawDiagram(); }
     void IDiagramUser.Deleted(DiagramItem item) { Diagram!.Remove(item); DrawDiagram(); }
 
-    async void IDiagramUser.Edit(DiagramItem item)
+    void IDiagramUser.Edit(DiagramItem item) => EditItem(item, isNew: false);
+
+    private async void EditItem(DiagramItem item, bool isNew)
     {
         if (_window == null) return;
         var known = _loadedEesDocument!.Variables.Concat(VariableInfoRows.Select(r => new EesVariableInfo { Name = r.Name, Units = r.Units })).DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).OrderBy(v => v.Name, VariableNameOrder.Instance).ToList();
-        await new DiagramItemDialog(Diagram!, item, known).ShowDialog(_window);
+        if (!await new DiagramItemDialog(Diagram!, item, known).ShowDialog<bool>(_window) && isNew) Diagram!.Remove(item);
+        // A new input box starts at the value that the variable has now.
+        else if (isNew && item is { Kind: DiagramKind.Input, IsText: false, Variable: { } name } && DiagramValues.Of(_loadedEesDocument, _lastResult?.Store).Number(name) is { } now)
+            Diagram!.Enter(item, now.ToString("G10", CultureInfo.InvariantCulture));
         DrawDiagram();
     }
 
@@ -288,9 +294,12 @@ public partial class MainWindowViewModel : IDiagramUser
         {
             if (value <= 0 || Diagram is not { } diagram) return;
             var kind = value switch { 1 => DiagramKind.Text, 2 => DiagramKind.Input, 3 => DiagramKind.Output, 4 => DiagramKind.Line, 5 => DiagramKind.Box, 6 => DiagramKind.Ellipse, 7 => DiagramKind.CalculateButton, 8 => DiagramKind.CheckBox, _ => DiagramKind.RadioGroup };
-            var item = diagram.Add(kind, _diagramWindow, 24, 24);
+            // Below what is there already.
+            double top = 24;
+            while (diagram.Items.Any(i => i.Window == _diagramWindow && Math.Abs(i.Rect.Top - top) < 24 && i.Rect.Left < 200)) top += 32;
+            var item = diagram.Add(kind, _diagramWindow, 24, top);
             DrawDiagram();
-            ((IDiagramUser)this).Edit(item);
+            EditItem(item, isNew: true);
             // Back to "Add…", after the list is done with the choice.
             Dispatcher.UIThread.Post(() => { _newDiagramItem = -1; OnPropertyChanged(nameof(NewDiagramItem)); _newDiagramItem = 0; OnPropertyChanged(nameof(NewDiagramItem)); });
         }
