@@ -109,4 +109,31 @@ public class PreferencesTests : IDisposable
         Assert.Equal(2, Solve("$VarInfo x_1 guess=3 lower=0 upper=10\nx_1^2=4\n").Store!.GetVariable("x_1"), 9);
         Assert.Equal(2, LseEngine.Run("x_1^2=4").Store!.GetVariable("x_1"), 9);
     }
+
+    [Fact]
+    public void AnUntitledCopy_IsOfferedOnceItsAppIsGone()
+    {
+        string folder = Path.Combine(_folder, "data");
+        Assert.Null(Autosave.LeftUntitled(folder));
+        Directory.CreateDirectory(folder);
+        using var app = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet", "--version") { RedirectStandardOutput = true })!;
+        app.WaitForExit();
+        string left = Path.Combine(folder, $"~untitled-{app.Id}.ees");
+        File.WriteAllText(Path.Combine(folder, $"~untitled-{Environment.ProcessId}.ees"), ""); // of an app that runs
+        File.WriteAllText(Path.Combine(folder, "~untitled-notes.ees"), "");
+        Assert.Null(Autosave.LeftUntitled(folder));
+        File.WriteAllText(left, "");
+        Assert.Equal(left, Autosave.LeftUntitled(folder));
+    }
+
+    [Theory]
+    [InlineData("Solve\nT=20 {°C}\n", new byte[] { 0x7B, 0xB0, 0x43, 0x7D, 0x0D, 0x0A })]
+    [InlineData("Solve\n{η}\n", new byte[] { 0x7B, 0xCE, 0xB7, 0x7D, 0x0D, 0x0A })]
+    public void AMacro_IsReadAsItWasWritten(string text, byte[] end)
+    {
+        string file = Path.Combine(_folder, "m.emf");
+        MacroRunner.WriteFile(file, text);
+        Assert.Equal(end, File.ReadAllBytes(file)[^6..]);
+        Assert.Equal(text, MacroRunner.ReadFile(file).Replace("\r", ""));
+    }
 }

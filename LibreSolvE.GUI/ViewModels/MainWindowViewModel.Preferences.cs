@@ -161,7 +161,7 @@ public partial class MainWindowViewModel
         try
         {
             var (names, others) = await Task.Run(() => UserlibLoader.LoadFolder(folder));
-            string found = $"{names.Count} functions and procedures" + (others > 0 ? $" and {others} tables, fluids and DLLs" : "");
+            string found = (names.Count == 1 ? "1 function or procedure" : $"{names.Count} functions and procedures") + (others > 0 ? $" and {others} tables, fluids and DLLs" : "");
             if (!_preferences.LibraryFolders.Contains(folder)
                 && await AskAsync("Load Library", $"Loaded {found}.\nUse this folder every time LibreSolvE starts?", "Every time", "Only now") == 0)
             {
@@ -364,8 +364,8 @@ public partial class MainWindowViewModel
     {
         string path = _filePath;
         if (_window == null || Autosave.LeftBy(path) is not { } copy) return;
-        string of = path.Length == 0 ? "a model that was never saved" : Path.GetFileName(path);
-        int choice = await AskAsync("Autosave", $"LibreSolvE stopped before {of} was saved. There is a copy of {File.GetLastWriteTime(copy):g}.", "Open the copy", path.Length == 0 ? "Delete it" : "Keep the saved file", "Decide later");
+        string stopped = path.Length == 0 ? "while a new model was not saved" : $"before {Path.GetFileName(path)} was saved";
+        int choice = await AskAsync("Autosave", $"LibreSolvE stopped {stopped}. There is a copy of {File.GetLastWriteTime(copy):g}.", "Open the copy", path.Length == 0 ? "Delete it" : "Keep the saved file", "Decide later");
         if (choice == 2) return;
         if (choice == 0)
         {

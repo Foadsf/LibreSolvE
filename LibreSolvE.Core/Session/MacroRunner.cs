@@ -49,12 +49,14 @@ public sealed partial class MacroRunner
     public static string ReadFile(string path)
     {
         byte[] bytes = File.ReadAllBytes(path);
+        if (bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble)) return System.Text.Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
         if (bytes.Contains((byte)0)) throw new InvalidDataException($"'{Path.GetFileName(path)}' is not an EES macro. Pictures (Enhanced Metafiles) have the same extension.");
         return System.Text.Encoding.Latin1.GetString(bytes);
     }
 
     /// <summary>Writes commands as EES reads them: Windows line ends and one byte for a character.</summary>
-    public static void WriteFile(string path, string text) => File.WriteAllText(path, text.ReplaceLineEndings("\r\n"), System.Text.Encoding.Latin1);
+    public static void WriteFile(string path, string text) => File.WriteAllText(path, text.ReplaceLineEndings("\r\n"),
+        text.All(c => c < 256) ? System.Text.Encoding.Latin1 : System.Text.Encoding.UTF8); // EES's own encoding cannot hold the other letters
 
     [GeneratedRegex(@"^(?:LABEL\s+)?(\d{1,5})\s*:(?!=)\s*(.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex LabelPattern();

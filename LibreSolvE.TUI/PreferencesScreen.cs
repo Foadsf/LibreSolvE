@@ -87,23 +87,27 @@ internal sealed partial class WorkbenchWindow
 
     private void LoadLibrary()
     {
-        var dialog = new OpenDialog("Load Library", "The folder with .LIB, .LKT or DLL files") { DirectoryPath = _currentDir, CanChooseDirectories = true, CanChooseFiles = false };
-        Application.Run(dialog);
-        if (dialog.Canceled || (dialog.FilePaths.FirstOrDefault() ?? dialog.DirectoryPath?.ToString()) is not { Length: > 0 } folder) return;
-        try
+        // A field to type in: the folder list of Terminal.Gui takes neither typed text nor Enter for the folder it shows.
+        Field given = Field.Typed("Folder with .LIB, .LKT or DLL files");
+        Form("Load Library", "Load", new[] { given }, () =>
         {
-            var (names, others) = UserlibLoader.LoadFolder(folder);
-            string found = $"{names.Count} functions and procedures" + (others > 0 ? $" and {others} tables, fluids and DLLs" : "");
+            string folder = given.Text.Trim().Trim('"');
+            if (folder.Length == 0) throw new FormatException("Which folder?");
+            if (folder == "~" || folder.StartsWith("~/", StringComparison.Ordinal)) folder = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + folder[1..];
+            folder = Path.GetFullPath(folder, _currentDir);
+            (IReadOnlyList<string> Names, int Others) loaded;
+            try { loaded = UserlibLoader.LoadFolder(folder); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { throw new FormatException(ex.Message); }
+            string found = (loaded.Names.Count == 1 ? "1 function or procedure" : $"{loaded.Names.Count} functions and procedures") + (loaded.Others > 0 ? $" and {loaded.Others} tables, fluids and DLLs" : "");
             DropSession();
-            folder = Path.GetFullPath(folder);
             if (!_preferences.LibraryFolders.Contains(folder) && MessageBox.Query("Load Library", $"Loaded {found}.\nUse this folder every time LibreSolvE starts?", "Every time", "Only now") == 0)
             {
                 _preferences.LibraryFolders.Add(folder);
                 KeepPreferences();
             }
             Banner($"Loaded {found}.");
-        }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { MessageBox.ErrorQuery("Load Library", ex.Message, "OK"); }
+            return true;
+        });
     }
 
     // ----- The macro window -----
@@ -214,8 +218,8 @@ internal sealed partial class WorkbenchWindow
     {
         string? path = _currentFile;
         if (Autosave.LeftBy(path) is not { } copy) return;
-        string of = path == null ? "a model that was never saved" : Path.GetFileName(path);
-        int choice = MessageBox.Query("Autosave", $"LibreSolvE stopped before {of} was saved.\nThere is a copy of {File.GetLastWriteTime(copy):g}.", "Open the copy", path == null ? "Delete it" : "Keep the saved file", "Decide later");
+        string stopped = path == null ? "while a new model was not saved" : $"before {Path.GetFileName(path)} was saved";
+        int choice = MessageBox.Query("Autosave", $"LibreSolvE stopped {stopped}.\nThere is a copy of {File.GetLastWriteTime(copy):g}.", "Open the copy", path == null ? "Delete it" : "Keep the saved file", "Decide later");
         if (choice is not (0 or 1)) return;
         if (choice == 0)
         {

@@ -47,6 +47,7 @@
                     <SolidColorBrush x:Key="BorderHairline" Color="#334155" />
                     <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="TextSecondary" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#94A3B8" />
                     <SolidColorBrush x:Key="TextMuted" Color="#94A3B8" />
                     <SolidColorBrush x:Key="AccentPrimary" Color="#0EA5E9" />
                     <SolidColorBrush x:Key="AccentPrimaryHover" Color="#0284C7" />
