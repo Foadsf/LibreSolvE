@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Connections;
 using LibreSolvE.Core.Diagrams;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
@@ -284,8 +285,9 @@ public sealed partial class MacroRunner
     {
         if (first.StartsWith("EXCEL.")) { Excel(line, first[6..]); return; }
         if (first.StartsWith("WORD.")) { Word(line, first[5..]); return; }
-        if (first.StartsWith("MATLAB.") || first.StartsWith("SERIAL.")) throw new NotSupportedException($"{first.Split('.')[0]} commands are not supported.");
+        if (first.StartsWith("MATLAB.")) { Matlab(line, first[7..]); return; }
         var c = CommandText.Parse(line);
+        if (first.StartsWith("SERIAL.")) { Serial(c, first[7..]); return; }
         switch (first)
         {
             case "SOLVE":
@@ -477,8 +479,13 @@ public sealed partial class MacroRunner
                 Shown(true);
                 ShowWindow?.Invoke(string.Join(' ', c.Arguments.Select((a, i) => i == 0 ? a : Scope.Text(a)))); break;
             case "HIDEWINDOW" or "HIDE": Shown(false); break;
-            case "BEEP" or "TABSTOPS" or "PRINTSETUP": break;
-            case "PRINT": Skip("printing is not supported; save the report or the plot instead"); break;
+            case "BEEP" or "TABSTOPS": break;
+            case "PRINTSETUP":
+                _session.Printing = new(c.Take("Printer") is { } printer ? Scope.Text(printer) : _session.Printing.Printer,
+                    c.Take("Orientation") is { } way ? way.StartsWith("L", StringComparison.OrdinalIgnoreCase) : _session.Printing.Landscape,
+                    c.Take("Copies") is { } copies ? Math.Clamp(Scope.Integer(copies), 1, 99) : _session.Printing.Copies);
+                break;
+            case "PRINT": Write("  " + _session.Print(c.Arguments)); break;
             case "CHECKBOX" or "RADIOBUTTON": Control(c, first == "CHECKBOX"); break;
             case "LOADLIB": Environment.SetEnvironmentVariable("LSE_USERLIB_DIR", ModelFiles.Resolve(FileName(line, "LOADLIB"), _session.Folder)); break;
             default: throw new NotSupportedException($"'{(first.Length > 0 ? line.Split(' ', '(')[0] : line)}' is not a macro command.");
@@ -505,12 +512,79 @@ public sealed partial class MacroRunner
     private void Start(string command)
     {
         command = Scope.Text(command);
-        bool allowed = _session.MayRunPrograms || _session.Ask?.Invoke(new[] { "Start it", "Stop the macro" }, $"The macro wants to start another program:\n\n{command}") == 1;
-        if (!allowed) throw new UnauthorizedAccessException("Starting other programs was not allowed. The option --allow-run of lse macro allows it.");
+        NeedProgram(command);
         var m = Regex.Match(command, "^\\s*(?:\"([^\"]+)\"|(\\S+))\\s*(.*)$");
         string program = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
         using var process = Process.Start(new ProcessStartInfo(program, m.Groups[3].Value) { UseShellExecute = true, WorkingDirectory = _session.Folder });
         Write($"  started {program}");
+    }
+
+    private void NeedProgram(string what)
+    {
+        if (_session.MayRunPrograms || _session.Ask?.Invoke(new[] { "Start it", "Stop the macro" }, $"The macro wants to start another program:\n\n{what}") == 1) return;
+        throw new UnauthorizedAccessException("Starting other programs was not allowed. The option --allow-run of lse macro allows it.");
+    }
+
+    // ------------------------------------------------------------------ MATLAB language and serial ports
+
+    private void Matlab(string line, string command)
+    {
+        int bracket = command.IndexOf('(');
+        switch (bracket < 0 ? command : command[..bracket])
+        {
+            case "OPEN":
+                if (_session.Octave is { IsOpen: true }) return;
+                NeedProgram("OctaLab or GNU Octave, for the MATLAB commands of the macro");
+                _session.Octave?.Dispose();
+                _session.Octave = null;
+                _session.Octave = OctaveSession.Open(_session.Folder, _session.Cancellation);
+                Write($"  {_session.Octave.Name} is open");
+                break;
+            case "EXECUTE":
+                if (_session.Octave == null) throw new InvalidOperationException("MATLAB.Open comes before MATLAB.Execute.");
+                foreach (string shown in _session.Octave.Execute(Scope.Text(Inside(line)), _session.Cancellation).Split('\n')) Write("  " + shown);
+                break;
+            case "QUIT" or "CLOSE": _session.Octave?.Dispose(); _session.Octave = null; break;
+            default: throw new NotSupportedException($"MATLAB.{command} is not a command.");
+        }
+    }
+
+    private void Serial(CommandText c, string command)
+    {
+        if (command == "OPEN")
+        {
+            string name = Scope.Text(c.Take("Port") ?? c.Need(0, "the name of a port, as in Port=COM1"));
+            int Whole(string key, int usual) => c.Take(key) is { } word ? Scope.Integer(word) : usual;
+            _session.CloseSerial(name);
+            _session.SerialLines[name] = new SerialLine(name, Whole("Baud", 9600), c.Take("Parity") is { Length: > 0 } parity ? Scope.Text(parity)[0] : 'n',
+                c.Take("Stop") is { } stop ? Scope.Number(stop) : 1, Whole("BufferSize", 1024), Whole("TimeOut", 1000));
+            return;
+        }
+        string port = Scope.Text(c.Need(0, "the name of a port"));
+        if (command == "CLOSE") { _session.CloseSerial(port); return; }
+        var line = _session.SerialLines.GetValueOrDefault(port) ?? throw new InvalidOperationException($"The serial port {port} is not open; use Serial.Open first.");
+        string Variable() => Scope.Element(c.Need(1, "the name of a variable"));
+        switch (command)
+        {
+            case "READCHAR": _session.Assign(Variable(), new(double.NaN, line.ReadChar())); break;
+            case "READSTRING": _session.Assign(Variable(), new(double.NaN, line.ReadLine())); break;
+            case "READNUMBER": _session.Assign(Variable(), new(line.ReadNumber())); break;
+            case "READTOLOOKUP":
+                var table = _session.Lookup(c.Need(1, "the name of a Lookup table"));
+                int row = Scope.Integer(c.Need(2, "a row"));
+                if (row is < 1 or > 1_000_000) throw new ArgumentException($"Table '{table.Name}' cannot have a row {row}.");
+                double value = line.ReadNumber();
+                string column = ColumnWord(c.Need(3, "a column"));
+                if (int.TryParse(column, out int number) && number > table.Columns.Count) break; // as in EES
+                while (table.Rows.Count < row) table.Rows.Add(Enumerable.Repeat(double.NaN, table.Columns.Count).ToArray());
+                TableEdit.Set(table, row, TableEdit.NeedColumn(table, column), new(value));
+                _session.Changed();
+                break;
+            case "WRITECHAR": line.Write(Scope.Text(c.Need(1, "a text"))); break;
+            case "WRITESTRING": line.Write(Scope.Text(c.Need(1, "a text")) + "\r\n"); break;
+            case "WRITENUMBER": line.Write(Scope.Number(c.Need(1, "a number")).ToString("R", CultureInfo.InvariantCulture) + "\r\n"); break;
+            default: throw new NotSupportedException($"Serial.{command} is not a command.");
+        }
     }
 
     private void VariableInfo(CommandText c, bool byLetter)

@@ -30,7 +30,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Install what macros connect to (GNU Octave, OctaLab, a virtual serial cable)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends octave socat
+          git clone -q --depth 1 --recurse-submodules --shallow-submodules https://github.com/Foadsf/octalab "$RUNNER_TEMP/octalab"
       - name: Run full EES conformance & feature test suite
+        env:
+          LSE_TEST_OCTAVE: octave-cli
+          LSE_TEST_OCTALAB: ${{ runner.temp }}/octalab
         run: dotnet test LibreSolvE.Conformance/LibreSolvE.Conformance.csproj -c Release --nologo
 
   build:

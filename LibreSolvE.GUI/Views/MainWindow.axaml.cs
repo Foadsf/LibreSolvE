@@ -58,7 +58,7 @@ public partial class MainWindow : Window
             (ctrl, Key.O) => Run(vm.OpenCommand),
             (ctrl, Key.S) => Run(vm.SaveCommand),
             (ctrlShift, Key.S) => Run(vm.SaveAsCommand),
-            (ctrl, Key.P) => Run(vm.ExportHtmlReportCommand),
+            (ctrl, Key.P) => Run(vm.PrintCommand),
             (ctrl, Key.Q) => Close,
             (ctrlShift, Key.Z) => Editor.Redo,
             (ctrl, Key.F) => () => OpenFind(vm, FindBox),

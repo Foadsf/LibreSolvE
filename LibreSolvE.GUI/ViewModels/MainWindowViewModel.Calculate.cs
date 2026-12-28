@@ -80,7 +80,7 @@ public partial class MainWindowViewModel
         if (_running == null) return;
         _running.Cancel();
         _running = null;
-        _session = null; // the calculation may still be leaving it
+        DropSession(); // the calculation may still be leaving it
         IsSolving = false;
         KpiSummary = StatusText = "Stopped";
     }

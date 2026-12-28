@@ -46,7 +46,8 @@
                     <Separator />
                     <MenuItem Header="Play _Macro (.emf)..." Command="{Binding PlayMacroCommand}" />
                     <Separator />
-                    <MenuItem Header="_Report (HTML)..." InputGesture="Ctrl+P" Command="{Binding ExportHtmlReportCommand}" />
+                    <MenuItem Header="_Print..." InputGesture="Ctrl+P" Command="{Binding PrintCommand}" />
+                    <MenuItem Header="_Report (HTML)..." Command="{Binding ExportHtmlReportCommand}" />
                     <MenuItem Header="Report (_LaTeX)..." Command="{Binding ExportLatexReportCommand}" />
                     <MenuItem Header="Copy Solution as _CSV" Command="{Binding CopySolutionCsvCommand}" />
                     <Separator />

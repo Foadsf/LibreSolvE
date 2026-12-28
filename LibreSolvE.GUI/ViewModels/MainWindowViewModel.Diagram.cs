@@ -190,7 +190,7 @@ public partial class MainWindowViewModel : IDiagramUser
                     break;
                 case DiagramRequestKind.OpenModel:
                     string? model = request.Target.Contains('*') ? await ChooseFileAsync("Open", new FilePickerFileType("EES files (*.ees)") { Patterns = new[] { "*.ees", "*.EES" } }) : Local();
-                    if (model != null && await MayDiscardAsync()) { _session = null; LoadModelFromDisk(model); }
+                    if (model != null && await MayDiscardAsync()) { DropSession(); LoadModelFromDisk(model); }
                     break;
                 case DiagramRequestKind.SaveInputs:
                     if (_window == null) break;
@@ -209,7 +209,7 @@ public partial class MainWindowViewModel : IDiagramUser
                     if (!target.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !File.Exists(target)) throw new FileNotFoundException($"'{request.Target}' is not on this computer.");
                     if (await AskAsync("Link", $"Open {target}?", "Open", "Cancel") == 0) Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
                     break;
-                case DiagramRequestKind.Print: await SaveDiagramAsync(); break;
+                case DiagramRequestKind.Print: Print(_diagramWindow == 0 ? "Diag" : $"Diag{_diagramWindow + 1}"); break;
             }
         }
         catch (Exception failure) when (failure is IOException or InvalidOperationException or ArgumentException or InvalidDataException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { ErrorBanner = failure.Message; }

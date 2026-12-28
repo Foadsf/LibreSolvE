@@ -44,6 +44,7 @@ internal static class Program
         if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
         if (cmd.EndsWith(".emf", StringComparison.Ordinal)) return RunMacro(args);
         if (cmd == "diagram") return DiagramCommand.Run(args.Skip(1).ToArray());
+        if (cmd == "print") return PrintCommand.Run(args.Skip(1).ToArray());
         if (cmd == "plots") return RunPlots(args.Skip(1).ToArray());
         if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
         if (cmd is "convert-ees" or "import-ees" or "extract-ees") return RunConvertEes(args.Skip(1).ToArray());
@@ -411,7 +412,7 @@ internal static class Program
         if (files.Count == 0) { Console.Error.WriteLine("Error: lse macro needs an .emf file."); return 2; }
         foreach (string file in files) if (!File.Exists(file)) { Console.Error.WriteLine($"Error: file not found: '{file}'."); return 1; }
 
-        var session = files.Count == 2 ? new ModelSession(files[1])
+        using var session = files.Count == 2 ? new ModelSession(files[1])
             : new ModelSession(new EesDocument(), Path.Combine(Path.GetDirectoryName(Path.GetFullPath(files[0]))!, "untitled.lse"));
         (session.MayChangeFiles, session.MayRunPrograms) = (true, mayRun);
         var runner = new MacroRunner(session, values);
@@ -1381,6 +1382,8 @@ internal static class Program
         Console.WriteLine("  lse patch-ees <file.ees> <new.lse> [-o <out>] Replace the equations, keep tables, plots & diagram");
         Console.WriteLine("  lse plots <file.ees> [-o <dir>]               List the plots saved in an .EES file, save them as SVG");
         Console.WriteLine("  lse macro <file.emf> [model] [--arg value]    Play an EES macro (--allow-run lets it start programs)");
+        Console.WriteLine("  lse diagram <file.ees> [--set X=1] [--press Calculate] [--svg <file>]  Show, operate or draw Diagram windows");
+        Console.WriteLine("  lse print <file.ees> [Equ Sol Plot1 ...] [-o <file.pdf>]  Print windows on paper or into a PDF file (--list names them)");
         Console.WriteLine("  lse verify-ees <file.ees|dir> [--verbose]     Compare the solution with the one EES saved in the file");
         Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");

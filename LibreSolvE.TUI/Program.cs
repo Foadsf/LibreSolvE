@@ -154,6 +154,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_File", "_Open...", Key.CtrlMask | Key.O, "Ctrl+O", OpenFileDialog),
             ("_File", "_Save", Key.CtrlMask | Key.S, "Ctrl+S", () => Save(_currentFile)),
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
+            ("_File", "_Print...", Key.CtrlMask | Key.P, "Ctrl+P", () => Print()),
             ("_File", "Play _Macro...", Key.Null, "", ChooseMacro),
             ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
@@ -357,7 +358,7 @@ internal sealed partial class WorkbenchWindow : Window
         Stop();
         _currentFile = path;
         _lastResult = null;
-        _session = null;
+        DropSession();
         _editor.Text = equations;
         MarkSaved();
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
@@ -472,6 +473,13 @@ internal sealed partial class WorkbenchWindow : Window
     /// <summary>The open model with what macros changed in it. It lives until another model is opened.</summary>
     private ModelSession? _session;
 
+    /// <summary>Closes what macros left open, such as serial ports.</summary>
+    private void DropSession()
+    {
+        if (_session is { } old) System.Threading.Tasks.Task.Run(old.Dispose);
+        _session = null;
+    }
+
     /// <summary>The clipboard of the desktop where the terminal has one, and otherwise one that this program keeps for itself.</summary>
     private sealed class TerminalClipboard : TextClipboard
     {
@@ -558,7 +566,7 @@ internal sealed partial class WorkbenchWindow : Window
         if (_running == null) return;
         _running.Cancel();
         _running = null;
-        _session = null; // the calculation may still be leaving it
+        DropSession(); // the calculation may still be leaving it
         Banner("Stopped.");
     }
 

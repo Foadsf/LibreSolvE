@@ -24,6 +24,13 @@ public partial class MainWindowViewModel
     /// <summary>The open model with what macros changed in it. It lives until another model is opened.</summary>
     private ModelSession? _session;
 
+    /// <summary>Closes what macros left open, such as serial ports.</summary>
+    private void DropSession()
+    {
+        if (_session is { } old) Task.Run(old.Dispose);
+        _session = null;
+    }
+
     private sealed class SystemClipboard(IClipboard clipboard) : TextClipboard
     {
         // Models and macros run in the background; the clipboard belongs to the window.
@@ -57,7 +64,7 @@ public partial class MainWindowViewModel
     private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
     {
         // A calculation that is being stopped may still be using the old session.
-        if (_running != null) _session = null;
+        if (_running != null) DropSession();
         ModelSession? session = _session;
         TextClipboard clipboard = _window?.Clipboard is { } system ? new SystemClipboard(system) : new TextClipboard();
         InBackground(what, (doc, path, options) =>
@@ -90,6 +97,37 @@ public partial class MainWindowViewModel
 
     private int AskFromBackground(IReadOnlyList<string> buttons, string question)
         => 1 + Dispatcher.UIThread.InvokeAsync(() => AskAsync("Macro", question, buttons.ToArray())).GetAwaiter().GetResult();
+
+    // ----- Printing -----
+
+    private Core.Printing.PrinterSettings _printing = new();
+    private ICommand? _printCommand;
+    public ICommand PrintCommand => _printCommand ??= new CommunityToolkit.Mvvm.Input.RelayCommand(() => Print(null));
+
+    /// <param name="part">The window that is chosen first, such as Diag; null for the equations and the solution.</param>
+    private void Print(string? part) => WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
+    {
+        KpiSummary = StatusText = "Ready";
+        if (_window == null) return;
+        var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2);
+        await dialog.ShowDialog(_window);
+        if (dialog.Parts is not { Count: > 0 } parts) return;
+        _printing = dialog.Settings;
+        var settings = _printing;
+        if (dialog.ToFile)
+        {
+            var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "Print into a PDF file", SuggestedFileName = Path.GetFileNameWithoutExtension(ModelPath) + ".pdf", DefaultExtension = "pdf", FileTypeChoices = new[] { FilePickerFileTypes.Pdf } });
+            if (file?.TryGetLocalPath() is not { } path) return;
+            settings = settings with { Printer = path };
+        }
+        WithSession("Printing", session =>
+        {
+            (session.Printing, bool may) = (settings, session.MayChangeFiles);
+            session.MayChangeFiles = true;
+            try { return session.Print(parts); }
+            finally { session.MayChangeFiles = may; session.Messages.Clear(); }
+        }, done => KpiSummary = StatusText = done);
+    });
 
     // ----- Macros -----
 

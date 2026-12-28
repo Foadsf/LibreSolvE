@@ -17,8 +17,18 @@ public static class PlotMarkup
 
     private static readonly Dictionary<char, char> OtherSymbols = new()
     {
-        ['¥'] = '∞', ['£'] = '≤', ['³'] = '≥', ['´'] = '×', ['¹'] = '≠', ['»'] = '≈', ['¶'] = '∂', ['Ñ'] = '∇', ['Ö'] = '√', ['ò'] = '∫', ['å'] = '∑', ['®'] = '→', ['·'] = '•', ['¸'] = '÷'
+        ['¥'] = '∞', ['£'] = '≤', ['³'] = '≥', ['´'] = '×', ['¹'] = '≠', ['»'] = '≈', ['¶'] = '∂', ['Ñ'] = '∇', ['Ö'] = '√', ['ò'] = '∫', ['å'] = '∑', ['®'] = '→', ['·'] = '•', ['¸'] = '÷',
+        ['¢'] = '′', ['¬'] = '←', ['µ'] = '∝', ['º'] = '≡', ['×'] = '⋅', ['Õ'] = '∏', ['Þ'] = '⇒', ['Î'] = '∈', ['"'] = '∀', ['¼'] = '…'
     };
+
+    /// <summary>The letter key of a character in the Symbol font, or null when that font does not have it.</summary>
+    internal static char? SymbolKey(char c)
+    {
+        if (c is '−' or '∆' or 'µ') return c switch { '−' => '-', '∆' => 'D', _ => 'm' };
+        if (SymbolText.IndexOf(c) is >= 0 and var letter) return SymbolKeys[letter];
+        foreach (var (key, symbol) in OtherSymbols) if (symbol == c) return key;
+        return null;
+    }
 
     public static List<TextRun> Parse(string text)
     {

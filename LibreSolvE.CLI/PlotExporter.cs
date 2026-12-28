@@ -9,7 +9,6 @@ public static class PlotExporter
 {
     public static void ExportToFormat(PlotData plotData, string outputPath, PlotFormat format)
     {
-        // For now, we only support SVG format natively
         var svgRenderer = new SvgPlotRenderer();
 
         switch (format)
@@ -19,10 +18,13 @@ public static class PlotExporter
                 svgRenderer.SaveToFile(plotData, outputPath);
                 break;
 
-            case PlotFormat.PNG:
             case PlotFormat.PDF:
+                File.WriteAllBytes(outputPath, LibreSolvE.Core.Printing.PrintJob.PlotPdf(plotData));
+                break;
+
+            case PlotFormat.PNG:
             default:
-                // For formats other than SVG, save as SVG instead
+                // PNG needs the window app; save as SVG instead
                 Console.WriteLine($"Note: {format} export not currently supported. Saving as SVG instead.");
                 string svgPath = Path.ChangeExtension(outputPath, ".svg");
                 svgRenderer.SaveToFile(plotData, svgPath);

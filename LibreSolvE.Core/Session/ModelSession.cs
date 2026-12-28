@@ -599,9 +599,10 @@ public sealed partial class ModelSession
     {
         PlotData data = Plot(plot).Data;
         string path = ModelFiles.Resolve(file, Folder), extension = Path.GetExtension(path).ToLowerInvariant();
-        if (extension is not (".svg" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".gif" or ".emf")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' is not the name of a picture.");
+        if (extension is not (".svg" or ".pdf" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".gif" or ".emf")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' is not the name of a picture.");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        if (extension != ".svg" && SavePicture?.Invoke(data, path) != true) path = Path.ChangeExtension(path, ".svg");
+        if (extension == ".pdf") File.WriteAllBytes(path, LibreSolvE.Core.Printing.PrintJob.PlotPdf(data));
+        else if (extension != ".svg" && SavePicture?.Invoke(data, path) != true) path = Path.ChangeExtension(path, ".svg");
         if (Path.GetExtension(path) == ".svg") new SvgPlotRenderer().SaveToFile(data, path);
         Messages.Add($"Wrote {path}");
     }

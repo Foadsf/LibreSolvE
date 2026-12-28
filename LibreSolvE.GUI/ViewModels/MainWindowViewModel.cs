@@ -735,7 +735,7 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>The solution shown belongs to the model that was open before.</summary>
     private void ClearSolution()
     {
-        _session = null;
+        DropSession();
         _lastResult = null;
         VariableInfoRows.Clear();
         ParameterSliders.Clear();
