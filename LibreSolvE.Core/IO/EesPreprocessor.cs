@@ -136,9 +136,12 @@ public static partial class EesPreprocessor
         var stringVars = new Dictionary<string, string>(ctx.StringVariables, StringComparer.OrdinalIgnoreCase);
         var rawLines = withIncludes.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
 
+        int conditionals = 0;
         foreach (var raw in rawLines)
         {
             string trimmed = raw.Trim();
+            if (Regex.IsMatch(trimmed, @"^\$IF(NOT)?\b", RegexOptions.IgnoreCase)) conditionals++;
+            else if (Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase)) conditionals--;
             if (trimmed.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
                 unitSys.ApplyDirective(trimmed);
             else if (trimmed.StartsWith("$Complex", StringComparison.OrdinalIgnoreCase))
@@ -150,12 +153,8 @@ public static partial class EesPreprocessor
                 result.CheckUnitsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
             else if (trimmed.StartsWith("$Warnings", StringComparison.OrdinalIgnoreCase))
                 result.WarningsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
-            else
-            {
-                var sm = StringAssignRegex.Match(trimmed);
-                if (sm.Success)
-                    stringVars[sm.Groups[1].Value] = sm.Groups[2].Value;
-            }
+            else if (conditionals <= 0 && StringAssignRegex.Match(trimmed) is { Success: true } sm)
+                stringVars[sm.Groups[1].Value] = sm.Groups[2].Value;
         }
 
         // Step 3: Process $IF/$IFNOT/$ELSEIF/$ELSE/$ENDIF, $DoLast/$EndDoLast, $RunMacroAfter/$EndMacro
@@ -275,6 +274,9 @@ public static partial class EesPreprocessor
                 outLines.Add("{ skipped }");
                 continue;
             }
+            // A text set inside $IF counts for the conditions after it, and only when its branch is taken.
+            if (ifStack.Count > 0 && StringAssignRegex.Match(trimmed) is { Success: true } assigned)
+                stringVars[assigned.Groups[1].Value] = assigned.Groups[2].Value;
 
             // $Reference may name its fluid through a string variable: $REFERENCE R$ IIR
             if (trimmed.StartsWith("$Reference", StringComparison.OrdinalIgnoreCase))

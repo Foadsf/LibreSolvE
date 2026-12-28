@@ -3,7 +3,7 @@
 # StaleReference: the saved values do not satisfy the file's own equations. NotSolved: LibreSolvE reports why it cannot solve it.
 # Measured without EES's own libraries (LSE_USERLIB_DIR unset). See COMPATIBILITY.md for the reasons.
 Match	$export_import.ees
-StaleReference	$IF StringVariable.EES
+Match	$IF StringVariable.EES
 Match	$IF StringVariable2.EES
 Match	$IFNOT directive.EES
 NotSolved	$input.EES

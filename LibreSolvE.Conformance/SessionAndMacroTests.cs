@@ -237,6 +237,34 @@ public sealed class SessionAndMacroTests : IDisposable
         Assert.Contains("<svg", Read("curve.svg"));
     }
 
+    // EES's "$IF StringVariable2" example: the table supplies the text that the skipped branch also sets.
+    [Fact]
+    public void CurveFit1D_GivesTheCorrelationInPercentAsEesDoes()
+    {
+        var fit = LseEngine.Run("X[1..4]=[1,2,3,4]\nY[1..4]=[3,5,7,9]\nCALL CURVEFIT1D('LINEAR', X[1..4], Y[1..4] : a[0..1], rms, bias, R2)", new LseRunOptions());
+        Assert.True(fit.Succeeded, fit.FailureMessage);
+        Assert.Equal(100, fit.Store!.GetVariable("R2"), 1e-9);
+    }
+
+    [Fact]
+    public void Table_TextChoosesTheBranchOfEachRun()
+    {
+        const string model = "$ifnot ParametricTable\nY=3\nA$='A'\n$endif\n$if A$='A'\nX=Y\n$else\n$if A$='B'\nX=Y^2\n$elseif\nX=Y^3\n$endif\n$endif";
+        var plain = LseEngine.Run(model, new LseRunOptions());
+        Assert.True(plain.Succeeded, plain.FailureMessage);
+        Assert.Equal(3, plain.Store!.GetVariable("X"), 1e-9);
+        var table = new EesParametricTable { Name = "T" };
+        table.Columns.AddRange(new[] { "A$", "Y", "X" });
+        foreach (string text in new[] { "A", "B", "C" })
+        {
+            table.Rows.Add(new[] { double.NaN, 3, double.NaN });
+            table.Text.Add(new[] { text, null, null });
+            table.IsInput.Add(new[] { true, true, false });
+        }
+        var result = ParametricTableSolver.Solve(EesBinaryCodec.ReadBytes(System.Text.Encoding.UTF8.GetBytes(model)), "model.ees", table);
+        Assert.Equal(new[] { 3.0, 9.0, 27.0 }, result.Rows.Select(r => Math.Round(r["X"], 9)));
+    }
+
     [Fact]
     public void Table_NamesTheEquationThatContradictsAnInput()
     {

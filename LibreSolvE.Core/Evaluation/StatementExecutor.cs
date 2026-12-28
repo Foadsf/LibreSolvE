@@ -798,7 +798,7 @@ public partial class StatementExecutor
                     if (call.Outputs.Count >= 1) WriteArrayOrScalarOutput(call.Outputs[0], coeffs);
                     if (call.Outputs.Count >= 2 && call.Outputs[1] is VariableNode vRms) _variableStore.SetVariable(vRms.Name, rms);
                     if (call.Outputs.Count >= 3 && call.Outputs[2] is VariableNode vBias) _variableStore.SetVariable(vBias.Name, bias);
-                    if (call.Outputs.Count >= 4 && call.Outputs[3] is VariableNode vR2) _variableStore.SetVariable(vR2.Name, r2);
+                    if (call.Outputs.Count >= 4 && call.Outputs[3] is VariableNode vR2) _variableStore.SetVariable(vR2.Name, 100 * r2); // EES gives it in percent
                     if (call.Outputs.Count >= 5) WriteArrayOrScalarOutput(call.Outputs[4], errs);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
