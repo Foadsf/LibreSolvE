@@ -56,21 +56,39 @@ public class PreferencesTests : IDisposable
     }
 
     [Fact]
-    public void AnAutosavedCopy_IsFoundUntilTheModelIsSaved()
+    public void AnAutosavedCopy_StaysUntilItIsDealtWith_AndIsNotOfferedWhileItsAppRuns()
     {
         string model = Path.Combine(_folder, "m.lse");
         File.WriteAllText(model, "x=1");
-        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddMinutes(-1));
         Assert.Null(Autosave.LeftBy(model));
-        Assert.True(Autosave.Write(new EesDocument { EquationsText = "x=2" }, model));
-        string copy = Autosave.LeftBy(model)!;
-        Assert.Equal("~m.lse.ees", Path.GetFileName(copy));
-        Assert.Equal("x=2", EesBinaryCodec.ReadFile(copy).EquationsText.Trim());
-        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddMinutes(1));
-        Assert.Null(Autosave.LeftBy(model));
+        // What an app left that stopped long ago.
+        using var app = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet", "--version") { RedirectStandardOutput = true })!;
+        app.WaitForExit();
+        string left = Autosave.CopyOf(model, app.Id);
+        EesBinaryCodec.WriteFile(new EesDocument { EquationsText = "x=2" }, left);
+        Assert.Equal(left, Autosave.LeftBy(model));
+        // "Decide later": what this app writes, saves and discards is another file.
+        Assert.True(Autosave.Write(new EesDocument { EquationsText = "x=3" }, model));
+        Assert.Equal(left, Autosave.LeftBy(model));
         Autosave.Discard(model);
+        File.SetLastWriteTimeUtc(model, DateTime.UtcNow.AddMinutes(1));
+        Assert.Equal("x=2", EesBinaryCodec.ReadFile(Autosave.LeftBy(model)!).EquationsText.Trim());
+        File.Delete(left);
+        // The copy of an app that runs is still in use, unless that number belonged to another app before the computer was restarted.
+        using var running = System.Diagnostics.Process.GetProcesses().First(p => p.Id != Environment.ProcessId && Started(p) is { } t && t < DateTime.UtcNow.AddMinutes(-1));
+        string used = Autosave.CopyOf(model, running.Id);
+        File.WriteAllText(used, "");
+        Assert.Null(Autosave.LeftBy(model));
+        File.SetLastWriteTimeUtc(used, Started(running)!.Value.AddDays(-1));
+        Assert.Equal(used, Autosave.LeftBy(model));
+        File.Delete(used);
         Assert.Equal(new[] { model }, Directory.GetFiles(_folder));
-        Assert.Equal("~M.EES", Path.GetFileName(Autosave.CopyOf("/x/M.EES")));
+
+        static DateTime? Started(System.Diagnostics.Process p)
+        {
+            try { return p.StartTime.ToUniversalTime(); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return null; }
+        }
     }
 
     [Fact]

@@ -844,7 +844,8 @@ public partial class MainWindowViewModel : ViewModelBase
         _ => OdeIntegrationMethod.Auto
     };
 
-    private SolverSettings BuildActiveSolverSettings()
+    /// <param name="lenient">Leaves out wrong entries in Variable Info in place of a FormatException.</param>
+    private SolverSettings BuildActiveSolverSettings(bool lenient = false)
     {
         var ss = new SolverSettings
         {
@@ -863,8 +864,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (string.IsNullOrWhiteSpace(row.Name)) continue;
             var entered = new EesVariableInfo { Name = row.Name };
-            try { entered.SetEntries(row.GuessText == row.InitialGuessText ? entered.Entries("", "").Guess : row.GuessText, row.LowerText, row.UpperText); }
-            catch (FormatException ex) { throw new FormatException($"Variable Info of {row.Name}: {ex.Message}"); }
+            TakeEntries(entered, row, row.GuessText == row.InitialGuessText ? entered.Entries("", "").Guess : row.GuessText, lenient);
             if (entered.HasNonDefaultGuess && entered.GuessFrom == null) ss.SetGuessValue(row.Name, entered.GuessValue);
             ss.SetBounds(row.Name, entered.LowerBound, entered.UpperBound);
             ss.SetSources(row.Name, entered.GuessFrom, entered.LowerFrom, entered.UpperFrom);
@@ -1621,9 +1621,10 @@ public partial class MainWindowViewModel : ViewModelBase
     /// The document to save. An opened .EES keeps its variable order (tables refer to variables by index) and full
     /// precision: the grid shows rounded text, so a field is written back only when the user changed that text.
     /// </summary>
-    private EesDocument BuildCurrentEesDocument()
+    /// <param name="lenient">For a copy that is made without the user: a wrong entry in Variable Info is left out in place of a FormatException.</param>
+    private EesDocument BuildCurrentEesDocument(bool lenient = false)
     {
-        var doc = EditedDocument();
+        var doc = EditedDocument(lenient);
         doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
         if (_session != null) _session.StoreIn(doc);
         else doc.SetLookupTables(_activeLookupTables);
@@ -1632,7 +1633,7 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>The document with the edited equations and Variable Info, but without a new solution.</summary>
-    private EesDocument EditedDocument()
+    private EesDocument EditedDocument(bool lenient = false)
     {
         var doc = _loadedEesDocument?.CloneForEditing() ?? new EesDocument();
         doc.EquationsText = EquationsVM.EquationText ?? "";
@@ -1646,10 +1647,43 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (!byName.TryGetValue(row.Name, out var v))
                 doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
-            v.SetEntries(row.GuessText, row.LowerText, row.UpperText);
+            TakeEntries(v, row, row.GuessText, lenient);
             v.Units = row.Units;
         }
         return doc;
+    }
+
+    /// <summary>Gives a variable what the user typed for it. A lenient one takes each entry by itself and leaves out the wrong ones.</summary>
+    /// <exception cref="FormatException">An entry is wrong; the message names the variable.</exception>
+    private static void TakeEntries(EesVariableInfo to, VariableInfoRowItem row, string guess, bool lenient)
+    {
+        try { to.SetEntries(guess, row.LowerText, row.UpperText); }
+        catch (FormatException wrong)
+        {
+            if (!lenient) throw new FormatException($"Variable Info of {row.Name}: {wrong.Message}", wrong);
+            void Try(string g, string l, string u) { try { to.SetEntries(g, l, u); } catch (FormatException) { } }
+            Try(to.Entries("", "").Guess, row.LowerText, to.Entries("", "").Upper);
+            Try(to.Entries("", "").Guess, to.Entries("", "").Lower, row.UpperText);
+            Try(guess, to.Entries("", "").Lower, to.Entries("", "").Upper);
+        }
+    }
+
+    /// <summary>Writes the model as .EES. False, with the reason on the screen, when an entry is wrong or the file cannot be written.</summary>
+    private bool WriteEes(string path, out string note)
+    {
+        note = "";
+        try
+        {
+            var document = BuildCurrentEesDocument();
+            EesBinaryCodec.WriteFile(document, path);
+            note = NoteOf(document);
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException)
+        {
+            ErrorBanner = StatusText = $"Not saved. {ex.Message}";
+            return false;
+        }
     }
 
     private static bool IsEesPath(string path) =>
@@ -1663,9 +1697,8 @@ public partial class MainWindowViewModel : ViewModelBase
         if (string.IsNullOrEmpty(_filePath) || _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase)) { await SaveFileAsAsync(); return; }
         if (IsEesPath(_filePath))
         {
-            var document = BuildCurrentEesDocument();
-            EesBinaryCodec.WriteFile(document, _filePath);
-            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}{NoteOf(document)}";
+            if (!WriteEes(_filePath, out string note)) return;
+            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}{note}";
         }
         else
         {
@@ -1704,16 +1737,12 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             string? local = file.TryGetLocalPath();
             if (!IsEesPath(local ?? file.Name) && !await MaySaveTextAsync()) return;
+            string note = "";
+            bool asBinary = local != null && IsEesPath(local);
+            if (asBinary && !WriteEes(local!, out note)) return;
             _filePath = local ?? file.Name;
             if (local != null) Core.Session.RecentFiles.Add(local);
-            string note = "";
-            if (local != null && IsEesPath(local))
-            {
-                var document = BuildCurrentEesDocument();
-                EesBinaryCodec.WriteFile(document, local);
-                note = NoteOf(document);
-            }
-            else
+            if (!asBinary)
             {
                 await using var s = await file.OpenWriteAsync();
                 using var w = new StreamWriter(s);

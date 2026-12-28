@@ -1,18 +1,28 @@
 // LibreSolvE.Core/Session/Autosave.cs
+using System.Globalization;
 using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Session;
 
 /// <summary>
 /// A copy of the model that is being edited, for when the app or the computer stops. As in EES it lies next to the model and has
-/// a tilde before its name; that of a model without a file is in LibreSolvE's own folder. It is removed when the model is saved or closed.
+/// a tilde before its name; that of a model without a file is in LibreSolvE's own folder. The number of the app that writes it is in
+/// its name, so that two apps with the same model, or an app and what an earlier one left behind, do not replace each other's copy.
+/// It is removed when the model is saved or closed.
 /// </summary>
 public static class Autosave
 {
-    /// <summary>A copy is always an .ees file, which holds tables and plots too.</summary>
-    public static string CopyOf(string? modelPath)
-        => string.IsNullOrEmpty(modelPath) ? Path.Combine(Preferences.DataFolder, $"{Untitled}{Environment.ProcessId}.ees")
-            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(modelPath))!, "~" + Path.GetFileName(modelPath) + (modelPath.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) ? "" : ".ees"));
+    /// <summary>Where this app writes. A copy is always an .ees file, which holds tables and plots too.</summary>
+    public static string CopyOf(string? modelPath) => CopyOf(modelPath, Environment.ProcessId);
+
+    internal static string CopyOf(string? modelPath, int app)
+    {
+        var (folder, start) = PlaceOf(modelPath);
+        return Path.Combine(folder, $"{start}{app}.ees");
+    }
+
+    private static (string Folder, string Start) PlaceOf(string? modelPath)
+        => string.IsNullOrEmpty(modelPath) ? (Preferences.DataFolder, Untitled) : (Path.GetDirectoryName(Path.GetFullPath(modelPath))!, $"~{Path.GetFileName(modelPath)}~");
 
     private const string Untitled = "~untitled-";
 
@@ -34,26 +44,34 @@ public static class Autosave
         }
     }
 
-    /// <summary>The copy that was left behind and is newer than the model, or null.</summary>
+    /// <summary>The newest copy that was left behind by an app that no longer runs, or null.</summary>
     public static string? LeftBy(string? modelPath)
     {
-        if (string.IsNullOrEmpty(modelPath)) return LeftUntitled(Preferences.DataFolder);
-        string copy = CopyOf(modelPath);
-        if (!File.Exists(copy)) return null;
-        return !File.Exists(modelPath) || File.GetLastWriteTimeUtc(copy) > File.GetLastWriteTimeUtc(modelPath) ? copy : null;
+        var (folder, start) = PlaceOf(modelPath);
+        return LeftIn(folder, start);
     }
 
-    /// <summary>The newest untitled copy whose app no longer runs; that of a running one is still in use.</summary>
-    internal static string? LeftUntitled(string folder)
+    internal static string? LeftUntitled(string folder) => LeftIn(folder, Untitled);
+
+    private static string? LeftIn(string folder, string start)
     {
-        static bool Runs(string file)
+        static bool Runs(FileInfo file, string number)
         {
-            if (!int.TryParse(Path.GetFileNameWithoutExtension(file)[Untitled.Length..], out int id)) return true;
-            if (id == Environment.ProcessId) return true;
-            try { using var process = System.Diagnostics.Process.GetProcessById(id); return !process.HasExited; }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return ex is System.ComponentModel.Win32Exception; }
+            if (!int.TryParse(number, NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id == Environment.ProcessId) return true;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(id);
+                // After a restart another program can have the number. The one that wrote the copy was there before it.
+                return !process.HasExited && process.StartTime.ToUniversalTime() <= file.LastWriteTimeUtc.AddSeconds(2);
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or NotSupportedException) { return true; }
         }
-        try { return !Directory.Exists(folder) ? null : new DirectoryInfo(folder).EnumerateFiles(Untitled + "*.ees").Where(f => !Runs(f.Name)).MaxBy(f => f.LastWriteTimeUtc)?.FullName; }
+        try
+        {
+            return !Directory.Exists(folder) ? null : new DirectoryInfo(folder).EnumerateFiles("~*.ees")
+                .Where(f => f.Name.StartsWith(start, StringComparison.OrdinalIgnoreCase) && !Runs(f, Path.GetFileNameWithoutExtension(f.Name)[start.Length..])).MaxBy(f => f.LastWriteTimeUtc)?.FullName;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 

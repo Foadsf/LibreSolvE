@@ -101,7 +101,7 @@ public sealed partial class ModelSession
                 curves[i] = curves[i] with { Request = curves[i].Request with { Symbol = 16, Line = 0, SymbolSize = width }, BarOffset = (int)Math.Round((i - (curves.Count - 1) / 2.0) * width) };
         }
         string y = string.Join(", ", curves.Where(c => !c.Request.OnRightAxis).Select(c => c.YHeading).Distinct());
-        var made = new SessionPlot(NewPlotName(request.Name), () => new PlotData
+        var made = new SessionPlot(NewPlotName(request.Name), this, _ => new PlotData
         {
             Settings = { Title = request.Title, XLabel = curves[0].XHeading, YLabel = y, ShowGrid = false, ShowLegend = false, IsPolar = polar, XAxis = request.X, YAxis = request.Y }
         });
@@ -170,10 +170,10 @@ public sealed partial class ModelSession
         var points = PointsOf(prepared.Table, request);
         // The table by its own name, which stays when others are added or deleted.
         string word = kind switch { EesPlotSource.Lookup => "Lookup:" + name, EesPlotSource.Arrays => "ARR", EesPlotSource.Integral => "INT", _ => "Parametric:" + name };
-        plot.Change(data =>
+        plot.Change((data, session) =>
         {
             if (request.FollowsTable)
-                try { points = PointsOf(Table(word), request); }
+                try { points = PointsOf((session ?? this).Table(word), request); }
                 catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException) { } // the table is gone: the points stay
             int color = request.Color is >= 0 and <= 15 ? request.Color : SessionPlot.FreeColor(data);
             var curve = new EesPlotCurve
@@ -196,7 +196,7 @@ public sealed partial class ModelSession
         var grid = ScatteredGrid.Fit(rows.Select(r => (r[at[0]].Number, r[at[1]].Number, r[at[2]].Number)).ToList(), request.Resolution, request.XLimits, request.YLimits);
         grid = grid with { ZMin = request.ZMin ?? grid.ZMin, ZMax = request.ZMax ?? grid.ZMax, ZStep = request.ZStep ?? grid.ZStep, Banded = request.Kind != SurfaceKind.Gradient, IsSurface = request.Kind == SurfaceKind.Surface, Name = table.Columns[at[2]].Name };
         if (!(grid.ZMax > grid.ZMin)) throw new InvalidOperationException("The highest value of Z must be above the lowest.");
-        var plot = new SessionPlot(NewPlotName(request.Name), () => new PlotData { Grid = grid, Settings = { Title = Heading(table, at[2]), XLabel = Heading(table, at[0]), YLabel = Heading(table, at[1]), ShowGrid = false } });
+        var plot = new SessionPlot(NewPlotName(request.Name), this, _ => new PlotData { Grid = grid, Settings = { Title = Heading(table, at[2]), XLabel = Heading(table, at[0]), YLabel = Heading(table, at[1]), ShowGrid = false } });
         Plots.Add(plot);
         return plot;
     }
@@ -208,7 +208,7 @@ public sealed partial class ModelSession
         bool air = type.StartsWith("PSY", StringComparison.OrdinalIgnoreCase);
         var units = Scope.Store.UnitSystem;
         var chart = air ? PropertyChart.Psychrometric(first, second, pressure, mollier, units) : PropertyChart.Create(fluid, type, first, second, quality, units);
-        var plot = new SessionPlot(NewPlotName(name ?? (air ? "AirH2O" : $"{PropertyChart.TitleOf(type)}: {fluid}")), chart.Copied);
+        var plot = new SessionPlot(NewPlotName(name ?? (air ? "AirH2O" : $"{PropertyChart.TitleOf(type)}: {fluid}")), this, _ => chart.Copied());
         Plots.Add(plot);
         return plot;
     }

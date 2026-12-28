@@ -96,7 +96,10 @@ public sealed partial class ModelScope
     private ExpressionNode Parse(string expression)
     {
         if (_parsed.TryGetValue(expression, out var known)) return known;
-        if (LseEngine.ParseToAst("lse_value = " + expression).Statements.FirstOrDefault() is not EquationNode equation) throw new FormatException($"'{expression}' is not an expression.");
+        EesFileNode read;
+        try { read = LseEngine.ParseToAst("lse_value = " + expression); }
+        catch (Parsing.ParsingException wrong) { throw new FormatException($"'{expression}' is not an expression.", wrong); }
+        if (read.Statements.FirstOrDefault() is not EquationNode equation) throw new FormatException($"'{expression}' is not an expression.");
         return _parsed[expression] = equation.RightHandSide;
     }
 

@@ -41,7 +41,17 @@ public abstract class GridTable
     {
         text = text.Trim();
         if (text == EditText(row, column)) return;
-        this[row, column] = text.Length == 0 ? DataCell.Empty
+        this[row, column] = Read(text);
+    }
+
+    /// <summary>Whether a column takes what was typed.</summary>
+    /// <exception cref="FormatException">It does not.</exception>
+    protected virtual void Check(int column, string text) { }
+
+    protected static DataCell Read(string text)
+    {
+        text = text.Trim();
+        return text.Length == 0 ? DataCell.Empty
             : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && double.IsFinite(value) ? new DataCell(value)
             : new DataCell(double.NaN, text.Length > 1 && text[0] == '\'' && text[^1] == '\'' ? text[1..^1] : text);
     }
@@ -62,6 +72,8 @@ public abstract class GridTable
         var lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Select(l => l.Split('\t')).ToList();
         int width = lines.Max(l => l.Length);
         if (column + width > ColumnCount) throw new FormatException($"{width} columns do not fit from column {column + 1} on; the table has {ColumnCount}.");
+        // A text that is refused leaves the table as it was.
+        foreach (var line in lines) for (int c = 0; c < line.Length; c++) Check(column + c, line[c]);
         if (row + lines.Count > RowCount) InsertRows(RowCount, row + lines.Count - RowCount);
         for (int r = 0; r < lines.Count; r++)
             for (int c = 0; c < lines[r].Length; c++) Enter(row + r, column + c, lines[r][c]);
@@ -122,12 +134,19 @@ public abstract class GridTable
     /// <summary>Puts the rows in the order of a column; rows without a value in it go to the end.</summary>
     public void Sort(int column, bool descending)
     {
-        var rows = Enumerable.Range(0, RowCount).Select(r => Enumerable.Range(0, ColumnCount).Select(c => (Cell: this[r, c], Entered: IsEntered(r, c))).ToArray()).ToList();
-        var full = rows.Where(r => !r[column].Cell.IsEmpty);
-        var by = Comparer<DataCell>.Create((a, b) => a.Text != null || b.Text != null ? string.Compare(a.Text ?? "", b.Text ?? "", StringComparison.OrdinalIgnoreCase) : a.Number.CompareTo(b.Number));
-        var sorted = (descending ? full.OrderByDescending(r => r[column].Cell, by) : full.OrderBy(r => r[column].Cell, by)).Concat(rows.Where(r => r[column].Cell.IsEmpty)).ToList();
-        for (int r = 0; r < sorted.Count; r++)
-            for (int c = 0; c < ColumnCount; c++) Put(r, c, sorted[r][c].Cell, sorted[r][c].Entered);
+        // A text such as 300 [K] counts as the number it begins with; numbers come before other texts.
+        var keys = Enumerable.Range(0, RowCount).Select(r => (Row: r, Cell: this[r, column])).ToList();
+        var full = keys.Where(k => !k.Cell.IsEmpty).Select(k => (k.Row, Number: k.Cell.Text == null ? k.Cell.Number : Evaluation.VariableDirective.NumberIn(k.Cell.Text.Trim()), Text: k.Cell.Text ?? ""));
+        var by = Comparer<(int Row, double? Number, string Text)>.Create((a, b) => a.Number is { } x && b.Number is { } y ? x.CompareTo(y) : a.Number != null ? -1 : b.Number != null ? 1 : string.Compare(a.Text, b.Text, StringComparison.OrdinalIgnoreCase));
+        Reorder((descending ? full.OrderByDescending(k => k, by) : full.OrderBy(k => k, by)).Select(k => k.Row).Concat(keys.Where(k => k.Cell.IsEmpty).Select(k => k.Row)).ToList());
+    }
+
+    /// <summary>Puts the rows in the order that is given by their old numbers.</summary>
+    protected virtual void Reorder(IReadOnlyList<int> order)
+    {
+        var rows = order.Select(r => Enumerable.Range(0, ColumnCount).Select(c => (Cell: this[r, c], Entered: IsEntered(r, c))).ToArray()).ToList();
+        for (int r = 0; r < rows.Count; r++)
+            for (int c = 0; c < ColumnCount; c++) Put(r, c, rows[r][c].Cell, rows[r][c].Entered);
     }
 
     protected virtual void Put(int row, int column, DataCell cell, bool entered) => this[row, column] = cell;
@@ -151,9 +170,14 @@ public sealed class ParametricGrid : GridTable
         get => new(_table.Rows[row][column], _table.Text[row][column] is { Length: > 0 } text ? text : null);
         set
         {
-            if (value.Text != null && !ModelScope.IsText(_table.Columns[column])) throw new FormatException($"'{value.Text}' is not a number.");
+            Check(column, value);
             ParametricEdit.Set(_table, row + 1, column, value);
         }
+    }
+    protected override void Check(int column, string text) => Check(column, Read(text));
+    private void Check(int column, DataCell value)
+    {
+        if (value.Text != null && !ModelScope.IsText(_table.Columns[column])) throw new FormatException($"'{value.Text}' is not a number.");
     }
     protected override void Put(int row, int column, DataCell cell, bool entered)
     {
@@ -165,6 +189,8 @@ public sealed class ParametricGrid : GridTable
     public override void InsertColumn(int at, string name, string unit = "")
     {
         name = name.Trim();
+        // T[1, 2] is the variable T[1,2].
+        if (name.EndsWith(']')) name = Regex.Replace(name, @"\s+(?=[\[,\]])|(?<=[\[,])\s+", "");
         if (!ModelScope.IsName(name) && VariableNameIn(name) == null) throw new FormatException($"'{name}' cannot be the name of a variable.");
         if (_table.Columns.Contains(name, StringComparer.OrdinalIgnoreCase)) throw new FormatException($"The table has a column {name} already.");
         ParametricEdit.InsertColumn(_table, at, name);
@@ -234,6 +260,8 @@ public sealed class LookupGrid : GridTable
 public sealed class ArrayGrid : GridTable
 {
     private readonly List<List<string>> _cells = new();
+    /// <summary>What stands in comments behind the elements, by the row and the place in it. A row keeps its list when it moves.</summary>
+    private readonly Dictionary<(List<string> Row, int Column), string> _comments = new();
     private readonly string _name;
     private bool _isMatrix;
 
@@ -251,9 +279,18 @@ public sealed class ArrayGrid : GridTable
     /// <summary>What is typed stays as it is, with its unit or as the expression it is.</summary>
     public override void Enter(int row, int column, string text)
     {
-        text = text.Trim();
-        if (text.IndexOfAny(new[] { '\n', '\r', '{', '}', ';' }) >= 0) throw new FormatException("A cell takes one value or expression.");
-        _cells[row][column] = text;
+        Check(column, text);
+        _cells[row][column] = text.Trim();
+    }
+    protected override void Check(int column, string text)
+    {
+        if (text.Trim().IndexOfAny(new[] { '\n', '\r', '{', '}', ';' }) >= 0) throw new FormatException("A cell takes one value or expression.");
+    }
+    protected override void Reorder(IReadOnlyList<int> order)
+    {
+        var rows = order.Select(r => _cells[r]).ToList();
+        _cells.Clear();
+        _cells.AddRange(rows);
     }
 
     public override void InsertRows(int at, int count)
@@ -263,10 +300,23 @@ public sealed class ArrayGrid : GridTable
     public override void DeleteRows(int first, int count) => _cells.RemoveRange(first, Math.Min(count, _cells.Count - first));
     public override void InsertColumn(int at, string name, string unit = "")
     {
-        foreach (var row in _cells) row.Insert(Math.Clamp(at, 0, row.Count), "");
+        at = Math.Clamp(at, 0, ColumnCount);
+        foreach (var row in _cells) row.Insert(at, "");
+        MoveComments(c => c < at ? c : c + 1);
         _isMatrix = true;
     }
-    public override void DeleteColumn(int column) { foreach (var row in _cells) row.RemoveAt(column); }
+    public override void DeleteColumn(int column)
+    {
+        foreach (var row in _cells) row.RemoveAt(column);
+        MoveComments(c => c < column ? c : c == column ? -1 : c - 1);
+    }
+
+    private void MoveComments(Func<int, int> to)
+    {
+        var moved = _comments.Select(k => (k.Key.Row, Column: to(k.Key.Column), k.Value)).Where(k => k.Column >= 0).ToList();
+        _comments.Clear();
+        foreach (var (row, column, comment) in moved) _comments[(row, column)] = comment;
+    }
 
     private static string Main(string source)
     {
@@ -277,6 +327,10 @@ public sealed class ArrayGrid : GridTable
     }
 
     private static readonly Regex Element = new(@"(?m)(?<=^|;)[ \t]*([A-Za-z][^\s=\[\];:,()+\-*/^]*)\[[ \t]*(\d+)[ \t]*(?:,[ \t]*(\d+)[ \t]*)?\][ \t]*=[ \t]*([^;\r\n]*?)[ \t]*(?=;|\r?$)");
+
+    /// <summary>The comments directly behind an element, but not the marks of the Array Editor.</summary>
+    private static readonly Regex Comments = new(@"\G(?:[ \t]*(?:\{(?!\u00AD?[ \t]*Array\b)[^{}]*\}|""[^""\r\n]*""|//[^\r\n]*))+", RegexOptions.IgnoreCase);
+    private static Match CommentsBehind(string source, Match element) => Comments.Match(source, element.Groups[4].Index + element.Groups[4].Length);
 
     /// <summary>The arrays with elements that the main program sets one by one.</summary>
     public static IReadOnlyList<string> NamesIn(string source)
@@ -294,7 +348,12 @@ public sealed class ArrayGrid : GridTable
         if (found.Count > 0) (rows, columns) = (found.Max(m => Index(m.Groups[2])), found.Max(m => m.Groups[3].Success ? Index(m.Groups[3]) : 1));
         if (rows < 1 || columns < 1 || (long)rows * columns > 1_000_000) throw new FormatException("The array needs at least one row and one column, and at most a million elements.");
         for (int r = 0; r < rows; r++) grid._cells.Add(Enumerable.Repeat("", columns).ToList());
-        foreach (var m in found) grid._cells[Index(m.Groups[2]) - 1][m.Groups[3].Success ? Index(m.Groups[3]) - 1 : 0] = m.Groups[4].Value;
+        foreach (var m in found)
+        {
+            var (row, column) = (grid._cells[Index(m.Groups[2]) - 1], m.Groups[3].Success ? Index(m.Groups[3]) - 1 : 0);
+            row[column] = m.Groups[4].Value;
+            if (CommentsBehind(source, m) is { Success: true } comments) grid._comments[(row, column)] = comments.Value.Trim();
+        }
         return grid;
     }
 
@@ -309,8 +368,15 @@ public sealed class ArrayGrid : GridTable
         var lines = new List<string>();
         for (int r = 0; r < RowCount; r++)
         {
-            var row = Enumerable.Range(0, ColumnCount).Where(c => _cells[r][c].Length > 0).Select(c => $"{_name}[{Index(r, c)}]={_cells[r][c]}").ToList();
-            if (row.Count > 0) lines.Add(string.Join("; ", row));
+            string line = "";
+            for (int c = 0; c < ColumnCount; c++)
+            {
+                if (_cells[r][c].Length == 0) continue;
+                string comment = _comments.GetValueOrDefault((_cells[r], c), "");
+                line += (line.Length == 0 || line.EndsWith('\n') ? "" : "; ") + $"{_name}[{Index(r, c)}]={_cells[r][c]}" + (comment.Length > 0 ? " " + comment : "");
+                if (comment.Contains("//")) line += newline; // it goes to the end of its line
+            }
+            if (line.Length > 0) lines.Add(line.TrimEnd('\r', '\n'));
         }
         string block = lines.Count == 0 ? "" : $"{{Array {_name}}}{newline}{string.Join(newline, lines)}{newline}{{Array {_name} end}}";
 
@@ -321,6 +387,7 @@ public sealed class ArrayGrid : GridTable
         foreach (var m in Element.Matches(Main(source)).Where(m => m.Groups[1].Value.Equals(_name, StringComparison.OrdinalIgnoreCase)).Reverse())
         {
             int start = m.Index, end = m.Index + m.Length;
+            if (CommentsBehind(source, m) is { Success: true } comments) end = Math.Max(comments.Index + comments.Length, end);
             if (end < source.Length && source[end] == ';') end++;
             // A line on which nothing else stands goes with the element.
             int from = source.LastIndexOf('\n', Math.Max(0, start - 1)) + 1, to = source.IndexOf('\n', end) is >= 0 and var next ? next + 1 : source.Length;

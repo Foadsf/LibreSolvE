@@ -87,6 +87,16 @@ public sealed partial class CommandText
         return value;
     }
 
+    /// <summary>The value of a word with its unit, which is a word of its own: Width=12 cm. The unit is null when none of <paramref name="units"/> follows.</summary>
+    public (string Value, string? Unit)? TakeWithUnit(string key, params string[] units)
+    {
+        int i = Arguments.FindIndex(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase));
+        if (Take(key) is not { } value) return null;
+        if (i < 0 || i >= Arguments.Count || Array.Find(units, u => u.Equals(Arguments[i], StringComparison.OrdinalIgnoreCase)) is not { } unit) return (value, null);
+        Arguments.RemoveAt(i);
+        return (value, unit);
+    }
+
     /// <summary>Whether a single word such as Legend is among the arguments, which it also takes out of them.</summary>
     public bool TakeWord(string word)
     {

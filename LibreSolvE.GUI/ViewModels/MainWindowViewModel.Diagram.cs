@@ -62,7 +62,7 @@ public partial class MainWindowViewModel : IDiagramUser
     public ICommand ShowDiagramWindowCommand => _showDiagram ??= new RelayCommand(() => ShowDiagram(0));
     public ICommand StartDiagramCommand => _startDiagram ??= new RelayCommand(() =>
     {
-        _loadedEesDocument ??= EditedDocument();
+        _loadedEesDocument ??= EditedDocument(lenient: true);
         _loadedEesDocument.StartDiagram().IsShown = true;
         OpenDiagram(false);
         (SelectedTabIndex, IsEditingDiagram) = (DiagramTab, true);

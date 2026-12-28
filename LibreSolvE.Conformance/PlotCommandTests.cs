@@ -69,6 +69,54 @@ public sealed class PlotCommandTests : IDisposable
 
     private string SavedAs(ModelSession session) { string path = Path.Combine(_folder, "file.ees"); session.Save(path); return path; }
 
+    /// <summary>What the apps go on with after Stop.</summary>
+    [Fact]
+    public void ATwin_HasThePlots_AndDrawsThemFromItsOwnTables()
+    {
+        var session = Solved("n=3\n" + Squares.Replace("i^2", "i^2*n"));
+        session.NewPlot(new PlotRequest(new[] { new CurveRequest("ARR", "x[i]", "y[i]") { FollowsTable = true } }) { Name = "mine", Title = "before" });
+        var twin = session.Twin();
+        session.Plots[0].SetTitle("changed by what was stopped");
+        session.NewPropertyPlot("Water", "TS", Array.Empty<double>(), Array.Empty<double>());
+        SessionPlot plot = Assert.Single(twin.Plots);
+        Assert.Equal(("mine", "before"), (plot.Name, plot.Data.Settings.Title));
+        twin.Refresh(new EesDocument { EquationsText = "n=5\n" + Squares.Replace("i^2", "i^2*n") }, new LseRunOptions());
+        twin.Solve();
+        Assert.Equal(125, twin.Plots[0].Data.Series[0].YValues[^1]);
+        Assert.Equal(75, session.Plots[0].Data.Series[0].YValues[^1]);
+        Assert.Equal("mine", Assert.Single(Reopened(twin).Plots).Name);
+    }
+
+    [Fact]
+    public void AWrongExpression_IsAFormatException()
+    {
+        var scope = Solved("a=2\n").Scope;
+        Assert.Equal(4, scope.Number("a*2"));
+        foreach (string wrong in new[] { "200)", "1e+", "a*" }) Assert.Throws<FormatException>(() => scope.Number(wrong));
+    }
+
+    [Theory]
+    [InlineData("SI C kPa kJ mass", 101.325)]
+    [InlineData("SI C Pa J mass", 101325)]
+    [InlineData("SI C bar kJ mass", 1.01325)]
+    [InlineData("Eng F psia Btu mass", 14.696)]
+    [InlineData("Eng F atm Btu mass", 1)]
+    public void ThePressureOfAPsychrometricChart_IsAnAtmosphere(string units, double pressure)
+        => Assert.Equal(pressure, PropertyChart.Atmosphere(Solved($"$UnitSystem {units}\na=1\n").Scope.Store.UnitSystem), pressure * 1e-5);
+
+    [Theory]
+    [InlineData("Width=12 cm Height=5 in", 454, 480)]
+    [InlineData("Width=5 in Height=12 cm", 480, 454)]
+    [InlineData("Width=5 Height=5 in", 480, 480)]
+    [InlineData("Width=12.7 Height=12.7", 480, 480)]
+    public void ModifyPlot_TakesTheUnitBehindEachSize(string sizes, int width, int height)
+    {
+        var session = Solved(Squares);
+        var runner = new MacroRunner(session);
+        Assert.True(runner.Run($"NewPlot Name='a' Table=ARR X=x[i] Y=y[i]\nModifyPlot Name='a' {sizes}"), runner.Error);
+        Assert.Equal((width, height), session.Plots[0].Size);
+    }
+
     [Fact]
     public void ModifyPlot_ChangesDeletesAndExchanges_AlsoInAPlotFromAFile()
     {

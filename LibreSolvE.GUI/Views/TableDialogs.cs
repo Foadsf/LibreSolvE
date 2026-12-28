@@ -43,7 +43,7 @@ public static class SmallDialog
         void Try(Action action, bool close)
         {
             try { action(); }
-            catch (Exception ex) when (ex is FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException) { (wrong.Text, wrong.IsVisible) = (ex.Message, true); return; }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException or KeyNotFoundException or ArgumentException or NotSupportedException) { (wrong.Text, wrong.IsVisible) = (ex.Message, true); return; }
             wrong.IsVisible = false;
             if (close) window.Close(true);
         }

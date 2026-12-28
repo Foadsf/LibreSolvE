@@ -55,6 +55,18 @@ public class LinkedVariableInfoTests
     }
 
     [Fact]
+    public void Resetting_the_guesses_leaves_limits_that_are_the_name_of_a_variable()
+    {
+        var options = new LseRunOptions { SolverSettings = new LibreSolvE.Core.Evaluation.SolverSettings() };
+        options.SolverSettings.SetGuessValue("x", 9);
+        options.SolverSettings.SetSources("x", null, "lo", null);
+        var session = new LibreSolvE.Core.Session.ModelSession(new EesDocument { EquationsText = "cos(x)=0\nlo=7\n$UnitSystem Rad" }, "model.lse", options);
+        session.ResetGuesses();
+        Assert.True(session.Solve().Succeeded);
+        Assert.True(session.Solution!.Store!.GetVariable("x") >= 7);
+    }
+
+    [Fact]
     public void An_entry_must_be_a_number_or_a_name_and_the_guess_within_the_limits()
     {
         var x = new EesVariableInfo { Name = "x", GuessValue = 1.23456789 };

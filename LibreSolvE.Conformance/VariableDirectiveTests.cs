@@ -70,6 +70,19 @@ public class VariableDirectiveTests
         else Assert.Equal(unit, store.GetUnit("x"));
     }
 
+    [Theory]
+    [InlineData("$VarInfo x[] guess=-3 units=K\n$VarInfo x[1] guess=3 units=C", 2, "C")]
+    [InlineData("$VarInfo x[1] guess=3 units=C\n$VarInfo x[] guess=-3 units=K", -2, "K")]
+    [InlineData("$VarInfo x[] guess=-3 units=K\n$VarInfo x[1] key='shown'", -2, "K")]
+    [InlineData("$VarInfo x[] lower=0 upper=9\n$VarInfo x[1] guess=-3 lower=-9 upper=0", -2, null)]
+    public void The_last_directive_counts_also_beside_one_for_the_whole_array(string directives, double expected, string? unit)
+    {
+        var r = LseEngine.Run(directives + "\nx[1]^2=4\n");
+        Assert.True(r.Succeeded, r.FailureMessage);
+        Assert.Equal(expected, r.Store!.GetVariable("x[1]"), 1e-6);
+        if (unit != null) Assert.Equal(unit, r.Store.GetUnit("x[1]"));
+    }
+
     [Fact]
     public void An_entry_that_is_no_expression_is_an_error()
     {

@@ -263,7 +263,7 @@ internal sealed partial class WorkbenchWindow
             bool air = type.Index == types.Length;
             string chosen = ThermophysicalProperties.SupportedFluids.FirstOrDefault(f => f.Equals(fluid.Text, StringComparison.OrdinalIgnoreCase)) ?? (air ? "" : throw new FormatException($"There is no fluid '{fluid.Text}'. Help, Functions and Fluids lists them."));
             var (a, av, b, bv) = air ? ("Wet bulb", units.IsSI ? new double[] { 5, 10, 15, 20, 25, 30 } : new double[] { 40, 50, 60, 70, 80, 90 }, "Volume", Array.Empty<double>()) : PropertyChart.Suggested(chosen, types[type.Index], units);
-            Field first = Field.Typed($"{a} values", string.Join(" ", av.Select(Short))), second = Field.Typed($"{b} values", string.Join(" ", bv.Select(Short))), pressure = Field.Typed("Pressure", units.IsSI ? "101.325" : "14.696");
+            Field first = Field.Typed($"{a} values", string.Join(" ", av.Select(Short))), second = Field.Typed($"{b} values", string.Join(" ", bv.Select(Short))), pressure = Field.Typed("Pressure", Short(PropertyChart.Atmosphere(units)));
             Field firstOn = Field.Tick($"Lines of {a}", true), secondOn = Field.Tick($"Lines of {b}"), quality = Field.Tick("Lines of quality", true), mollier = Field.Tick("Mollier (h-w)");
             bool made = false;
             double[] Values(Field f) => f.Text.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(session.Scope.Number).ToArray();

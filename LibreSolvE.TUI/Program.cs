@@ -602,8 +602,11 @@ internal sealed partial class WorkbenchWindow : Window
     private void DropSession()
     {
         if (_session is { } old) System.Threading.Tasks.Task.Run(old.Dispose);
-        _session = null;
+        _session = _before = null;
     }
+
+    /// <summary>The session as it was before the calculation that is running.</summary>
+    private ModelSession? _before;
 
     /// <summary>The clipboard of the desktop where the terminal has one, and otherwise one that this program keeps for itself.</summary>
     private sealed class TerminalClipboard : TextClipboard
@@ -621,6 +624,7 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
     {
+        if (_running == null) _before = _session?.Twin();
         ModelSession? session = _session;
         InBackground(what, (doc, options) =>
         {
@@ -630,7 +634,7 @@ internal sealed partial class WorkbenchWindow : Window
             return work(session);
         }, result =>
         {
-            _session = session;
+            (_session, _before) = (session, null);
             show(result);
             if (session!.Messages.Count == 0) return;
             _solutionView.Text = _solutionView.Text + "\n" + string.Join("\n", session.Messages.Select(m => "> " + Wrap(m, 100)));
@@ -735,7 +739,10 @@ internal sealed partial class WorkbenchWindow : Window
         if (_running == null) return;
         _running.Cancel();
         _running = null;
-        DropSession(); // the calculation may still be leaving it
+        // The calculation may still be using the session, so the user goes on with the one from before, which has the same plots.
+        var before = _before;
+        DropSession();
+        _session = before;
         Banner("Stopped.");
     }
 

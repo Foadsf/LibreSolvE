@@ -28,7 +28,18 @@ public partial class MainWindowViewModel
     private void DropSession()
     {
         if (_session is { } old) Task.Run(old.Dispose);
-        _session = null;
+        _session = _before = null;
+    }
+
+    /// <summary>The session as it was before the calculation that is running.</summary>
+    private ModelSession? _before;
+
+    /// <summary>A calculation that is being stopped may still be using the session, so the user goes on with the one from before, which has the same plots.</summary>
+    private void LeaveSession()
+    {
+        var before = _before;
+        DropSession();
+        _session = before;
     }
 
     private sealed class SystemClipboard(IClipboard clipboard) : TextClipboard
@@ -63,8 +74,8 @@ public partial class MainWindowViewModel
     /// <summary>Runs <paramref name="work"/> on the session of the current model in the background.</summary>
     private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
     {
-        // A calculation that is being stopped may still be using the old session.
-        if (_running != null) DropSession();
+        if (_running != null) LeaveSession();
+        _before = _session?.Twin();
         ModelSession? session = _session;
         TextClipboard clipboard = _window?.Clipboard is { } system ? new SystemClipboard(system) : new TextClipboard();
         InBackground(what, (doc, path, options) =>
@@ -76,7 +87,7 @@ public partial class MainWindowViewModel
             return work(session);
         }, result =>
         {
-            _session = session;
+            (_session, _before) = (session, null);
             _activeLookupTables = session!.Tables;
             if (!_activeLookupTables.GetAllTables().Where(t => !t.IsParametric).Select(t => t.Name).SequenceEqual(LookupTableNames)) RefreshLookupTableList();
             show(result);

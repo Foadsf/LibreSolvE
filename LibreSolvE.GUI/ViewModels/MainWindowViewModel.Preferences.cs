@@ -89,7 +89,6 @@ public partial class MainWindowViewModel
         if (!await dialog.ShowDialog<bool>(_window)) return;
         EditorFontSize = _preferences.FontSize;
         if (_isDarkTheme != _preferences.DarkTheme) { SetTheme(_preferences.DarkTheme); RebuildPlots(_lastResult, _lastSweepPlot); }
-        DropSession();
         if (KeepPreferences()) StatusText = "Preferences saved";
     }
 
@@ -145,7 +144,6 @@ public partial class MainWindowViewModel
             if (start.Upper != null) row.UpperText = N(start.Upper);
             if (start.Units.Length > 0 && !row.UnitsAreTold) row.Units = start.Units;
         }
-        DropSession();
         if (KeepPreferences()) StatusText = "Default Info saved. It counts for new variables, and what you changed for those of this model.";
     }
 
@@ -168,7 +166,6 @@ public partial class MainWindowViewModel
                 _preferences.LibraryFolders.Add(folder);
                 KeepPreferences();
             }
-            DropSession();
             StatusText = $"Loaded {found} from {folder}";
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { ErrorBanner = StatusText = ex.Message; }
@@ -328,6 +325,7 @@ public partial class MainWindowViewModel
     private string? _autosaved;
     private bool _hasAutosave;
     private string _autosavedText = "";
+    private int _autosavedDiagram;
     private DateTime _autosaveDue = DateTime.MaxValue;
 
     private void StartAutosave()
@@ -345,10 +343,10 @@ public partial class MainWindowViewModel
         if (now < _autosaveDue || IsSolving) return;
         _autosaveDue = now.AddMinutes(_preferences.AutosaveMinutes);
         string text = EquationsVM.EquationText!;
-        if (_hasAutosave && text == _autosavedText && !_tablesChanged) return;
+        if (_hasAutosave && text == _autosavedText && (Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged) return;
         if (_hasAutosave && _autosaved != _filePath) DropAutosave();
-        if (!Autosave.Write(BuildCurrentEesDocument(), _filePath)) return;
-        (_autosaved, _hasAutosave, _autosavedText) = (_filePath, true, text);
+        if (!Autosave.Write(BuildCurrentEesDocument(lenient: true), _filePath)) return;
+        (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (_filePath, true, text, Diagram?.Version ?? 0);
         StatusText = $"Autosaved {DateTime.Now:t}";
     }
 
@@ -372,12 +370,10 @@ public partial class MainWindowViewModel
             try { LoadDocument(EesBinaryCodec.ReadFile(copy), path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { ErrorBanner = $"The copy cannot be read: {ex.Message}"; return; }
             WindowTitle = $"{(path.Length == 0 ? "Untitled" : Path.GetFileName(path))} (recovered) - LibreSolvE";
-            // Nothing of it is in the file yet. The copy stays until it is.
+            // Nothing of it is in the file yet. This app keeps a copy of its own until it is.
             _savedText = "\0";
-            (_autosaved, _hasAutosave, _autosavedText) = (path, true, EquationsVM.EquationText ?? "");
-            if (path.Length > 0) return;
-            // The untitled copy has the number of the process that left it.
-            if (!Autosave.Write(EditedDocument(), path)) return;
+            if (!Autosave.Write(EditedDocument(lenient: true), path)) return;
+            (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (path, true, EquationsVM.EquationText ?? "", Diagram?.Version ?? 0);
         }
         try { File.Delete(copy); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

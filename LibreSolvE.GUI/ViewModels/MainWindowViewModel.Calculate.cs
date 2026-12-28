@@ -80,7 +80,7 @@ public partial class MainWindowViewModel
         if (_running == null) return;
         _running.Cancel();
         _running = null;
-        DropSession(); // the calculation may still be leaving it
+        LeaveSession();
         IsSolving = false;
         KpiSummary = StatusText = "Stopped";
     }
@@ -94,7 +94,7 @@ public partial class MainWindowViewModel
             KpiSummary = StatusText = "No equations to solve.";
             return;
         }
-        var settings = BuildActiveSolverSettings();
+        var settings = BuildActiveSolverSettings(lenient: true); // a wrong entry is reported when the calculation starts
         WithSession("Solving", session => session.Solve(), res => { ShowSolution(res, settings); if (afterwards != null) afterwards(); else ShowRequestedWindow(res); });
     }
 
@@ -229,7 +229,7 @@ public partial class MainWindowViewModel
         else
             WithSession("Min/Max", session => session.Optimize(spec), best =>
             {
-                if (best.Solution != null) ShowSolution(best.Solution, BuildActiveSolverSettings());
+                if (best.Solution != null) ShowSolution(best.Solution, BuildActiveSolverSettings(lenient: true));
                 AnalysisOutputText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}\n" + string.Concat(best.OptimalDecisionVariables.Select(d => $"  at {d.Key} = {TextGrid.Number(d.Value)}\n")) + $"\n{best.Evaluations} solutions, {best.AlgorithmUsed}";
                 KpiSummary = StatusText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}";
             });
@@ -264,7 +264,7 @@ public partial class MainWindowViewModel
                         sb.AppendLine($"  {c.InputVariable,-16} {TextGrid.Number(c.NominalValue),12} {c.Uncertainty,10:G4} {c.Sensitivity,12:G5} {c.PercentContribution,6:F1} %");
                     sb.AppendLine();
                 }
-                if (_session?.Solution is { } solved) ShowSolution(solved, BuildActiveSolverSettings());
+                if (_session?.Solution is { } solved) ShowSolution(solved, BuildActiveSolverSettings(lenient: true));
                 AnalysisOutputText = sb.ToString();
                 KpiSummary = StatusText = string.Join("; ", results.Select(u => $"{u.TargetVariable} = {TextGrid.Number(u.NominalValue)} ± {u.TotalUncertainty:G4}"));
             });

@@ -62,7 +62,7 @@ public partial class MainWindowViewModel : ITableHost
     public async void NewParametricTable()
     {
         if (_window == null) return;
-        var document = _loadedEesDocument ?? EditedDocument();
+        var document = _loadedEesDocument ?? EditedDocument(lenient: true);
         string name = ParametricGrid.FreeName(document);
         while (await VariableListDialog.Ask(_window, "New Parametric table", VariableNames, name, 10) is { } given)
         {
@@ -98,7 +98,7 @@ public partial class MainWindowViewModel : ITableHost
         if (_window == null) return;
         if (StoredTable is not { } table) { ErrorBanner = "There is no Parametric table to store."; return; }
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions { Title = "Store Parametric Table", SuggestedFileName = table.Name + ".txt", DefaultExtension = ".txt", FileTypeChoices = new[] { ParametricFile } });
-        if (file?.TryGetLocalPath() is { } path) Try(() => { File.WriteAllText(path, ParametricTableFile.Write(table, EditedDocument()), new System.Text.UTF8Encoding(false)); StatusText = $"Stored {table.Name} in {Path.GetFileName(path)}"; });
+        if (file?.TryGetLocalPath() is { } path) Try(() => { File.WriteAllText(path, ParametricTableFile.Write(table, EditedDocument(lenient: true)), new System.Text.UTF8Encoding(false)); StatusText = $"Stored {table.Name} in {Path.GetFileName(path)}"; });
     }
 
     public async void RetrieveParametricTable()
@@ -108,7 +108,7 @@ public partial class MainWindowViewModel : ITableHost
         if (files.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
         Try(() =>
         {
-            var document = _loadedEesDocument ?? EditedDocument();
+            var document = _loadedEesDocument ?? EditedDocument(lenient: true);
             var known = document.Variables.Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var table = new ModelSession(document, ModelPath).RetrieveParametric(path);
             _loadedEesDocument = document;
@@ -172,7 +172,7 @@ public partial class MainWindowViewModel : ITableHost
     public void PurgeUnusedVariables() => Solve(async () =>
     {
         if (_lastResult is not { Succeeded: true } solved) return;
-        var names = EditedDocument().UnusedVariables(solved).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = EditedDocument(lenient: true).UnusedVariables(solved).Select(v => v.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         int count = names.Count;
         if (count == 0) { await AskAsync("Purge Unused Variables", "Every variable is in use.", "OK"); return; }
         string list = string.Join(", ", names.Take(12)) + (count > 12 ? ", ..." : "");

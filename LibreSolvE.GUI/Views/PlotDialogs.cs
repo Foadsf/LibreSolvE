@@ -206,7 +206,7 @@ public static class PlotDialogs
         string[] types = PropertyChart.TypeNames.ToArray();
         var type = Choice(types.Select(PropertyChart.TitleOf).Append("Psychrometric chart"));
         CheckBox firstOn = new() { IsChecked = true }, secondOn = new(), quality = new() { Content = "Lines of quality", IsChecked = true }, mollier = new() { Content = "Mollier (h-w) chart", IsVisible = false };
-        TextBox first = new(), second = new(), pressure = Box("Pressure", 100, "101.325");
+        TextBox first = new(), second = new(), pressure = Box("Pressure", 100, Text(PropertyChart.Atmosphere(units)));
         TextBlock firstName = Word(""), secondName = Word("");
         Control Lines(CheckBox on, TextBlock label, TextBox values) { var g = new Grid { ColumnDefinitions = new ColumnDefinitions("130,*") }; g.Children.Add(Side(on, label)); Grid.SetColumn(values, 1); g.Children.Add(values); return g; }
         var pressureRow = Side(Word("Pressure"), pressure);

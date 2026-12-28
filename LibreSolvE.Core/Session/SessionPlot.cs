@@ -10,33 +10,48 @@ public sealed partial class SessionPlot
     public PlotData Data { get; private set; }
     /// <summary>Which plot of the .EES file it is, from 0; -1 for a new one.</summary>
     internal int FileIndex { get; init; } = -1;
-    private readonly Func<PlotData> _make;
-    private readonly List<Action<PlotData>> _changes = new();
+    private readonly Func<ModelSession?, PlotData> _make;
+    private readonly List<Action<PlotData, ModelSession?>> _changes = new();
+    /// <summary>Whose tables and solution the plot is drawn from.</summary>
+    private readonly ModelSession? _session;
 
-    public SessionPlot(string name, Func<PlotData> make)
+    public SessionPlot(string name, Func<PlotData> make) : this(name, null, _ => make()) { }
+
+    internal SessionPlot(string name, ModelSession? session, Func<ModelSession?, PlotData> make)
     {
-        Name = name;
-        _make = make;
-        Data = make();
+        (Name, _session, _make) = (name, session, make);
+        Data = make(session);
     }
 
-    public void Change(Action<PlotData> change)
+    private SessionPlot(SessionPlot other, ModelSession session)
     {
-        change(Data);
+        (Name, FileIndex, _session, _make) = (other.Name, other.FileIndex, session, other._make);
+        _changes.AddRange(other._changes);
+        Data = other.Data.Copied();
+    }
+
+    /// <summary>The same plot in another session of the same model. What is changed in one does not show in the other.</summary>
+    internal SessionPlot For(ModelSession session) => new(this, session);
+
+    public void Change(Action<PlotData> change) => Change((data, _) => change(data));
+
+    internal void Change(Action<PlotData, ModelSession?> change)
+    {
+        change(Data, _session);
         _changes.Add(change);
     }
 
     /// <summary>Makes the plot again from the tables as they are now. Curves without "automatic update" keep their points.</summary>
     public void Update()
     {
-        PlotData data = _make();
-        foreach (var change in _changes) change(data);
+        PlotData data = _make(_session);
+        foreach (var change in _changes) change(data, _session);
         Data = data;
     }
 
     public SessionPlot Copy(string name)
     {
-        var copy = new SessionPlot(name, _make);
+        var copy = new SessionPlot(name, _session, _make);
         foreach (var change in _changes) copy.Change(change);
         return copy;
     }

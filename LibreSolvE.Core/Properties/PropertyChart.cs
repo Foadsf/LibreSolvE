@@ -162,6 +162,8 @@ public static class PropertyChart
 
     private static string Name(string fluid) => fluid.ToUpperInvariant() is "STEAM" or "STEAM_IAPWS" or "STEAM_NBS" ? "WATER" : fluid.ToUpperInvariant();
     private static string ModelNumber(double v) => v.ToString("G4", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>One atmosphere in the units of the model.</summary>
+    public static double Atmosphere(UnitSystemConfig units) => UnitConverter(101.325, units);
     private static double DimensionalUnitsPressure(double kPa, UnitSystemConfig units) => UnitConverter(kPa, units);
     private static double UnitConverter(double kPa, UnitSystemConfig units) => units.PressureUnit.ToUpperInvariant() switch { "PA" => kPa * 1000, "BAR" => kPa / 100, "MPA" => kPa / 1000, "ATM" => kPa / 101.325, "PSIA" or "PSI" => kPa / 6.894757, _ => kPa };
 
@@ -222,7 +224,7 @@ public static class PropertyChart
     /// <summary>AirH2O at one pressure: lines of relative humidity, wet bulb temperature and volume.</summary>
     public static PlotData Psychrometric(IReadOnlyList<double> wetBulbs, IReadOnlyList<double> volumes, double? pressure, bool mollier, UnitSystemConfig units)
     {
-        double p = pressure ?? UnitConverter(101.325, units);
+        double p = pressure ?? Atmosphere(units);
         double T(double celsius) => ThermophysicalProperties.FromKelvin(celsius + 273.15, units);
         double Air(string function, params (string, double)[] state) { try { return ThermophysicalProperties.Evaluate(function, "AirH2O", state.Append(("P", p)).ToDictionary(s => s.Item1, s => s.Item2), units); } catch (Exception ex) when (ex is not OutOfMemoryException) { return double.NaN; } }
         const double last = 50, most = 0.045;

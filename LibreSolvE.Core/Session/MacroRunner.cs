@@ -828,11 +828,10 @@ public sealed partial class MacroRunner
     private void ModifyPlot(CommandText c)
     {
         var plot = _session.Plot(c.Take("Name") ?? c.Need(0, "the name of a plot"));
-        // Width=12 cm: the unit is a word of its own.
-        double perUnit = c.TakeWord("in") ? 96 : 96 / 2.54;
-        while (c.TakeWord("cm") || c.TakeWord("in")) { }
-        int? Pixels(string key) => c.Take(key) is { } word ? (int)Math.Round(Scope.Number(word) * perUnit) : null;
-        int? width = Pixels("Width"), height = Pixels("Height");
+        var (w, h) = (c.TakeWithUnit("Width", "cm", "in"), c.TakeWithUnit("Height", "cm", "in"));
+        // One unit counts for both sizes when the other has none.
+        int? Pixels((string Value, string? Unit)? size, string? other) => size is { } s ? (int)Math.Round(Scope.Number(s.Value) * ((s.Unit ?? other) == "in" ? 96 : 96 / 2.54)) : null;
+        int? width = Pixels(w, h?.Unit), height = Pixels(h, w?.Unit);
         if (width != null || height != null) plot.Resize(width ?? plot.Size.Width, height ?? plot.Size.Height);
         if (c.Take("GridColor") != null) Skip("grid lines have one colour");
     }

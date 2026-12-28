@@ -72,6 +72,26 @@ public sealed partial class ModelSession
         _scope = null;
     }
 
+    /// <summary>
+    /// The session as it is now, for when a calculation is stopped: the stopped one may go on for a while and still change what it has.
+    /// Connections such as serial ports stay with this one.
+    /// </summary>
+    public ModelSession Twin()
+    {
+        var twin = new ModelSession(this);
+        twin.Plots.AddRange(Plots.Select(p => p.For(twin)));
+        foreach (var (name, value) in Numbers) twin.Numbers[name] = value;
+        foreach (var (name, value) in Texts) twin.Texts[name] = value;
+        foreach (var (name, value) in _answers) twin._answers[name] = value;
+        return twin;
+    }
+
+    private ModelSession(ModelSession other)
+    {
+        (Document, ModelPath, Folder, Options, Tables, Solution, TableResult, Uncertainties) = (other.Document, other.ModelPath, other.Folder, other.Options.Clone(), other.Tables, other.Solution, other.TableResult, other.Uncertainties);
+        (Clipboard, RunsMacros, Ask, SavePicture, AskValue, Printing) = (other.Clipboard, other.RunsMacros, other.Ask, other.SavePicture, other.AskValue, other.Printing);
+    }
+
     public void Open(string path)
     {
         Document = EesBinaryCodec.ReadFile(path);
@@ -103,7 +123,7 @@ public sealed partial class ModelSession
         {
             int index = i;
             string title = Document.Plots[i].Title;
-            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", () => Document.CurrentPlots(Solution, TableResult)[index]) { FileIndex = i });
+            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", this, s => s!.Document.CurrentPlots(s.Solution, s.TableResult)[index]) { FileIndex = i });
         }
     }
 
@@ -352,8 +372,12 @@ public sealed partial class ModelSession
     {
         foreach (var info in Document.Variables) info.ResetGuess();
         var old = Options.SolverSettings;
-        var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds };
-        foreach (var (name, v) in old.AllVariableSettings) if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
+        var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds, EnableBroydenUpdates = old.EnableBroydenUpdates };
+        foreach (var (name, v) in old.AllVariableSettings)
+        {
+            if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
+            fresh.SetSources(name, null, v.LowerFrom, v.UpperFrom);
+        }
         Options.SolverSettings = fresh;
     }
 

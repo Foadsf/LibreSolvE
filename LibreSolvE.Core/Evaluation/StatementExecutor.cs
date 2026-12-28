@@ -192,6 +192,7 @@ public partial class StatementExecutor
         _integralTable.Clear();
         _createdPlots.Clear();
         _executionErrors.Clear();
+        _varInfo.Clear();
 
         if (commentPlotCommands != null)
             foreach (var cmd in commentPlotCommands)
@@ -1943,7 +1944,7 @@ public partial class StatementExecutor
     {
         foreach (var info in ParsedVarInfo.GetValue(directive, d => VariableDirective.Parse(d.Text) is { } parsed ? new[] { parsed } : Array.Empty<VariableDirective>()))
         {
-            if (info.IsWholeArray || info.UnitsAreText) _laterVarInfo.Add(info);
+            _varInfo.Add(info);
             try
             {
                 foreach (string name in info.IsWholeArray ? Enumerable.Empty<string>() : info.Targets())
@@ -1956,21 +1957,28 @@ public partial class StatementExecutor
         }
     }
 
-    /// <summary>Directives about all elements of an array or with the units in a text variable; they need the equations.</summary>
-    private readonly List<VariableDirective> _laterVarInfo = new();
+    private readonly List<VariableDirective> _varInfo = new();
 
+    /// <summary>
+    /// Directives about all elements of an array or with the units in a text variable need the equations. Then all are applied again
+    /// in their order, for the last one that names a variable counts.
+    /// </summary>
     private void ApplyLaterVarInfo()
     {
-        if (_laterVarInfo.Count == 0) return;
-        var elements = _laterVarInfo.Any(i => i.IsWholeArray) ? NamedVariables.Concat(_variableStore.GetAllVariableNames()).Where(n => n.EndsWith(']')).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : new();
-        foreach (var info in _laterVarInfo)
+        if (!_varInfo.Any(i => i.IsWholeArray || i.UnitsAreText)) return;
+        var told = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var elements = _varInfo.Any(i => i.IsWholeArray) ? NamedVariables.Concat(_variableStore.GetAllVariableNames()).Where(n => n.EndsWith(']')).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : new();
+        foreach (var info in _varInfo)
         {
             string? units = !info.UnitsAreText ? info.Units : _variableStore.HasStringVariable(info.Units!) ? _variableStore.GetStringVariable(info.Units!) : null;
             foreach (string name in info.IsWholeArray ? elements.Where(info.Names) : info.Targets())
             {
-                try { if (info.IsWholeArray) info.ApplyTo(_solverSettings, name); }
-                catch (FormatException wrong) { if (!_executionErrors.Contains(wrong.Message)) _executionErrors.Add(wrong.Message); return; }
-                if (!_variableStore.HasUnit(name)) _variableStore.SetUnit(name, units);
+                try { info.ApplyTo(_solverSettings, name); }
+                catch (FormatException wrong) { if (!_executionErrors.Any(e => e.EndsWith(wrong.Message, StringComparison.Ordinal))) _executionErrors.Add(wrong.Message); return; }
+                // Units in an equation count more than those for a whole array.
+                if (string.IsNullOrEmpty(units) || (info.IsWholeArray || info.UnitsAreText) && _variableStore.HasUnit(name) && !told.Contains(name)) continue;
+                _variableStore.SetUnit(name, units);
+                told.Add(name);
             }
         }
     }

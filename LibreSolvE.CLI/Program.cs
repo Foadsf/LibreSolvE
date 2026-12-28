@@ -40,16 +40,22 @@ internal static class Program
         }
 
         // The libraries and Default Info of the Preferences count here too. A comparison with EES has to be the same on every computer.
-        if (args.Contains("--no-preferences")) args = args.Where(a => a != "--no-preferences").ToArray();
-        else if (args[0].ToLowerInvariant() is not ("verify-ees" or "bench")) Preferences.Load().Apply();
+        bool ownPreferences = !args.Contains("--no-preferences");
+        args = args.Where(a => a != "--no-preferences").ToArray();
+        var libraries = new List<string>();
         while (Array.IndexOf(args, "--library") is >= 0 and var at)
         {
-            if (at + 1 == args.Length) { Console.Error.WriteLine("Error: --library needs a folder."); return 2; }
-            try { UserlibLoader.LoadFolder(args[at + 1]); }
-            catch (InvalidDataException ex) { Console.Error.WriteLine($"Error: {ex.Message}"); return 2; }
+            if (at + 1 == args.Length || args[at + 1].Trim().Length == 0) { Console.Error.WriteLine("Error: --library needs a folder."); return 2; }
+            libraries.Add(args[at + 1]);
             args = args.Where((_, i) => i != at && i != at + 1).ToArray();
         }
         if (args.Length == 0) { PrintUsage(); return 0; }
+        if (ownPreferences && args[0].ToLowerInvariant() is not ("verify-ees" or "bench")) Preferences.Load().Apply();
+        foreach (string folder in libraries)
+        {
+            try { UserlibLoader.LoadFolder(folder); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { Console.Error.WriteLine($"Error: {ex.Message}"); return 2; }
+        }
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());

@@ -17,7 +17,6 @@ internal sealed partial class WorkbenchWindow
     private bool KeepPreferences()
     {
         _preferences.Apply();
-        DropSession();
         try { _preferences.Save(); return true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { MessageBox.ErrorQuery("Preferences", $"They cannot be saved: {ex.Message}", "OK"); return false; }
     }
@@ -99,7 +98,6 @@ internal sealed partial class WorkbenchWindow
             try { loaded = UserlibLoader.LoadFolder(folder); }
             catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { throw new FormatException(ex.Message); }
             string found = (loaded.Names.Count == 1 ? "1 function or procedure" : $"{loaded.Names.Count} functions and procedures") + (loaded.Others > 0 ? $" and {loaded.Others} tables, fluids and DLLs" : "");
-            DropSession();
             if (!_preferences.LibraryFolders.Contains(folder) && MessageBox.Query("Load Library", $"Loaded {found}.\nUse this folder every time LibreSolvE starts?", "Every time", "Only now") == 0)
             {
                 _preferences.LibraryFolders.Add(folder);
@@ -189,6 +187,7 @@ internal sealed partial class WorkbenchWindow
     private string? _autosaved;
     private bool _hasAutosave;
     private string _autosavedText = "";
+    private int _autosavedDiagram;
     private DateTime _autosaveDue = DateTime.MaxValue;
 
     private void StartAutosave() => Application.MainLoop.AddTimeout(TimeSpan.FromSeconds(5), _ => { AutosaveIfDue(DateTime.UtcNow); return true; });
@@ -201,10 +200,10 @@ internal sealed partial class WorkbenchWindow
         if (now < _autosaveDue || _running != null) return;
         _autosaveDue = now.AddMinutes(_preferences.AutosaveMinutes);
         string text = Source;
-        if (_hasAutosave && text == _autosavedText && !_tablesChanged) return;
+        if (_hasAutosave && text == _autosavedText && (_doc.Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged) return;
         if (_hasAutosave && _autosaved != _currentFile) DropAutosave();
         if (!Autosave.Write(DocumentToSave(), _currentFile)) return;
-        (_autosaved, _hasAutosave, _autosavedText) = (_currentFile, true, text);
+        (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (_currentFile, true, text, _doc.Diagram?.Version ?? 0);
     }
 
     private void DropAutosave()
@@ -226,12 +225,10 @@ internal sealed partial class WorkbenchWindow
             try { _doc = EesBinaryCodec.ReadFile(copy); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { MessageBox.ErrorQuery("Autosave", $"The copy cannot be read: {ex.Message}", "OK"); return; }
             Show(path, _doc.EquationsText);
-            // Nothing of it is in the file yet. The copy stays until it is.
+            // Nothing of it is in the file yet. This app keeps a copy of its own until it is.
             _saved = "\0";
-            (_autosaved, _hasAutosave, _autosavedText) = (path, true, Source);
-            if (path != null) return;
-            // The untitled copy has the number of the process that left it.
-            if (!Autosave.Write(DocumentToSave(), null)) return;
+            if (!Autosave.Write(DocumentToSave(), path)) return;
+            (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (path, true, Source, _doc.Diagram?.Version ?? 0);
         }
         try { File.Delete(copy); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

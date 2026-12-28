@@ -66,7 +66,6 @@ internal sealed partial class WorkbenchWindow
             // A $UnitSystem line counts more than the setting of the file, and a text file has only that line.
             if (!_doc.IsBinarySource || UnitSystemConfig.IsChosenIn(Source)) _editor.Text = chosen.WriteInto(Source);
             _doc.UnitSystem = chosen;
-            DropSession();
             SolveCurrent();
         });
     }
@@ -82,7 +81,6 @@ internal sealed partial class WorkbenchWindow
         if (residual is <= 0 or >= 1 || change is <= 0 or >= 1) throw new FormatException("Residuals and change must lie between 0 and 1.");
         if (iterations is < 10 or > 65000 || iterations % 1 != 0) throw new FormatException("Iterations must be a whole number from 10 to 65000.");
         (_doc.ResidualTolerance, _doc.ChangeTolerance, _doc.MaxIterations) = (residual, change, (int)iterations);
-        DropSession();
         Banner("Stop criteria set.");
     });
 
@@ -114,14 +112,12 @@ internal sealed partial class WorkbenchWindow
     private void ResetGuesses()
     {
         foreach (var info in _doc.Variables) info.ResetGuess();
-        DropSession();
         Banner("All guess values are 1 again.");
     }
 
     private void ResetLimits()
     {
         foreach (var info in _doc.Variables) info.ResetLimits();
-        DropSession();
         Banner("All limits are removed.");
     }
 

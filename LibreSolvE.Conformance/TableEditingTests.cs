@@ -12,6 +12,59 @@ public class TableEditingTests
     private static ParametricGrid Grid(EesDocument document, params string[] variables)
         => new(ParametricGrid.New(document, "Table 1", variables, 5), _ => "");
 
+    [Fact]
+    public void APasteThatIsRefusedChangesNothing()
+    {
+        var grid = Grid(new EesDocument { EquationsText = "y=x\n" }, "x", "y");
+        grid.Paste(0, 0, "1\n2\n");
+        Assert.Throws<FormatException>(() => grid.Paste(1, 0, "7\n8\n9\n10\n11\nnote\n"));
+        Assert.Equal(5, grid.RowCount);
+        Assert.Equal(new[] { 1, 2, double.NaN }, Column(grid, 0)[..3]);
+        var array = ArrayGrid.Of("", "T", 2);
+        Assert.Throws<FormatException>(() => array.Paste(0, 0, "1\n{2}\n3"));
+        Assert.Equal((2, ""), (array.RowCount, array.Text(0, 0)));
+    }
+
+    [Theory]
+    [InlineData("T[1, 2]", "T[1,2]")]
+    [InlineData(" T [ 3 ] ", "T[3]")]
+    public void AColumnForAnArrayElementHasItsNameWithoutSpaces(string typed, string name)
+    {
+        var document = new EesDocument { EquationsText = $"y={name}+1\n" };
+        var grid = Grid(document, typed, "y");
+        Assert.Equal(name, grid.Heading(0).Name);
+        grid.Alter(0, 0, 4, 1, SeriesKind.Increment, 1);
+        Assert.Equal(5, new ModelSession(document, Path.Combine(Path.GetTempPath(), "model.lse")).SolveTable(grid.Table).ConvergedRuns);
+        Assert.Equal(new double[] { 2, 3, 4, 5, 6 }, Column(grid, 1));
+        Assert.Equal(name, ParametricTableFile.Read(ParametricTableFile.Write(grid.Table, document), "again", new EesDocument()).Columns[0]);
+        Assert.Throws<FormatException>(() => grid.InsertColumn(0, "my var"));
+    }
+
+    [Fact]
+    public void AnArrayIsSortedByItsNumbers()
+    {
+        var grid = ArrayGrid.Of("T[1]=100 {hot}\nT[2]=9 [C]\nT[3]=a+1\nT[4]=10\n", "T");
+        grid.Sort(0, descending: false);
+        Assert.Equal(new[] { "9 [C]", "10", "100", "a+1" }, Enumerable.Range(0, 4).Select(r => grid.Text(r, 0)));
+        Assert.Contains("T[3]=100 {hot}\n", grid.WriteInto(""));
+    }
+
+    [Fact]
+    public void CommentsBehindTheElementsStayWithThem()
+    {
+        string source = "T[1]=300 \"inlet temperature\"\nx=2 \"other\"\nT[2]=310 {outlet,\n measured}; y=3\nT[3]=5 // last\nz=1\n";
+        string changed = ArrayGrid.Of(source, "T").WriteInto(source);
+        Assert.Equal("{Array T}\nT[1]=300 \"inlet temperature\"\nT[2]=310 {outlet,\n measured}\nT[3]=5 // last\n{Array T end}\nx=2 \"other\"\n y=3\nz=1\n", changed);
+        Assert.Equal(changed, ArrayGrid.Of(changed, "T").WriteInto(changed));
+        Assert.True(LseEngine.Run(changed).Succeeded);
+
+        var matrix = ArrayGrid.Of("A[1,1]=1 // one\nA[1,2]=2 {two}\n", "A");
+        matrix.InsertColumn(1, "");
+        Assert.Contains("A[1,1]=1 // one\nA[1,3]=2 {two}\n", matrix.WriteInto(""));
+        matrix.DeleteColumn(0);
+        Assert.Contains("{Array A}\nA[1,2]=2 {two}\n", matrix.WriteInto(""));
+    }
+
     private static double[] Column(GridTable grid, int column) => Enumerable.Range(0, grid.RowCount).Select(r => grid[r, column].Number).ToArray();
 
     [Fact]
@@ -147,7 +200,7 @@ public class TableEditingTests
         grid.InsertRows(3, 1);
         grid.Enter(3, 0, "8");
         string changed = grid.WriteInto(source);
-        Assert.Contains("{Array A}\nA[1]=5 [m]\nA[2]=12 [m]\nA[3]=7\nA[4]=8\n{Array A end}\n", changed);
+        Assert.Contains("{Array A}\nA[1]=5 [m]\nA[2]=12 [m]\nA[3]=7 \"note\"\nA[4]=8\n{Array A end}\n", changed);
         Assert.Contains("A[1] = 99", changed);
         Assert.Contains("{A[7]=1}", changed);
         Assert.Contains("total = sum(A[1..3])", changed);
