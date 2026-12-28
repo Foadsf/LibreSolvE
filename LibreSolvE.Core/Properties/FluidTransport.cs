@@ -18,9 +18,18 @@ internal sealed class FluidTransport
     public bool ViscosityEstimated { get; }
     public bool ConductivityEstimated { get; }
 
-    public FluidTransport(RealFluid fluid, JsonElement viscosity, JsonElement conductivity)
+    public FluidTransport(RealFluid fluid, JsonElement viscosity, JsonElement conductivity, JsonElement? composition = null)
     {
         _fluid = fluid;
+        if (composition is { } mixture)
+        {
+            ViscosityEstimated = ConductivityEstimated = true;
+            var parts = new Lazy<(RealFluid Fluid, double X)[]>(() => mixture.EnumerateObject()
+                .Select(p => (RealFluidLibrary.TryGet(RealFluidLibrary.Key(p.Name)!, out var f) ? f : throw new InvalidDataException(p.Name), p.Value[0].GetDouble())).ToArray());
+            _viscosity = q => OfBlend(parts.Value, q).Viscosity;
+            _conductivity = (q, _) => OfBlend(parts.Value, q).Conductivity;
+            return;
+        }
         ViscosityEstimated = viscosity.TryGetProperty("estimated", out _);
         ConductivityEstimated = conductivity.TryGetProperty("estimated", out _);
         bool water = fluid.Name == "Water";
@@ -39,6 +48,44 @@ internal sealed class FluidTransport
     {
         double mu = _viscosity(q);
         return (mu, _conductivity(q, mu));
+    }
+
+    /// <summary>
+    /// A blend by corresponding states: its gas follows Wilke's mixing rule, and the effect of density is the mole-fraction average of
+    /// what each component has at the same reduced temperature and density.
+    /// </summary>
+    private (double Viscosity, double Conductivity) OfBlend((RealFluid Fluid, double X)[] parts, in RealFluid.Point q)
+    {
+        int n = parts.Length;
+        var (delta, tau) = _fluid.Reduced(q.T, q.Rho);
+        var gas = new (double Viscosity, double Conductivity)[n];
+        double viscosity = 0, conductivity = 0;
+        // The reducing density of a blend is not its critical density, and liquids are sensitive to it: match the saturated liquids.
+        double liquid = q.T < _fluid.Tc * 0.99 && delta > 1 ? _fluid.Reduced(q.T, _fluid.Saturate(q.T).RhoLiquid).Delta : 0;
+        for (int i = 0; i < n; i++)
+        {
+            var f = parts[i].Fluid;
+            gas[i] = f.DiluteTransport(q.T);
+            if (!(delta > 0)) continue;
+            var (rho1, t1) = f.Reduced(1, 1);                         // 1/rho_r and T_r
+            double t = t1 / tau, own = liquid > 1 && t > f.TTriple && t < f.Tc ? 1 + (delta - 1) * (f.Reduced(t, f.Saturate(t).RhoLiquid).Delta - 1) / (liquid - 1) : delta, rho = own / rho1, size = Math.Pow(q.Rho / rho, 2.0 / 3), speed = Math.Sqrt(q.T / t), mass = Math.Sqrt(_fluid.MolarMass / f.MolarMass);
+            var dense = f.Transport.At(f.At(t, rho));
+            var dilute = f.DiluteTransport(t);
+            viscosity += parts[i].X * size * speed * mass * (dense.Viscosity - dilute.Viscosity);
+            conductivity += parts[i].X * size * speed / mass * (dense.Conductivity - dilute.Conductivity);
+        }
+        for (int i = 0; i < n; i++)
+        {
+            double sum = 0;
+            for (int j = 0; j < n; j++)
+            {
+                double m = parts[j].Fluid.MolarMass / parts[i].Fluid.MolarMass, a = 1 + Math.Sqrt(gas[i].Viscosity / gas[j].Viscosity) * Math.Pow(m, 0.25);
+                sum += parts[j].X * a * a / Math.Sqrt(8 * (1 + 1 / m));
+            }
+            viscosity += parts[i].X * gas[i].Viscosity / sum;
+            conductivity += parts[i].X * gas[i].Conductivity / sum;
+        }
+        return (viscosity, conductivity);
     }
 
     private static double[] Array(JsonElement e, string name)

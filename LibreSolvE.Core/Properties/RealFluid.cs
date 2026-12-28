@@ -81,7 +81,7 @@ internal sealed class RealFluid
             _sigmaTc = st.GetProperty("Tc").GetDouble();
             _sigma = st.GetProperty("a").EnumerateArray().Zip(st.GetProperty("n").EnumerateArray(), (a, n) => (a.GetDouble(), n.GetDouble())).ToArray();
         }
-        Transport = new FluidTransport(this, e.GetProperty("viscosity"), e.GetProperty("conductivity"));
+        Transport = new FluidTransport(this, e.GetProperty("viscosity"), e.GetProperty("conductivity"), e.TryGetProperty("composition", out var parts) ? parts : null);
         _pTriple = new(() => Saturate(TTriple).PVapor);
         _pLowest = new(() => Saturate(TMin).PVapor);
         (_hShift, _sShift) = Shift(reference ?? (Tc > 273.15 ? FluidReference.Iir : FluidReference.Published));

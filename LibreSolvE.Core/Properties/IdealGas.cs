@@ -39,12 +39,54 @@ internal sealed class IdealGas
         if (species == null) _airShift = real!.ShiftFromDefault(AirReference);
     }
 
+    /// <summary>The numbers of an .IDG file of the user, molar and with enthalpy from the elements.</summary>
+    private readonly double[]? _file;
+
+    private IdealGas(string name, double[] numbers) { Name = name; MolarMass = numbers[0]; _file = numbers; }
+
+    /// <summary>A gas from the numbers of an .IDG file, in the order that EES's help on user-supplied property data gives.</summary>
+    public static IdealGas FromFile(string name, double[] numbers)
+        => numbers.Length < 46 ? throw new FormatException($"it has {numbers.Length} numbers instead of 47") : new(name, numbers);
+
+    /// <summary>cp and its integrals dT and dT/T, in kJ/kmol-K and kJ/kmol.</summary>
+    private static (double Cp, double H, double S) FileCaloric(double[] n, double t)
+    {
+        if (n[1] < 0)                                             // DIPPR equation 107, in J/kmol-K
+        {
+            double c1 = n[4], c2 = n[6], c3 = n[8], c4 = n[10], c5 = n[12], x = c3 / t, y = c5 / t;
+            double a = x / Math.Sinh(x), b = y / Math.Cosh(y);
+            return (1e-3 * (c1 + c2 * a * a + c4 * b * b), 1e-3 * (c1 * t + c2 * c3 / Math.Tanh(x) - c4 * c5 * Math.Tanh(y)),
+                1e-3 * (c1 * Math.Log(t) + c2 * (x / Math.Tanh(x) - Math.Log(Math.Sinh(x))) - c4 * (y * Math.Tanh(y) - Math.Log(Math.Cosh(y)))));
+        }
+        double cp = 0, h = 0, s = 0, r = t / n[1];
+        for (int i = 4; i < 24; i += 2)
+        {
+            double a = n[i], b = n[i + 1], term = a * Math.Pow(r, b);
+            if (a == 0) continue;
+            cp += term;
+            h += b == -1 ? a * n[1] * Math.Log(r) : term * t / (b + 1);
+            s += b == 0 ? a * Math.Log(r) : term / b;
+        }
+        return (cp, h, s);
+    }
+
+    private double FileTransport(double t, int type, int at, string what)
+    {
+        double[] n = _file!;
+        if (n[at..(at + 6)].All(c => c == 0)) throw new NotSupportedException($"The file of {Name} has no {what}.");
+        if (t < n[at - 2] || t > n[at - 1]) PropertyNotes.Add($"{Name}: the {what} is used at {t:F1} K, outside its range of {n[at - 2]} to {n[at - 1]} K.");
+        if (n[type] == 1) return n[at] * Math.Pow(t, n[at + 1]) / (1 + n[at + 2] / t + n[at + 3] / (t * t));
+        double sum = 0;
+        for (int i = 5; i >= 0; i--) sum = sum * t + n[at + i];
+        return sum;
+    }
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IdealGas?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The ideal gas of that name; real-fluid names must be resolved before asking.</summary>
     public static bool TryGet(string name, out IdealGas gas)
     {
-        gas = Cache.GetOrAdd(name, Create)!;
+        gas = (Cache.GetOrAdd(name, Create) ?? UserFluids.Gas(name))!;
         return gas != null;
     }
 
@@ -60,6 +102,12 @@ internal sealed class IdealGas
     /// <summary>cp, h and the entropy at 1 bar, all per kilogram.</summary>
     private (double Cp, double H, double S) Caloric(double t)
     {
+        if (_file is { } n)
+        {
+            var at = FileCaloric(n, t);
+            var reference = FileCaloric(n, n[24]);
+            return (at.Cp * 1000 / MolarMass, (n[26] + at.H - reference.H) * 1000 / MolarMass, (n[27] + at.S - reference.S) * 1000 / MolarMass - R * Math.Log(1e5 / (1000 * n[25])));
+        }
         if (_species == null)
         {
             var (cp, h, s) = RealCounterpart!.IdealGasCaloric(t, 1e5);
@@ -79,6 +127,7 @@ internal sealed class IdealGas
 
     public (double Viscosity, double Conductivity) TransportAt(double t)
     {
+        if (_file != null) return (FileTransport(t, 28, 32, "viscosity"), FileTransport(t, 29, 40, "conductivity"));
         if (RealCounterpart != null) return RealCounterpart.DiluteTransport(t);
         if (Measured.TryGetValue(Name, out var m))
             return (m.Mu * Math.Pow(t / 300, 1.5) * (300 + m.Sutherland) / (t + m.Sutherland), m.K * Math.Pow(t / 300, 0.85));

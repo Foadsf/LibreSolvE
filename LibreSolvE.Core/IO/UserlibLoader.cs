@@ -61,6 +61,7 @@ public static partial class UserlibLoader
         var files = inclusions[false].Select(f => Path.GetDirectoryName(f)!).Distinct().SelectMany(Directory.EnumerateFiles).Where(f => Path.GetExtension(f).ToLowerInvariant() is not (".lib" or ".lse"))
             .Concat(folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories))).Distinct().ToList();
 
+        Properties.UserFluids.Load(files);
         var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".csv")) lookups.TryAdd(Path.GetFileNameWithoutExtension(f), f);
         if (lookups.Count > 0)

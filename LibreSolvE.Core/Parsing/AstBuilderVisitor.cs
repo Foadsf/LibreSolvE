@@ -466,14 +466,17 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
     public override AstNode VisitFunctionCall([NotNull] EesParser.FunctionCallContext context)
     {
         string fnName = context.fname.Text;
+        bool outer = _fluidExpected;
+        _fluidExpected = Properties.ThermophysicalProperties.IsPropertyFunction(fnName);
         var args = ExtractArgList(context.callArgList());
+        _fluidExpected = outer;
         // Names of substances and surfaces may stand without quotes: Emissivity(Copper_Polished, T=300), Enthalpy(C8H18,isooctane, T=300)
         if (args.Count > 0 && args[0] is VariableNode name && !name.Name.EndsWith('$'))
         {
             if (fnName.Equals("Emissivity", StringComparison.OrdinalIgnoreCase)) args[0] = WithLine(new StringLiteralNode(name.Name), context);
-            else if (args.Count > 1 && args[1] is VariableNode isomer && Properties.ThermophysicalProperties.IsPropertyFunction(fnName))
+            else if (args.Count > 1 && (args[1] as VariableNode)?.Name is var isomer && (isomer ??= (args[1] as StringLiteralNode)?.Value) != null && Properties.ThermophysicalProperties.IsPropertyFunction(fnName))
             {
-                args[0] = WithLine(new StringLiteralNode($"{name.Name},{isomer.Name}"), context);
+                args[0] = WithLine(new StringLiteralNode($"{name.Name},{isomer}"), context);
                 args.RemoveAt(1);
             }
         }
@@ -486,8 +489,16 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         return WithLine(new NamedArgNode(context.key.Text, val), context);
     }
 
+    /// <summary>True among the arguments of a property function.</summary>
+    private bool _fluidExpected;
+
     public override AstNode VisitPositionalArg([NotNull] EesParser.PositionalArgContext context)
-        => Visit(context.expression());
+    {
+        // R1234ze(E) is the name of a fluid and not a call; n-Octane is one in a property function, elsewhere it is a subtraction
+        if (context.Stop.TokenIndex > context.Start.TokenIndex && context.Stop.StopIndex - context.Start.StartIndex < 24
+            && context.GetText() is var text && (_fluidExpected || text.EndsWith(')')) && Properties.RealFluidLibrary.IsCompoundName(text)) return WithLine(new StringLiteralNode(text), context);
+        return Visit(context.expression());
+    }
 
     public override AstNode VisitPresentArgSlot([NotNull] EesParser.PresentArgSlotContext context)
         => Visit(context.callArg());

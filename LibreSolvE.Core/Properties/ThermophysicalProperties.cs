@@ -112,7 +112,7 @@ public static class ThermophysicalProperties
         if (given.Length <= 2 && IncompressibleLibrary.TryGet(given, out var abbreviated, out _) && abbreviated.IsSolution) return "brine";       // PG is EES's brine, PropyleneGlycol the pure fluid
         if (!RealFluidLibrary.TryGet(fluid, out _) && IncompressibleLibrary.TryGet(fluid, out var liquid, out _)) return liquid.IsSolution ? "brine" : "incompressible";
         if (SolidData.ContainsKey(fluid)) return "incompressible";
-        if (RealFluidLibrary.TryGet(fluid, out _)) return "real";
+        if (RealFluidLibrary.TryGet(fluid, out _) || UserFluids.TryGet(fluid, out _)) return "real";
         return fluid is "NH3H2O" or "LIBRH2O" ? "mixture" : IdealGas.TryGet(fluid, out _) ? "ideal" : throw UnknownFluid(fluidName);
     }
 
@@ -128,12 +128,12 @@ public static class ThermophysicalProperties
         if (fluid == "AIRH2O") return "moist air";
         if (IncompressibleLibrary.TryGet(fluid, out _, out _) && !RealFluidLibrary.TryGet(fluid, out _)) return "incompressible liquid";
         if (SolidData.TryGetValue(fluid, out var s)) return s.IsLiquid ? "incompressible liquid" : "incompressible solid";
-        if (!RealFluidLibrary.TryGet(fluid, out _) && IdealGas.TryGet(fluid, out var gas))
+        if (!IsReal(fluid) && IdealGas.TryGet(fluid, out var gas))
             return gas.Name.Contains('(') ? "condensed phase (NASA CEA)" : "ideal gas";
 
         var si = ConvertInputsToSI(fluid, namedInputs, units);
         var state = SolveFluidState(fluid, si);
-        if (!RealFluidLibrary.TryGet(fluid, out _)) return "ideal gas";
+        if (!IsReal(fluid)) return "ideal gas";
         if (state.Quality is >= 0 and <= 1) return "saturated";
         return state.T >= GetTCrit(fluid) ? "supercritical" : state.Quality < 0 || state.P > GetPCrit(fluid) ? "liquid" : "superheated";
     }
@@ -192,7 +192,7 @@ public static class ThermophysicalProperties
         bool isReal = RealFluidLibrary.TryGet(fluid, out var real);
         double sigma = isReal && real.HasSurfaceTension ? real.SurfaceTension(st.T) : 0;
         var (beta, _, muJt) = Derivatives(fluid, st);
-        string cat = fluid == "WATER" ? "Water / Steam (IAPWS-95)" : isReal ? "Real fluid (Helmholtz equation of state)" : "Ideal gas (NASA Glenn)";
+        string cat = fluid == "WATER" ? "Water / Steam (IAPWS-95)" : isReal ? "Real fluid (Helmholtz equation of state)" : UserFluids.TryGet(fluid, out _) ? "Real fluid (Martin-Hou equation, user file)" : "Ideal gas (NASA Glenn)";
 
         return new PropertySnapshot(
             fluidName, cat, ClassifyPhase(fluid, st),
@@ -222,7 +222,7 @@ public static class ThermophysicalProperties
     {
         if (tables?.Fallback == null || inputs.ContainsKey("C") || inputs.Keys.Any(k => !k.Equals("T", StringComparison.OrdinalIgnoreCase) && !k.Equals("P", StringComparison.OrdinalIgnoreCase))) return null;
         string fluid = CanonicalFluid(fluidName ?? "");
-        if (fluid is "AIRH2O" or "NH3H2O" or "LIBRH2O" || RealFluidLibrary.TryGet(fluid, out _)) return null;
+        if (fluid is "AIRH2O" or "NH3H2O" or "LIBRH2O" || IsReal(fluid)) return null;
         if (IncompressibleTables.Find(fluidName!, tables) is not { } table) return null;
         string prop = propertyName.Trim().ToUpperInvariant() switch { "SPECHEAT" => "CP", "HHV" => "HIGHERHEATINGVALUE", "LHV" => "LOWERHEATINGVALUE", "ELECTRICAL_RESISTIVITY" => "ELECTRICALRESISTIVITY", var p => p };
         if (IncompressibleTables.Evaluate(prop, table, inputs.TryGetValue("T", out double t) ? ToKelvin(t, units) : null, inputs.TryGetValue("P", out double pressure) ? ToPa(pressure, units) : null) is not { } si) return null;
@@ -296,12 +296,12 @@ public static class ThermophysicalProperties
         if (prop == "MOLARMASS") return mm;
         if (prop == "T_CRIT") return FromKelvin(GetTCrit(fluid), units);
         if (prop == "P_CRIT") return FromPa(GetPCrit(fluid), units);
-        if (prop == "V_CRIT") return FromM3PerKg(1 / (Constants(fluid).RhoC * Constants(fluid).MolarMass), units, mm);
+        if (prop == "V_CRIT") return FromM3PerKg(UserFluids.TryGet(fluid, out var u) ? u.Vc : 1 / (Constants(fluid).RhoC * Constants(fluid).MolarMass), units, mm);
         if (prop == "T_TRIPLE") return FromKelvin(GetTTriple(fluid), units);
         if (prop == "P_TRIPLE") return FromPa(Constants(fluid).PTriple, units);
-        if (prop is "T_NBP" or "NORMALBOILINGPT") return FromKelvin(Constants(fluid).SaturationTemperature(101325), units);
+        if (prop is "T_NBP" or "NORMALBOILINGPT") return FromKelvin(SaturationT(fluid, 101325), units);
         if (prop == "FREEZINGPT") return FromKelvin(GetTTriple(fluid), units);
-        if (prop == "ACENTRICFACTOR") return Constants(fluid).Acentric;
+        if (prop == "ACENTRICFACTOR") return UserFluids.TryGet(fluid, out var user) ? user.Acentric : Constants(fluid).Acentric;
         if (prop == "ENTHALPY_FUSION") return FromJPerKg(GetEnthalpyFusionSI(fluid), units, mm);
         bool asGas = fluid.Contains(',') || rawFluidTrim.EndsWith("_ig", StringComparison.OrdinalIgnoreCase);
         if (prop == "ENTHALPY_FORMATION") return FromJPerKg(GetEnthalpyFormationSI(fluid, asGas), units, mm);
@@ -342,7 +342,8 @@ public static class ThermophysicalProperties
         if (prop == "ENTHALPY_VAPORIZATION")
         {
             double t = si.TryGetValue("T", out double tv) ? tv : SaturationT(fluid, si["P"]);
-            return FromJPerKg(Constants(fluid).FromTX(t, 1).H - Constants(fluid).FromTX(t, 0).H, units, mm);
+            FluidState Saturated(double x) => UserFluids.TryGet(fluid, out var own) ? own.Solve(new Dictionary<string, double> { ["T"] = t, ["X"] = x }) : Constants(fluid).FromTX(t, x);
+            return FromJPerKg(Saturated(1).H - Saturated(0).H, units, mm);
         }
         if (prop == "SURFACETENSION")
         {
@@ -410,6 +411,7 @@ public static class ThermophysicalProperties
     /// <summary>Viscosity (Pa·s) and thermal conductivity (W/m-K) of a state.</summary>
     private static (double Viscosity, double Conductivity) TransportOf(string fluid, in FluidState st)
         => RealFluidLibrary.TryGet(fluid, out var real) ? real.TransportOf(st)     // callers disclose estimates with NoteTransport
+            : UserFluids.TryGet(fluid, out var user) ? (user.Transport(st, viscosity: true), user.Transport(st, viscosity: false))
             : IdealGas.TryGet(fluid, out var gas) ? gas.TransportAt(st.T) : throw UnknownFluid(fluid);
 
     /// <summary>Tells the user when a transport property comes from corresponding states instead of a fitted correlation.</summary>
@@ -462,9 +464,12 @@ public static class ThermophysicalProperties
         return si;
     }
 
+    /// <summary>True for a fluid with a liquid and a vapour, from the library or from a file of the user.</summary>
+    private static bool IsReal(string fluid) => RealFluidLibrary.TryGet(fluid, out _) || UserFluids.TryGet(fluid, out _);
+
     private static string ClassifyPhase(string fluid, FluidState st)
     {
-        if (!RealFluidLibrary.TryGet(fluid, out _)) return "ideal gas";
+        if (!IsReal(fluid)) return "ideal gas";
         if (st.Quality >= 0.0 && st.Quality <= 1.0) return $"saturated (x={st.Quality:F3})";
         double tc = GetTCrit(fluid), pc = GetPCrit(fluid);
         if (st.T >= tc && st.P >= pc) return "supercritical";
@@ -538,6 +543,7 @@ public static class ThermophysicalProperties
     {
         if (!RealFluidLibrary.TryGet(fluid, out var real))
         {
+            if (UserFluids.TryGet(fluid, out var user)) return user.Solve(si);
             if (IdealGas.TryGet(fluid, out var gas)) return gas.Solve(si);
             throw UnknownFluid(fluid);
         }
@@ -586,7 +592,7 @@ public static class ThermophysicalProperties
     }
 
     private static ArgumentException UnknownFluid(string fluid)
-        => new($"Unknown fluid '{fluid}'. Use `lse info fluids` or `lse info nasa` to list supported substances.");
+        => new(UserFluids.Failure(fluid) ?? $"Unknown fluid '{fluid}'. Use `lse info fluids` or `lse info nasa` to list supported substances.");
 
     private static double Bisect(double a, double b, Func<double, double> f)
     {
@@ -636,10 +642,10 @@ public static class ThermophysicalProperties
     }
 
     internal static double SaturationP(string fluid, double T)
-        => RealFluidLibrary.TryGet(fluid, out var f) ? f.Saturate(T).PVapor : throw NoDome(fluid);
+        => RealFluidLibrary.TryGet(fluid, out var f) ? f.Saturate(T).PVapor : UserFluids.TryGet(fluid, out var u) ? u.PressureOfSaturation(T) : throw NoDome(fluid);
 
     internal static double SaturationT(string fluid, double P)
-        => RealFluidLibrary.TryGet(fluid, out var f) ? f.SaturationTemperature(P) : throw NoDome(fluid);
+        => RealFluidLibrary.TryGet(fluid, out var f) ? f.SaturationTemperature(P) : UserFluids.TryGet(fluid, out var u) ? u.TemperatureOfSaturation(P) : throw NoDome(fluid);
 
     private static ArgumentException NoDome(string fluid) => new($"'{fluid}' has no vapor-liquid saturation curve.");
 
@@ -649,6 +655,7 @@ public static class ThermophysicalProperties
         if (fluid is "NH3H2O" or "AMMONIAWATER") return 17.52;
         if (fluid is "LIBRH2O" or "LIBR") return 50.0;
         if (RealFluidLibrary.TryGet(fluid, out var real)) return real.MolarMass * 1000;
+        if (UserFluids.TryGet(fluid, out var user)) return user.MolarMass;
         if (SolidData.TryGetValue(fluid, out var solid)) return solid.MolarMass;
         return IdealGas.TryGet(fluid == "AIRH2O" ? "AIR" : fluid, out var gas) ? gas.MolarMass : throw UnknownFluid(fluid);
     }
@@ -661,8 +668,8 @@ public static class ThermophysicalProperties
         throw new ArgumentException($"No critical or triple-point data for '{fluid}'.");
     }
 
-    internal static double GetTCrit(string fluid) => Constants(fluid).Tc;
-    internal static double GetPCrit(string fluid) => Constants(fluid).Pc;
+    internal static double GetTCrit(string fluid) => UserFluids.TryGet(fluid, out var u) ? u.Tc : Constants(fluid).Tc;
+    internal static double GetPCrit(string fluid) => UserFluids.TryGet(fluid, out var u) ? u.Pc : Constants(fluid).Pc;
     internal static double GetTTriple(string fluid) => Constants(fluid).TTriple;
 
     /// <summary>The internal key of a fluid name, as the other members here expect it.</summary>
@@ -756,8 +763,19 @@ public static class ThermophysicalProperties
     }
 
     private static double SurfaceTensionSI(string fluid, double T)
-        => RealFluidLibrary.TryGet(fluid, out var f) && f.HasSurfaceTension ? f.SurfaceTension(T)
-            : throw new ArgumentException($"No surface tension data for '{fluid}'.");
+    {
+        if (!IsReal(fluid)) throw new ArgumentException($"No surface tension data for '{fluid}'.");
+        if (RealFluidLibrary.TryGet(fluid == "ORTHOHYDROGEN" ? "HYDROGEN" : fluid, out var f) && f.HasSurfaceTension) return f.SurfaceTension(T);
+        PropertyNotes.Add($"{fluid}: the surface tension is an estimate by corresponding states (Brock and Bird); no measured data are available.");
+        return EstimatedSurfaceTension(GetTCrit(fluid), GetPCrit(fluid), SaturationT(fluid, 101325), T);
+    }
+
+    /// <summary>Brock and Bird (A.I.Ch.E. Journal 1:174, 1955) with Miller's relation for the critical parameter; N/m.</summary>
+    internal static double EstimatedSurfaceTension(double tc, double pc, double boiling, double t)
+    {
+        double bar = pc / 1e5, br = boiling / tc, q = 0.1196 * (1 + br * Math.Log(bar / 1.01325) / (1 - br)) - 0.279;
+        return t >= tc ? 0 : 1e-3 * Math.Pow(bar, 2.0 / 3) * Math.Cbrt(tc) * q * Math.Pow(1 - t / tc, 11.0 / 9);
+    }
 
     /// <summary>Volumetric expansion coefficient, isothermal compressibility and Joule-Thomson coefficient (SI).</summary>
     private static (double Beta, double Kappa, double JouleThomson) Derivatives(string fluid, in FluidState st)
@@ -769,6 +787,14 @@ public static class ThermophysicalProperties
             var q = real.At(st.T, 1 / (st.V * real.MolarMass));
             beta = q.DpDt / (q.Rho * q.DpDrho);
             kappa = 1 / (q.Rho * q.DpDrho);
+        }
+        else if (UserFluids.TryGet(fluid, out var user))
+        {
+            if (st.Quality is >= 0 and <= 1) return (double.NaN, double.NaN, double.NaN);
+            double dt = 1e-4 * st.T, dp = 1e-4 * st.P;
+            double V(double t, double p) => user.Solve(new Dictionary<string, double> { ["T"] = t, ["P"] = p }).V;
+            beta = (V(st.T + dt, st.P) - V(st.T - dt, st.P)) / (2 * dt * st.V);
+            kappa = -(V(st.T, st.P + dp) - V(st.T, st.P - dp)) / (2 * dp * st.V);
         }
         return (beta, kappa, (st.T * st.V * beta - st.V) / st.Cp);
     }

@@ -29,7 +29,8 @@ internal static class RealFluidLibrary
     {
         ["STEAM"] = "WATER", ["STEAM_IAPWS"] = "WATER", ["STEAM_NBS"] = "WATER", ["CARBONDIOXIDE_HA"] = "CARBONDIOXIDE",
         ["AMMONIA_MH"] = "AMMONIA", ["PROPANE_MH"] = "NPROPANE", ["R1234ZE"] = "R1234ZE(E)", ["R1233ZD"] = "R1233ZD(E)", ["R143M"] = "HFE143M",
-        ["DEUTERIUMOXIDE"] = "HEAVYWATER", ["ISOBUTENE"] = "ISOBUTENE", ["BUTENE"] = "1BUTENE", ["PROPENE"] = "PROPYLENE", ["R1224YD(Z)"] = "R1224YDZ"
+        ["DEUTERIUMOXIDE"] = "HEAVYWATER", ["ISOBUTENE"] = "ISOBUTENE", ["BUTENE"] = "1BUTENE", ["PROPENE"] = "PROPYLENE", ["R1224YD(Z)"] = "R1224YDZ",
+        ["HFO1336MZZ(Z)"] = "R1336MZZ(Z)", ["HFO1336MZZ(E)"] = "R1336MZZ(E)", ["R717_MH"] = "AMMONIA"
     };
 
     private static readonly FluidReference IdealAt25C = new(FluidReference.Kind.IdealGas, 298.15, 101.325);
@@ -66,17 +67,21 @@ internal static class RealFluidLibrary
     static RealFluidLibrary()
     {
         var asm = Assembly.GetExecutingAssembly();
-        string resource = asm.GetManifestResourceNames().Single(n => n.EndsWith("helmholtz_fluids.json.gz", StringComparison.Ordinal));
-        using var gz = new GZipStream(asm.GetManifestResourceStream(resource)!, CompressionMode.Decompress);
-        var root = JsonDocument.Parse(gz).RootElement;
+        JsonElement.ArrayEnumerator Read(string file)
+        {
+            string resource = asm.GetManifestResourceNames().Single(n => n.EndsWith(file, StringComparison.Ordinal));
+            using var gz = new GZipStream(asm.GetManifestResourceStream(resource)!, CompressionMode.Decompress);
+            return JsonDocument.Parse(gz).RootElement.GetProperty("fluids").EnumerateArray();
+        }
+        var fluids = Read("helmholtz_fluids.json.gz").Concat(Read("refrigerant_blends.json.gz")).ToList();
         var names = new List<string>();
-        foreach (var e in root.GetProperty("fluids").EnumerateArray())
+        foreach (var e in fluids)
         {
             string name = e.GetProperty("name").GetString()!, key = KeyFromName(name);
             names.Add(name == "Air" ? "Air_ha" : name);
             ByKey[key] = new(() => new RealFluid(e, DefaultReferences.GetValueOrDefault(key)));
         }
-        foreach (var e in root.GetProperty("fluids").EnumerateArray())
+        foreach (var e in fluids)
         {
             string key = KeyFromName(e.GetProperty("name").GetString()!);
             KeyByFormula.TryAdd(key == "AIR_HA" ? "AIR" : key, key);
@@ -103,6 +108,9 @@ internal static class RealFluidLibrary
 
     private static string Normalize(string name)
         => name.Trim().Trim('\'', '"').ToUpperInvariant().Replace("-", "").Replace(" ", "");
+
+    /// <summary>True for a name that reads like arithmetic or a function call unless it is known as a fluid: n-Octane, cis-2-Butene, R1234ze(E).</summary>
+    public static bool IsCompoundName(string text) => text.AsSpan().IndexOfAny('-', '(') > 0 && char.IsAsciiLetterOrDigit(text[0]) && Key(text) != null;
 
     /// <summary>The library key for a fluid name, or null when it has no equation of state (ideal gases included).</summary>
     public static string? Key(string name)
