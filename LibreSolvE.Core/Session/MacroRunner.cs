@@ -296,7 +296,6 @@ public sealed partial class MacroRunner
                 string? file = line.Trim().Length > 4 ? FileName(line, "SAVE") : null;
                 NeedPermission(file == null ? _session.ModelPath : ModelFiles.Resolve(file, _session.Folder));
                 _session.Save(file);
-                Skip("tables and plots changed by a macro are not kept in the saved file; the equations and variable information are");
                 break;
             }
             case "SAVESOLUTION": _session.SaveSolution(Scope.Text(c.Need(0, "the name of a file")), c.Has("A")); break;
@@ -659,7 +658,7 @@ public sealed partial class MacroRunner
         var (first, last) = c.Take("Rows") is { } rows ? Scope.Range(rows) : (1, table.Rows.Count);
         int Code(string key, int otherwise) => c.Take(key) is { } word ? Scope.Integer(word) : otherwise;
         int symbol = Code("Symbol", 0);
-        var curve = new EesPlotCurve { XName = x, YName = y, Line = Code("Line", symbol > 0 ? 0 : 1), Symbol = symbol, SymbolSize = Code("SymbolSize", 8), Color = ColorOf(c.Take("Color")), OnRightAxis = c.TakeWord("Right") };
+        var curve = new EesPlotCurve { Source = table.Kind, TableName = table.Name, FirstRow = Math.Max(1, first), LastRow = Math.Min(last, table.Rows.Count), XName = x, YName = y, Line = Code("Line", symbol > 0 ? 0 : 1), Symbol = symbol, SymbolSize = Code("SymbolSize", 8), Color = ColorOf(c.Take("Color")), OnRightAxis = c.TakeWord("Right") };
         bool legend = c.TakeWord("Legend"), labels = c.TakeWord("PointLabels");
         var part = table.Rows.Skip(Math.Max(1, first) - 1).Take(last - Math.Max(1, first) + 1).ToList();
         double[] xs = part.Select(r => r[cx].Number).ToArray(), ys = part.Select(r => r[cy].Number).ToArray();
@@ -687,7 +686,11 @@ public sealed partial class MacroRunner
     {
         DataTable table = _session.Table(c.Take("Table") ?? throw new FormatException("NewContourPlot needs Table=."));
         string[] names = { "X", "Y", "Z" };
-        int[] at = names.Select(n => Column(table, c.Take(n) ?? throw new FormatException($"NewContourPlot needs {n}=."))).ToArray();
+        int[] at = names.Select(n =>
+        {
+            string column = c.Take(n) ?? throw new FormatException($"NewContourPlot needs {n}=.");
+            return Column(table, ModelScope.IsTextExpression(column) && !column.Contains('[') ? Scope.Text(column) : column);
+        }).ToArray();
         string type = c.Take("Type") ?? "Isometric";
         double? Number(string key) => c.Take(key) is { } word ? Scope.Number(word) : null;
         (double, double)? Limits(string axis) => Number(axis + "MIN") is { } low && Number(axis + "MAX") is { } high ? (low, high) : null;

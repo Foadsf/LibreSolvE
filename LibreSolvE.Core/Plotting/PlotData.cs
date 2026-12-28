@@ -25,6 +25,8 @@ public class PlotSeries
     public bool Smooth { get; set; }
     public bool OnRightAxis { get; set; }
     public bool OnTopAxis { get; set; }
+    /// <summary>The curve in an .EES file that this one was, or its settings in the terms of EES.</summary>
+    internal IO.EesPlotCurve? Curve { get; set; }
     public List<double>? XErrors { get; set; }
     public List<double>? YErrors { get; set; }
 }

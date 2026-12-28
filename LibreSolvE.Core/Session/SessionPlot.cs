@@ -8,6 +8,8 @@ public sealed class SessionPlot
 {
     public string Name { get; set; }
     public PlotData Data { get; private set; }
+    /// <summary>Which plot of the .EES file it is, from 0; -1 for a new one.</summary>
+    internal int FileIndex { get; init; } = -1;
     private readonly Func<PlotData> _make;
     private readonly List<Action<PlotData>> _changes = new();
 

@@ -814,7 +814,7 @@ internal static class Program
         var doc = EesBinaryCodec.ReadFile(args[0]);
         var res = LseEngine.Run(doc.EquationsText, new LseRunOptions { BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(args[0])) });
         doc.UnitSystem = res.UnitSystem;
-        if (res.Succeeded) doc.SetSolution(res.Store!);
+        if (res.Succeeded) doc.SetSolution(res.Store!, res.IntegralTable);
         else Console.Error.WriteLine($"Warning: exported without a solution, the model does not solve: {res.FailureMessage}");
         EesBinaryCodec.WriteFile(doc, outPath);
         Console.WriteLine($"Exported native EES file '{outPath}' ({new FileInfo(outPath).Length} bytes, {doc.Variables.Count} variables).");

@@ -197,7 +197,7 @@ public static partial class LseEngine
     private static ParametricTableResult PerRun(EesDocument doc, string path, EesParametricTable table, IEnumerable<string> outputs, LseRunOptions? options, Func<string, LseRunOptions, IEnumerable<KeyValuePair<string, double>>> analyse)
     {
         var (source, opts) = PrepareDocument(doc, path, options);
-        var result = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns) };
+        var result = new ParametricTableResult { TableName = table.Name, SweepVariable = string.Join(", ", table.InputColumns) };
         result.Columns.AddRange(table.InputColumns);
         result.Columns.AddRange(outputs.Where(o => !result.Columns.Contains(o, StringComparer.OrdinalIgnoreCase)).ToList());
         for (int r = 0; r < table.Rows.Count; r++)

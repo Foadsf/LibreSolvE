@@ -17,6 +17,12 @@ public sealed class EesPlotCurve
     public string YName { get; init; } = string.Empty;
     public string ZName { get; init; } = string.Empty;
     public EesPlotSource Source { get; init; }
+    /// <summary>Which of the tables of that kind, from 1.</summary>
+    public int TableNumber { get; init; } = 1;
+    /// <summary>For a curve that was made here: the name of its table.</summary>
+    internal string? TableName { get; init; }
+    /// <summary>The curve as it is in the file.</summary>
+    internal EesSections.Curve? Stored { get; init; }
     public int FirstRow { get; init; }
     public int LastRow { get; init; }
     /// <summary>"Automatic update": the curve follows its table.</summary>
@@ -53,6 +59,8 @@ public sealed class EesPlot
     public List<EesPlotCurve> Curves { get; } = new();
     public List<PlotText> Texts { get; } = new();
     public List<PlotShape> Shapes { get; } = new();
+
+    internal EesSections.Plot? Stored { get; init; }
 
     /// <summary>The colours of EES, in the order of its Color codes 0..15.</summary>
     public static readonly string[] Colors =
@@ -137,6 +145,7 @@ public sealed class EesPlot
         };
         return new PlotSeries
         {
+            Curve = curve,
             Name = curve.YName,
             XName = curve.XName,
             XValues = x.ToList(),
@@ -219,6 +228,37 @@ public static class EesPlotReader
         }
         return new List<EesPlot>();
     }
+
+    /// <summary>A plot from the records of a file that was read completely.</summary>
+    internal static EesPlot Decode(EesSections.Plot stored)
+    {
+        EesPlot plot = OfWindow(stored.Window, stored);
+        foreach (EesSections.Curve curve in stored.Curves)
+        {
+            var values = new double[curve.Points.Length / 10];
+            for (int i = 0; i < values.Length; i++) values[i] = EesTableContent.Number(curve.Points, i);
+            double[] first = values[..(values.Length / 2)], second = values[(values.Length / 2)..];
+            if (curve.Role == EesSections.CurveRole.Curve)
+            {
+                EesPlotCurve decoded = CurveOf(curve.Record, curve);
+                (decoded.RawX, decoded.RawY) = (first, second);
+                plot.Curves.Add(decoded);
+            }
+            else if (curve.Role == EesSections.CurveRole.ErrorBars) (plot.Curves[^1].XErrors, plot.Curves[^1].YErrors) = (first, second);
+        }
+        plot.Texts.AddRange(stored.Texts.Select(t => TextOf(t)));
+        plot.Shapes.AddRange(stored.Shapes.Select(s => ShapeOf(s.Record)).OfType<PlotShape>());
+        return plot;
+    }
+
+    private static EesPlot OfWindow(ReadOnlySpan<byte> window, EesSections.Plot? stored = null) => new()
+    {
+        Stored = stored,
+        Title = Text(window, 0x1BF, 255),
+        Frame = (I16(window, 0), I16(window, 2), I16(window, 4), I16(window, 6)),
+        NumberSize = Math.Clamp((int)I16(window, 0x2E), 8, 40),
+        IsThreeDimensional = window[0x155] != 0
+    };
 
     private sealed class Reader(byte[] data, int position)
     {
@@ -303,91 +343,87 @@ public static class EesPlotReader
                 _at += 4 + size;
             }
             ReadOnlySpan<byte> window = Take(WindowSize);
-            var plot = new EesPlot
-            {
-                Title = Text(window, 0x1BF, 255),
-                Frame = (I16(window, 0), I16(window, 2), I16(window, 4), I16(window, 6)),
-                NumberSize = Math.Clamp((int)I16(window, 0x2E), 8, 40),
-                IsThreeDimensional = window[0x155] != 0
-            };
+            EesPlot plot = OfWindow(window);
             if (plot.Frame.Right <= plot.Frame.Left || plot.Frame.Bottom <= plot.Frame.Top) throw new FormatException("A plot without a size.");
             plot.Curves.AddRange(curves);
             plot.Texts.AddRange(texts);
             plot.Shapes.AddRange(shapes);
             return plot;
         }
+    }
 
-        private static short I16(ReadOnlySpan<byte> record, int at) => BinaryPrimitives.ReadInt16LittleEndian(record[at..]);
+    private static short I16(ReadOnlySpan<byte> record, int at) => BinaryPrimitives.ReadInt16LittleEndian(record[at..]);
 
-        private static string Text(ReadOnlySpan<byte> record, int at, int longest)
+    private static string Text(ReadOnlySpan<byte> record, int at, int longest)
+    {
+        int length = Math.Min(record[at], longest);
+        return EesBinaryCodec.DecodeText(record.Slice(at + 1, Math.Min(length, record.Length - at - 1)));
+    }
+
+    internal static EesPlotCurve CurveOf(byte[] r, EesSections.Curve? stored = null)
+    {
+        int source = I16(r, 0x95);
+        double F(int at) => EesBinaryCodec.ReadFloat80(r, at);
+        PlotNumberFormat Format(int code) => code switch
         {
-            int length = Math.Min(record[at], longest);
-            return EesBinaryCodec.DecodeText(record.Slice(at + 1, Math.Min(length, record.Length - at - 1)));
-        }
-
-        private static EesPlotCurve CurveOf(byte[] r)
+            0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
+        };
+        return new EesPlotCurve
         {
-            int source = I16(r, 0x95);
-            double F(int at) => EesBinaryCodec.ReadFloat80(r, at);
-            PlotNumberFormat Format(int code) => code switch
-            {
-                0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
-            };
-            return new EesPlotCurve
-            {
-                X = new PlotAxis { Min = F(0x10), Max = F(0x24), Step = F(0xD4), IsLog = r[0x0C] != 0, Grid = r[0x0E] != 0, Decimals = r[0x9B], Format = Format(r[0x9F]), MinorTicks = r[0xA1] },
-                Y = new PlotAxis { Min = F(0x1A), Max = F(0x2E), Step = F(0xDE), IsLog = r[0x0D] != 0, Grid = r[0x0F] != 0, Decimals = r[0x9D], Format = Format(r[0xA0]), MinorTicks = r[0xA3] },
-                FirstRow = I16(r, 0x38),
-                LastRow = I16(r, 0x3A),
-                XName = Text(r, 0x44, 30),
-                YName = Text(r, 0x63, 30),
-                ZName = Text(r, 0x10C, 30),
-                Source = source is >= 1 and <= 4 ? (EesPlotSource)source : EesPlotSource.Fixed,
-                OnRightAxis = r[0x97] == 2,
-                OnTopAxis = r[0xD0] == 2,
-                SymbolSize = Math.Clamp((int)r[0xA5], 2, 40),
-                Banded = r[0xA7] == 0,
-                IsPieces = r[0xA7] == 0 && (r[0xA5] == 0 || r[0x10C] != 0),
-                Line = r[0xA9],
-                Symbol = r[0xAB],
-                Color = r[0xAD],
-                Smoothed = r[0xAF] != 0,
-                PolarOptions = r[0xB0],
-                FollowsTable = r[0xBD] != 0,
-                BarOffset = I16(r, 0xBE)
-            };
-        }
+            X = new PlotAxis { Min = F(0x10), Max = F(0x24), Step = F(0xD4), IsLog = r[0x0C] != 0, Grid = r[0x0E] != 0, Decimals = r[0x9B], Format = Format(r[0x9F]), MinorTicks = Math.Max(0, (int)(sbyte)r[0xA1]) },
+            Y = new PlotAxis { Min = F(0x1A), Max = F(0x2E), Step = F(0xDE), IsLog = r[0x0D] != 0, Grid = r[0x0F] != 0, Decimals = r[0x9D], Format = Format(r[0xA0]), MinorTicks = Math.Max(0, (int)(sbyte)r[0xA3]) },
+            Stored = stored,
+            TableNumber = Math.Max(1, EesSections.I(r, 0xB8)),
+            FirstRow = I16(r, 0x38),
+            LastRow = I16(r, 0x3A),
+            XName = Text(r, 0x44, 30),
+            YName = Text(r, 0x63, 30),
+            ZName = Text(r, 0x10C, 30),
+            Source = source is >= 1 and <= 4 ? (EesPlotSource)source : EesPlotSource.Fixed,
+            OnRightAxis = r[0x97] == 2,
+            OnTopAxis = r[0xD0] == 2,
+            SymbolSize = Math.Clamp((int)r[0xA5], 2, 40),
+            Banded = r[0xA7] == 0,
+            IsPieces = r[0xA7] == 0 && (r[0xA5] == 0 || r[0x10C] != 0),
+            Line = r[0xA9],
+            Symbol = r[0xAB],
+            Color = r[0xAD],
+            Smoothed = r[0xAF] != 0,
+            PolarOptions = r[0xB0],
+            FollowsTable = r[0xBD] != 0,
+            BarOffset = I16(r, 0xBE)
+        };
+    }
 
-        private static PlotText TextOf(ReadOnlySpan<byte> r)
+    internal static PlotText TextOf(ReadOnlySpan<byte> r)
+    {
+        string full = Text(r, 0x98, 255);
+        return new PlotText
         {
-            string full = Text(r, 0x98, 255);
-            return new PlotText
-            {
-                Text = full.Length > 0 ? full : Text(r, 0, 80),
-                Left = I16(r, 0x51), Top = I16(r, 0x53), Right = I16(r, 0x55), Bottom = I16(r, 0x57),
-                Curve = Math.Max(0, (int)I16(r, 0x65)),
-                Size = Math.Clamp((int)I16(r, 0x69), 6, 96),
-                Angle = r[0x75] switch { 1 => 90, 2 => r[0x76], _ => 0 },
-                Axis = r[0x84] <= 4 ? r[0x84] : 0,
-                Color = EesPlot.Colors[r[0x8A] & 15],
-                IsOpaque = r[0x6B] != 0
-            };
-        }
+            Text = full.Length > 0 ? full : Text(r, 0, 80),
+            Left = I16(r, 0x51), Top = I16(r, 0x53), Right = I16(r, 0x55), Bottom = I16(r, 0x57),
+            Curve = Math.Max(0, (int)I16(r, 0x65)),
+            Size = Math.Clamp((int)I16(r, 0x69), 6, 96),
+            Angle = r[0x75] switch { 1 => 90, 2 => r[0x76], _ => 0 },
+            Axis = r[0x84] <= 4 ? r[0x84] : 0,
+            Color = EesPlot.Colors[r[0x8A] & 15],
+            IsOpaque = r[0x6B] != 0
+        };
+    }
 
-        private static PlotShape? ShapeOf(ReadOnlySpan<byte> r)
+    internal static PlotShape? ShapeOf(ReadOnlySpan<byte> r)
+    {
+        PlotShapeKind kind;
+        switch (r[0])
         {
-            PlotShapeKind kind;
-            switch (r[0])
-            {
-                case 0: kind = r[53] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
-                case 1: kind = PlotShapeKind.Box; break;
-                case 2: kind = PlotShapeKind.Ellipse; break;
-                default: return null;
-            }
-            return new PlotShape(kind, I16(r, 5), I16(r, 7), I16(r, 9), I16(r, 11))
-            {
-                Fill = kind == PlotShapeKind.Ellipse ? $"#{r[0x12]:X2}{r[0x13]:X2}{r[0x14]:X2}" : null
-            };
+            case 0: kind = r[53] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
+            case 1: kind = PlotShapeKind.Box; break;
+            case 2: kind = PlotShapeKind.Ellipse; break;
+            default: return null;
         }
+        return new PlotShape(kind, I16(r, 5), I16(r, 7), I16(r, 9), I16(r, 11))
+        {
+            Fill = kind == PlotShapeKind.Ellipse ? $"#{r[0x12]:X2}{r[0x13]:X2}{r[0x14]:X2}" : null
+        };
     }
 }

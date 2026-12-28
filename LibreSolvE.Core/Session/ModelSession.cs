@@ -99,7 +99,7 @@ public sealed class ModelSession
         {
             int index = i;
             string title = Document.Plots[i].Title;
-            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", () => Document.CurrentPlots(Solution, TableResult)[index]));
+            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", () => Document.CurrentPlots(Solution, TableResult)[index]) { FileIndex = i });
         }
     }
 
@@ -566,15 +566,24 @@ public sealed class ModelSession
         Write(file, text.ToString(), false);
     }
 
+    /// <summary>Puts the solution, the tables and the plots as they are now in a document that is to be saved.</summary>
+    public void StoreIn(EesDocument document)
+    {
+        if (Solution is { Succeeded: true, Store: { } store }) document.SetSolution(store, Solution.IntegralTable);
+        document.SetLookupTables(Tables);
+        document.SetPlots(Plots.Select(p => new EesPlotState(p.FileIndex, p.Name, p.Data)));
+    }
+
     /// <summary>Saves the model itself.</summary>
     public string Save(string? file = null)
     {
         string path = file == null ? ModelPath : ModelFiles.Resolve(file, Folder);
         if (Path.GetExtension(path).ToLowerInvariant() is not (".ees" or ".eez" or ".lse" or ".txt")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' was not written: a model is saved as .ees, .eez, .lse or .txt.");
-        if (Solution is { Succeeded: true, Store: { } store }) Document.SetSolution(store);
+        StoreIn(Document);
         EesBinaryCodec.WriteFile(Document, path);
         ModelPath = path;
         Messages.Add($"Wrote {path}");
+        if (Document.SavingNote is { } note) Messages.Add(note);
         return path;
     }
 

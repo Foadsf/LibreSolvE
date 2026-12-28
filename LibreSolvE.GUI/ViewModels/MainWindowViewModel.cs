@@ -1568,7 +1568,9 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         var doc = EditedDocument();
         doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
-        if (_lastResult is { Succeeded: true, Store: not null }) doc.SetSolution(_lastResult.Store);
+        if (_session != null) _session.StoreIn(doc);
+        else doc.SetLookupTables(_activeLookupTables);
+        if (_lastResult is { Succeeded: true, Store: not null }) doc.SetSolution(_lastResult.Store, _lastResult.IntegralTable);
         return doc;
     }
 
@@ -1598,14 +1600,17 @@ public partial class MainWindowViewModel : ViewModelBase
     private static bool IsEesPath(string path) =>
         path.EndsWith(".ees", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".eez", StringComparison.OrdinalIgnoreCase);
 
+    private static string NoteOf(EesDocument saved) => saved.SavingNote == null ? "" : ". " + saved.SavingNote;
+
     private async Task SaveFileAsync()
     {
         // An EngineeringSuite .ris was converted on opening, so it cannot be written back.
         if (string.IsNullOrEmpty(_filePath) || _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase)) { await SaveFileAsAsync(); return; }
         if (IsEesPath(_filePath))
         {
-            EesBinaryCodec.WriteFile(BuildCurrentEesDocument(), _filePath);
-            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}";
+            var document = BuildCurrentEesDocument();
+            EesBinaryCodec.WriteFile(document, _filePath);
+            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}{NoteOf(document)}";
         }
         else
         {
@@ -1633,15 +1638,20 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             string? local = file.TryGetLocalPath();
             _filePath = local ?? file.Name;
+            string note = "";
             if (local != null && IsEesPath(local))
-                EesBinaryCodec.WriteFile(BuildCurrentEesDocument(), local);
+            {
+                var document = BuildCurrentEesDocument();
+                EesBinaryCodec.WriteFile(document, local);
+                note = NoteOf(document);
+            }
             else
             {
                 await using var s = await file.OpenWriteAsync();
                 using var w = new StreamWriter(s);
                 await w.WriteAsync(EquationsVM.EquationText);
             }
-            StatusText = $"Saved as: {Path.GetFileName(_filePath)}";
+            StatusText = $"Saved as: {Path.GetFileName(_filePath)}{note}";
             WindowTitle = $"{Path.GetFileName(_filePath)} - LibreSolvE";
             MarkSaved();
         }

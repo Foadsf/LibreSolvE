@@ -125,7 +125,7 @@ public static partial class ParametricTableSolver
         for (int r = end - 2; r >= first && !sequential; r--)
             if (!results[r]!.Succeeded && results[r + 1]!.Succeeded) Keep(r, SolveRun(r, results[r + 1]));
 
-        var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns), Notes = results.FirstOrDefault(r => r != null)?.Notes ?? Array.Empty<string>(), Runs = results };
+        var output = new ParametricTableResult { TableName = table.Name, SweepVariable = string.Join(", ", table.InputColumns), Notes = results.FirstOrDefault(r => r != null)?.Notes ?? Array.Empty<string>(), Runs = results };
         output.Columns.AddRange(table.Columns);
         for (int r = 0; r < runs; r++)
         {

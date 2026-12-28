@@ -386,6 +386,7 @@ internal sealed class WorkbenchWindow : Window
             if (Path.GetExtension(path).Length == 0) path += ".lse";
             if (File.Exists(path) && MessageBox.Query("Save As", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
         }
+        string? note = null;
         try
         {
             if (IsEesPath(path))
@@ -395,9 +396,11 @@ internal sealed class WorkbenchWindow : Window
                 if (_lastResult is { Succeeded: true, Store: not null } solved)
                 {
                     copy.UnitSystem = solved.UnitSystem;
-                    copy.SetSolution(solved.Store);
+                    copy.SetSolution(solved.Store, solved.IntegralTable);
                 }
+                _session?.StoreIn(copy);
                 EesBinaryCodec.WriteFile(copy, path);
+                note = copy.SavingNote;
             }
             else File.WriteAllText(path, Source);
         }
@@ -408,7 +411,7 @@ internal sealed class WorkbenchWindow : Window
         }
         _currentFile = path;
         _saved = Source;
-        Banner($"Saved {Path.GetFileName(path)}");
+        Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
     }
 

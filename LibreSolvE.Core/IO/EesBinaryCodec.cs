@@ -62,6 +62,8 @@ public sealed partial class EesVariableInfo
 /// <summary>A Parametric Table stored in a native .EES file. EES marks every cell as typed (an input) or computed.</summary>
 public sealed partial class EesParametricTable
 {
+    /// <summary>Which Parametric table of the .EES file it is, from 0; -1 for a new one.</summary>
+    internal int FileIndex { get; init; } = -1;
     public string Name { get; init; } = string.Empty;
     public List<string> Columns { get; } = new();
     /// <summary>Row-major cell values; NaN when empty or not numeric.</summary>
@@ -116,7 +118,41 @@ public sealed partial class EesDocument
 
     private List<EesPlot>? _plots;
     /// <summary>The plot windows saved in the file, read when they are first asked for.</summary>
-    public IReadOnlyList<EesPlot> Plots => _plots ??= RawPostVarTrailer == null ? new List<EesPlot>() : EesPlotReader.Read(RawPostVarTrailer, EndOfTables);
+    public IReadOnlyList<EesPlot> Plots => _plots ??= Sections != null ? Sections.Plots.ConvertAll(EesPlotReader.Decode) : RawPostVarTrailer == null ? new List<EesPlot>() : EesPlotReader.Read(RawPostVarTrailer, EndOfTables);
+    /// <summary>The plot windows to save instead of those in the file.</summary>
+    internal IReadOnlyList<EesPlotState>? PlotStates { get; private set; }
+
+    /// <summary>Everything after the variables; null for files older than EES 9.37 and for models that are not from an .EES file.</summary>
+    internal EesSections? Sections { get; set; }
+
+    /// <summary>The file is from before EES 9.37. It is changed in place as long as its tables and plots stay as they are; with other tables it becomes a file of today's layout, without its Diagram.</summary>
+    public bool IsOldLayout { get; internal set; }
+    /// <summary>What the last saving could not keep, for the user; null when everything was kept.</summary>
+    public string? SavingNote { get; private set; }
+    internal void NoteOnSaving(string? note) => SavingNote = note;
+
+    internal Session.DataTable? SolvedArrays { get; private set; }
+    internal Session.DataTable? SolvedIntegral { get; private set; }
+
+    /// <summary>The plots as they are now, for saving.</summary>
+    public void SetPlots(IEnumerable<EesPlotState> plots) => PlotStates = plots.ToList();
+
+    /// <summary>Takes over the tables and plots of another document.</summary>
+    internal void CopyContents(EesDocument from, bool withSolution = true)
+    {
+        ParametricTables.AddRange(from.ParametricTables);
+        SetLookupTables(from.EmbeddedLookupTables);
+        PlotStates = from.PlotStates;
+        if (withSolution) (SolvedArrays, SolvedIntegral) = (from.SolvedArrays, from.SolvedIntegral);
+    }
+
+    /// <summary>The Lookup tables as they are now, for saving and copying.</summary>
+    public void SetLookupTables(Analysis.LookupTableStore tables)
+    {
+        if (ReferenceEquals(tables, EmbeddedLookupTables)) return;
+        foreach (var gone in EmbeddedLookupTables.GetAllTables().ToList()) EmbeddedLookupTables.RemoveTable(gone.Name);
+        foreach (var table in tables.GetAllTables()) EmbeddedLookupTables.AddTable(table);
+    }
 
     /// <summary>
     /// Lossless preservation of original binary trailer sections (pre-variable metadata,
@@ -127,13 +163,14 @@ public sealed partial class EesDocument
     public byte[]? RawPreVarTrailer { get; set; }
     public byte[]? RawPostVarTrailer { get; set; }
 
-    /// <summary>An independent copy to edit and save, with the changes made to the Variable Info; it still saves by patching the original file.</summary>
-    /// <summary>A copy with its own equations and Variable Info. The Parametric Tables are shared: runs and macros fill them in.</summary>
+    /// <summary>A copy with its own equations and Variable Info. The tables are shared: runs and macros fill them in.</summary>
     public EesDocument CloneForEditing()
     {
         var copy = OriginalBytes != null ? EesBinaryCodec.ReadBinary(OriginalBytes) : new EesDocument { UnitSystem = UnitSystem.Copy() };
         copy.ParametricTables.Clear();
         copy.ParametricTables.AddRange(ParametricTables);
+        copy.SetLookupTables(EmbeddedLookupTables);
+        (copy.PlotStates, copy.SolvedArrays, copy.SolvedIntegral) = (PlotStates, SolvedArrays, SolvedIntegral);
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
         copy.EquationsText = EquationsText;
@@ -147,7 +184,8 @@ public sealed partial class EesDocument
     }
 
     /// <summary>Stores a solution in the Variable Info table, adding variables the file did not have yet.</summary>
-    public void SetSolution(VariableStore store)
+    /// <param name="integral">The Integral table of the solution.</param>
+    public void SetSolution(VariableStore store, IReadOnlyDictionary<string, List<double>>? integral = null)
     {
         var byName = Variables.GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         foreach (var name in store.GetAllVariableNames().OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
@@ -157,6 +195,8 @@ public sealed partial class EesDocument
             v.SolvedValue = store.GetVariable(name);
             if (string.IsNullOrWhiteSpace(v.Units)) v.Units = store.GetUnit(name);
         }
+        SolvedArrays = Session.DataTable.OfArrays(store);
+        if (integral is { Count: > 0 }) SolvedIntegral = Session.DataTable.OfIntegral(integral, store.GetUnit);
     }
 
     /// <summary>
@@ -253,6 +293,16 @@ public static partial class EesBinaryCodec
     private static readonly Regex TrailingEesMetaRegex = TrailingEesMetaRegexPattern();
 
     private const int HeaderSize = 20;
+    /// <summary>Where things are behind the equations. Before EES 9.37 no sizes were written, and a variable had fewer fields.</summary>
+    private sealed record Layout(int Stop, int Count, int Records, int RecordSize)
+    {
+        public static readonly Layout Current = new(0x24, 0x6C4, 0x6CA, 338), Old = new(0x20, 0x6BC, 0x6BE, 122);
+        public bool IsOld => RecordSize == Old.RecordSize;
+
+        public static Layout Of(ReadOnlySpan<byte> tail) =>
+            tail.Length > Old.Records && BitConverter.ToInt32(tail[0x20..]) != 0x1C && tail.Slice(0x46, NoLowerLimit.Length).SequenceEqual(NoLowerLimit) ? Old : Current;
+    }
+
     private const int TrailerVarCountOffset = 0x6C4;
     private const int TrailerRecSizeOffset = 0x6C6;
     private const int TrailerVarRecordsOffset = 0x6CA;
@@ -421,28 +471,30 @@ public static partial class EesBinaryCodec
             doc.UnitSystem = DecodeUnitSystem(data, trOff);
         }
 
+        Layout layout = Layout.Of(data.AsSpan(Math.Min(trOff, data.Length)));
+
         // 2. Stop Criteria (x87 float80 at +0x24 and +0x2E, uint16 MaxIter at +0x38)
         if (trLen >= 0x3A)
         {
-            double rtol = ReadFloat80(data, trOff + 0x24);
-            double ctol = ReadFloat80(data, trOff + 0x2E);
-            ushort maxIt = BitConverter.ToUInt16(data, trOff + 0x38);
+            double rtol = ReadFloat80(data, trOff + layout.Stop);
+            double ctol = ReadFloat80(data, trOff + layout.Stop + 10);
+            ushort maxIt = BitConverter.ToUInt16(data, trOff + layout.Stop + 20);
             if (double.IsFinite(rtol) && rtol > 1e-16 && rtol < 1.0) doc.ResidualTolerance = rtol;
             if (double.IsFinite(ctol) && ctol > 1e-16 && ctol < 1.0) doc.ChangeTolerance = ctol;
             if (maxIt >= 10) doc.MaxIterations = maxIt;
         }
 
         // 3. Variable Info Table (v9..v10.561: count @ +0x6C4, recSize == 338 @ +0x6C6, records @ +0x6CA)
-        if (trLen >= TrailerVarRecordsOffset)
+        if (trLen >= layout.Records)
         {
-            ushort varCount = BitConverter.ToUInt16(data, trOff + TrailerVarCountOffset);
-            uint recSize = BitConverter.ToUInt32(data, trOff + TrailerRecSizeOffset);
+            ushort varCount = BitConverter.ToUInt16(data, trOff + layout.Count);
+            uint recSize = layout.IsOld ? (uint)layout.RecordSize : BitConverter.ToUInt32(data, trOff + TrailerRecSizeOffset);
 
-            if (recSize == EesVarRecordSize &&
-                (long)TrailerVarRecordsOffset + (long)varCount * recSize <= trLen)
+            if (recSize == layout.RecordSize &&
+                (long)layout.Records + (long)varCount * recSize <= trLen)
             {
                 // Preserve pre-variable trailer bytes (0x3A..0x6C4) and post-variable trailer bytes (Lookup/Parametric/Diagram/Plots)
-                if (trLen >= TrailerVarCountOffset)
+                if (!layout.IsOld)
                 {
                     int preLen = TrailerVarCountOffset - 0x3A;
                     doc.RawPreVarTrailer = new byte[preLen];
@@ -450,7 +502,7 @@ public static partial class EesBinaryCodec
                 }
                 for (int i = 0; i < varCount; i++)
                 {
-                    int rBase = trOff + TrailerVarRecordsOffset + i * EesVarRecordSize;
+                    int rBase = trOff + layout.Records + i * layout.RecordSize;
                     string name = ReadShortString(data, rBase, 30);
                     if (string.IsNullOrWhiteSpace(name)) continue;
 
@@ -485,13 +537,17 @@ public static partial class EesBinaryCodec
                 }
 
                 // Now decode post-variable trailer AFTER doc.Variables is populated so Parametric Tables can resolve 1-based variable indices!
-                int postStart = trOff + TrailerVarRecordsOffset + varCount * EesVarRecordSize;
+                int postStart = trOff + layout.Records + varCount * layout.RecordSize;
                 if (postStart < data.Length)
                 {
                     int postLen = data.Length - postStart;
                     doc.RawPostVarTrailer = new byte[postLen];
                     Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
-                    doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
+                    bool HoldsText(int n) => n >= 1 && n <= varCount && ReadShortString(data, trOff + layout.Records + (n - 1) * layout.RecordSize, 30).EndsWith('$');
+                    doc.Sections = layout.IsOld ? EesSections.ReadOld(doc.RawPostVarTrailer, HoldsText) : EesSections.Read(doc.RawPostVarTrailer, HoldsText);
+                    doc.IsOldLayout = layout.IsOld;
+                    if (doc.Sections != null) EesTableContent.Read(doc.Sections, doc);
+                    else doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
                     TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults, doc.DiagramTextOptions);
                 }
             }
@@ -514,6 +570,17 @@ public static partial class EesBinaryCodec
     private static byte[] PatchOriginal(EesDocument doc, byte[] original)
     {
         var before = ReadBinary(original);
+        Layout layout = Layout.Of(original.AsSpan(HeaderSize + (int)BitConverter.ToUInt32(original, 16)));
+        doc.NoteOnSaving(null);
+        if (layout.IsOld && ContentsDiffer(doc, before))
+        {
+            doc.NoteOnSaving("This file was from before EES 9.37 and is now in the layout of today, without its Diagram window.");
+            var anew = new EesDocument { EquationsText = NormalizeLineEndings(doc.EquationsText ?? "") + doc.TrailingMetaComments, UnitSystem = doc.UnitSystem, ResidualTolerance = doc.ResidualTolerance, ChangeTolerance = doc.ChangeTolerance, MaxIterations = doc.MaxIterations };
+            anew.Variables.AddRange(doc.Variables);
+            anew.CopyContents(doc);
+            anew.Sections = before.Sections;
+            return BuildNew(anew, before);
+        }
         int oldEqLen = (int)BitConverter.ToUInt32(original, 16);
         byte[] payload;
         if (doc.EquationsText == before.EquationsText && doc.TrailingMetaComments == before.TrailingMetaComments)
@@ -530,11 +597,13 @@ public static partial class EesBinaryCodec
             EncodeUnitSystem(doc.UnitSystem, tail, 0);
         if (tail.Length >= 0x3A)
         {
-            if (doc.ResidualTolerance != before.ResidualTolerance) WriteFloat80(doc.ResidualTolerance, tail, 0x24);
-            if (doc.ChangeTolerance != before.ChangeTolerance) WriteFloat80(doc.ChangeTolerance, tail, 0x2E);
+            if (doc.ResidualTolerance != before.ResidualTolerance) WriteFloat80(doc.ResidualTolerance, tail, layout.Stop);
+            if (doc.ChangeTolerance != before.ChangeTolerance) WriteFloat80(doc.ChangeTolerance, tail, layout.Stop + 10);
             if (doc.MaxIterations != before.MaxIterations)
-                BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(tail, 0x38);
+                BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(tail, layout.Stop + 20);
         }
+
+        foreach (string name in TableVariables(doc)) doc.Variables.Add(new EesVariableInfo { Name = name });
 
         // Variable records keep their positions (tables refer to them by index); new ones go at the end.
         var added = new List<EesVariableInfo>();
@@ -543,23 +612,34 @@ public static partial class EesBinaryCodec
         {
             if (v.RecordIndex < 0) { added.Add(v); continue; }
             var o = oldByIndex[v.RecordIndex];
-            int r = TrailerVarRecordsOffset + v.RecordIndex * EesVarRecordSize;
-            if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
-            if (v.SolvedValue != o.SolvedValue) WriteFloat80(v.SolvedValue ?? -9999.0, tail, r + 31);
+            int r = layout.Records + v.RecordIndex * layout.RecordSize;
+            if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); if (!layout.IsOld) WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
+            if (v.SolvedValue != o.SolvedValue) WriteSolvedValue(v.SolvedValue, tail, r, twice: !layout.IsOld);
             if (v.GuessValue != o.GuessValue) WriteFloat80(v.GuessValue, tail, r + 41);
             if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
             if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
         }
-        if (added.Count > 0 && tail.Length >= TrailerVarRecordsOffset &&
-            BitConverter.ToUInt32(tail, TrailerRecSizeOffset) == EesVarRecordSize)
+        if (added.Count > 0 && tail.Length >= layout.Records &&
+            (layout.IsOld || BitConverter.ToUInt32(tail, TrailerRecSizeOffset) == EesVarRecordSize))
         {
-            int count = BitConverter.ToUInt16(tail, TrailerVarCountOffset);
-            int insertAt = TrailerVarRecordsOffset + count * EesVarRecordSize;
-            byte[] records = new byte[added.Count * EesVarRecordSize];
-            for (int i = 0; i < added.Count; i++) WriteVariableRecord(added[i], records, i * EesVarRecordSize);
-            BitConverter.GetBytes((ushort)(count + added.Count)).CopyTo(tail, TrailerVarCountOffset);
+            int count = BitConverter.ToUInt16(tail, layout.Count);
+            int insertAt = layout.Records + count * layout.RecordSize;
+            byte[] records = new byte[added.Count * layout.RecordSize];
+            for (int i = 0; i < added.Count; i++)
+            {
+                var record = new byte[EesVarRecordSize];
+                WriteVariableRecord(added[i], record, 0);
+                record.AsSpan(0, layout.RecordSize).CopyTo(records.AsSpan(i * layout.RecordSize)); // the old record is the first part of the new one
+            }
+            BitConverter.GetBytes((ushort)(count + added.Count)).CopyTo(tail, layout.Count);
             tail = tail[..insertAt].Concat(records).Concat(tail[insertAt..]).ToArray();
+        }
+        if (before.Sections is { } sections && !layout.IsOld)
+        {
+            int start = TrailerVarRecordsOffset + BitConverter.ToUInt16(tail, TrailerVarCountOffset) * EesVarRecordSize;
+            WriteContents(sections, doc, before, IndexOfVariables(tail));
+            tail = tail[..start].Concat(sections.Write()).ToArray();
         }
 
         byte[] result = new byte[HeaderSize + payload.Length + tail.Length];
@@ -568,6 +648,31 @@ public static partial class EesBinaryCodec
         payload.CopyTo(result, HeaderSize);
         tail.CopyTo(result, HeaderSize + payload.Length);
         return result;
+    }
+
+    /// <summary>Variables that only a Parametric table names; its columns refer to the variables of the file.</summary>
+    private static List<string> TableVariables(EesDocument doc) => doc.ParametricTables.SelectMany(t => t.Columns)
+        .Concat((doc.PlotStates ?? Array.Empty<EesPlotState>()).SelectMany(p => p.Data.Series).Where(s => s.Curve is { Stored: null, Source: EesPlotSource.Parametric }).SelectMany(s => new[] { s.XName, s.Name }))
+        .Distinct(StringComparer.OrdinalIgnoreCase).Except(doc.Variables.Select(v => v.Name), StringComparer.OrdinalIgnoreCase).Where(n => n.Length is > 0 and <= 30).ToList();
+
+    private static Func<string, ushort> IndexOfVariables(byte[] tail)
+    {
+        var numbers = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < BitConverter.ToUInt16(tail, TrailerVarCountOffset); i++) numbers.TryAdd(ReadShortString(tail, TrailerVarRecordsOffset + i * EesVarRecordSize, 30), (ushort)(i + 1));
+        return name => numbers.TryGetValue(name, out ushort number) ? number : throw new InvalidOperationException($"'{name}' cannot be a variable of an .EES file, so the table with this column was not saved.");
+    }
+
+    private static void WriteContents(EesSections sections, EesDocument doc, EesDocument before, Func<string, ushort> indexOf)
+    {
+        var numbers = EesTableContent.Write(sections, doc, before, indexOf);
+        if (doc.PlotStates != null) EesPlotContent.Write(sections, doc.PlotStates, numbers, indexOf);
+    }
+
+    /// <summary>The value is in a record twice.</summary>
+    private static void WriteSolvedValue(double? value, byte[] buf, int record, bool twice = true)
+    {
+        WriteFloat80(value ?? -9999.0, buf, record + 0x1F);
+        if (twice) buf.AsSpan(record + 0x1F, 10).CopyTo(buf.AsSpan(record + 0xC4));
     }
 
     private static void WriteLowerBound(double? value, byte[] buf, int offset)
@@ -583,15 +688,22 @@ public static partial class EesBinaryCodec
     private static void WriteVariableRecord(EesVariableInfo v, byte[] buf, int r)
     {
         WriteShortString(v.Name, buf, r, 30);
-        WriteFloat80(v.SolvedValue ?? -9999.0, buf, r + 31);
+        WriteSolvedValue(v.SolvedValue, buf, r);
         WriteFloat80(v.GuessValue, buf, r + 41);
         WriteLowerBound(v.LowerBound, buf, r + 51);
         WriteUpperBound(v.UpperBound, buf, r + 61);
         WriteShortString(v.Units, buf, r + 77, 44);
         WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, r + 122, 30);
+        // Display: automatic format with 3 figures, shown.
+        buf[r + 0x4A] = buf[r + 0x4B] = 3;
+        buf[r + 0x74] = 2; buf[r + 0x75] = 0x80;
+        buf[r + 0x78] = 1;
+        buf[r + 0xBD] = 8; buf[r + 0xBE] = 0x80;
+        for (int i = 0; i < 4; i++) EesTableContent.Blank.CopyTo(buf, r + 0x12A + 10 * i);
     }
 
-    private static byte[] BuildNew(EesDocument doc)
+    /// <param name="before">The old file that <paramref name="doc"/> was, with the sections that it had.</param>
+    private static byte[] BuildNew(EesDocument doc, EesDocument? before = null)
     {
         string ver = string.IsNullOrWhiteSpace(doc.VersionTag)
             ? (doc.ComplexMode ? "C10.561" : "X10.561")
@@ -601,8 +713,8 @@ public static partial class EesBinaryCodec
         string eqNorm = (doc.EquationsText ?? string.Empty).Replace("\r\n", "\n").Replace("\n", "\r\n");
         byte[] eqBytes = EncodeCp1252(eqNorm);
 
-        int postLen = doc.RawPostVarTrailer?.Length ?? 16;
-        int trailerLen = TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize + postLen;
+        foreach (string name in TableVariables(doc)) doc.Variables.Add(new EesVariableInfo { Name = name });
+        int trailerLen = TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize;
         byte[] buf = new byte[HeaderSize + eqBytes.Length + trailerLen];
 
         // 16-byte header + eqLen
@@ -626,6 +738,20 @@ public static partial class EesBinaryCodec
         WriteFloat80(doc.ResidualTolerance > 0 ? doc.ResidualTolerance : 1e-6, buf, tr + 0x24);
         WriteFloat80(doc.ChangeTolerance > 0 ? doc.ChangeTolerance : 1e-9, buf, tr + 0x2E);
         BitConverter.GetBytes((ushort)Math.Clamp(doc.MaxIterations, 10, 65000)).CopyTo(buf, tr + 0x38);
+        BitConverter.GetBytes(0x1C).CopyTo(buf, tr + 0x20);
+        buf[tr + 0x3A] = 12;
+        BitConverter.GetBytes(3600).CopyTo(buf, tr + 0x3C); // seconds
+
+        // Default variable information for each first letter
+        BitConverter.GetBytes(0x680).CopyTo(buf, tr + 0x40);
+        for (int i = 0; i < 26; i++)
+        {
+            int letter = tr + 0x44 + i * 0x40;
+            WriteFloat80(1, buf, letter);
+            WriteEesNegInfSentinel(buf, letter + 0x0A);
+            WriteEesPosInfSentinel(buf, letter + 0x14);
+            buf[letter + 0x1E] = buf[letter + 0x1F] = 3;
+        }
 
         // Preserve original pre-variable trailer bytes (display/font/window state) if present
         if (doc.RawPreVarTrailer != null && doc.RawPreVarTrailer.Length == TrailerVarCountOffset - 0x3A)
@@ -640,11 +766,30 @@ public static partial class EesBinaryCodec
             WriteVariableRecord(doc.Variables[i], buf, tr + TrailerVarRecordsOffset + i * EesVarRecordSize);
         }
 
-        // Preserve original post-variable trailer bytes (Lookup/Parametric tables, Diagram & Plots) losslessly
-        if (doc.RawPostVarTrailer != null && doc.RawPostVarTrailer.Length > 0)
-            Buffer.BlockCopy(doc.RawPostVarTrailer, 0, buf, tr + TrailerVarRecordsOffset + doc.Variables.Count * EesVarRecordSize, doc.RawPostVarTrailer.Length);
+        byte[] contents;
+        if (doc.RawPostVarTrailer is { Length: > 0 } raw) contents = raw;
+        else
+        {
+            EesSections sections = before?.Sections ?? EesSections.New();
+            WriteContents(sections, doc, before ?? new EesDocument(), IndexOfVariables(buf[tr..]));
+            contents = sections.Write();
+        }
+        return buf.Concat(contents).ToArray();
+    }
 
-        return buf;
+    /// <summary>Whether tables or plots were changed, added or removed. That points of a plot follow the solution does not count.</summary>
+    private static bool ContentsDiffer(EesDocument doc, EesDocument before)
+    {
+        if (before.Sections is not { } was) return false;
+        var numbers = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
+        ushort Number(string name) => numbers.TryGetValue(name, out ushort n) ? n : numbers[name] = (ushort)(60000 + numbers.Count);
+        var tables = new EesDocument();
+        tables.CopyContents(doc, withSolution: false);
+        byte[] first = was.Write();
+        var sections = new EesSections { Tables = was.Tables.Select(t => new EesSections.TableGroup { HasSettings = t.HasSettings, Active = t.Active, Tables = t.Tables.ToList() }).ToArray(), AfterTables = was.AfterTables, Plots = was.Plots, Settings = was.Settings, WindowSize = was.WindowSize, Windows = was.Windows, AfterWindows = was.AfterWindows, DiagramTexts = was.DiagramTexts, DiagramStrings = was.DiagramStrings, DiagramShapes = was.DiagramShapes, Rest = was.Rest };
+        EesTableContent.Write(sections, tables, before, Number);
+        if (!sections.Write().AsSpan().SequenceEqual(first)) return true;
+        return doc.PlotStates is { } plots && (plots.Count != before.Plots.Count || plots.Any(p => p.FileIndex < 0));
     }
 
     /// <summary>
@@ -862,11 +1007,12 @@ public static partial class EesBinaryCodec
         BitConverter.GetBytes(signExp).CopyTo(buf, offset + 8);
     }
 
+    private static readonly byte[] NoLowerLimit = { 0x4F, 0x70, 0x44, 0x98, 0xE9, 0x68, 0xC8, 0xA7, 0xE3, 0xF3 };
+
     private static void WriteEesNegInfSentinel(byte[] buf, int offset)
     {
         // Exact EES -1e4000 lower-bound sentinel recovered from fn_8875fc & guesses.EES
-        byte[] s = { 0x4F, 0x70, 0x44, 0x98, 0xE9, 0x68, 0xC8, 0xA7, 0xE3, 0xF3 };
-        Buffer.BlockCopy(s, 0, buf, offset, 10);
+        NoLowerLimit.CopyTo(buf, offset);
     }
 
     private static void WriteEesPosInfSentinel(byte[] buf, int offset)
@@ -912,11 +1058,13 @@ public static partial class EesBinaryCodec
             : (byte)(u.PressureUnit.Equals("atm", StringComparison.OrdinalIgnoreCase) ? 1 : 0);
         buf[trOff + 4] = (byte)(u.TrigInDegrees ? 0 : 1);
         buf[trOff + 5] = (byte)(u.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+        // What EES multiplies angles by.
+        if (trOff + 16 <= buf.Length) WriteFloat80(u.TrigInDegrees ? Math.PI / 180 : 1, buf, trOff + 6);
     }
 
     internal static string DecodeText(ReadOnlySpan<byte> text) => DecodeCp1252(text.ToArray(), 0, text.Length).TrimEnd('\0');
 
-    private static string ReadShortString(byte[] data, int offset, int maxLen)
+    internal static string ReadShortString(byte[] data, int offset, int maxLen)
     {
         if (offset < 0 || offset >= data.Length) return string.Empty;
         int len = Math.Min(data[offset], Math.Min(maxLen, data.Length - offset - 1));
@@ -924,7 +1072,7 @@ public static partial class EesBinaryCodec
         return DecodeCp1252(data, offset + 1, len).TrimEnd('\0');
     }
 
-    private static void WriteShortString(string? s, byte[] buf, int offset, int maxLen)
+    internal static void WriteShortString(string? s, byte[] buf, int offset, int maxLen)
     {
         if (string.IsNullOrEmpty(s)) { buf[offset] = 0; return; }
         byte[] bytes = EncodeCp1252(s);
@@ -949,7 +1097,7 @@ public static partial class EesBinaryCodec
         return sb.ToString();
     }
 
-    private static byte[] EncodeCp1252(string text)
+    internal static byte[] EncodeCp1252(string text)
     {
         var bytes = new byte[text.Length];
         for (int i = 0; i < text.Length; i++)

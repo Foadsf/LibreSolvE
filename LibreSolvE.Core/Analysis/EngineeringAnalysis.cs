@@ -19,6 +19,10 @@ public sealed partial class LookupTable
     public string Name { get; }
     /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
     public bool IsParametric { get; init; }
+    /// <summary>Read from a file because an equation names it, so not a table of the model itself.</summary>
+    internal bool IsFromFile { get; set; }
+    /// <summary>Which Lookup table of the .EES file it is, from 0; -1 for a new one.</summary>
+    internal int FileIndex { get; init; } = -1;
     public List<string> Columns { get; } = new();
     /// <summary>The units of the columns, as far as they are known; can be shorter than <see cref="Columns"/>.</summary>
     public List<string> Units { get; } = new();
@@ -157,6 +161,7 @@ public sealed partial class LookupTableStore
         table = File.Exists(name) ? LoadFile(name) : Fallback?.Invoke(name)!;
         if (table != null)
         {
+            table.IsFromFile = true;
             _tables[name] = table;
             return true;
         }
@@ -906,6 +911,9 @@ public static partial class RisConverter
 public sealed partial class ParametricTableResult
 {
     public string SweepVariable { get; set; } = "";
+    /// <summary>The Parametric Table that was solved, if it has a name.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? TableName { get; set; }
     /// <summary>The solution of every run that was solved.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<LseExecutionResult?> Runs { get; set; } = Array.Empty<LseExecutionResult?>();

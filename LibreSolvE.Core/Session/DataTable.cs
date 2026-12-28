@@ -17,6 +17,7 @@ public readonly record struct DataCell(double Number, string? Text = null)
 public sealed class DataTable
 {
     public string Name { get; init; } = "";
+    internal EesPlotSource Kind { get; init; }
     public List<(string Name, string Unit)> Columns { get; } = new();
     public List<DataCell[]> Rows { get; } = new();
 
@@ -24,7 +25,7 @@ public sealed class DataTable
 
     public static DataTable Of(LookupTable table)
     {
-        var result = new DataTable { Name = table.Name };
+        var result = new DataTable { Name = table.Name, Kind = table.IsParametric ? EesPlotSource.Parametric : EesPlotSource.Lookup };
         for (int c = 0; c < table.Columns.Count; c++) result.Columns.Add((table.Columns[c], c < table.Units.Count ? table.Units[c] : ""));
         for (int r = 0; r < table.Rows.Count; r++)
         {
@@ -36,7 +37,7 @@ public sealed class DataTable
 
     public static DataTable Of(EesParametricTable table, Func<string, string> unitOf)
     {
-        var result = new DataTable { Name = table.Name };
+        var result = new DataTable { Name = table.Name, Kind = EesPlotSource.Parametric };
         foreach (string column in table.Columns) result.Columns.Add((column, unitOf(column)));
         for (int r = 0; r < table.Rows.Count; r++)
             result.Rows.Add(table.Rows[r].Select((v, c) => new DataCell(v, table.Text[r][c] is { Length: > 0 } text ? text : null)).ToArray());
@@ -45,7 +46,7 @@ public sealed class DataTable
 
     public static DataTable OfIntegral(IReadOnlyDictionary<string, List<double>> integral, Func<string, string> unitOf)
     {
-        var result = new DataTable { Name = "Integral" };
+        var result = new DataTable { Name = "Integral", Kind = EesPlotSource.Integral };
         var columns = integral.ToList();
         foreach (var (name, _) in columns) result.Columns.Add((name, unitOf(name)));
         for (int r = 0; r < columns.Select(c => c.Value.Count).DefaultIfEmpty(0).Max(); r++)
@@ -56,7 +57,7 @@ public sealed class DataTable
     /// <summary>The Arrays window: T[3] is in row 3 of column T[i], and T[3,2] in row 3 of T[i,2].</summary>
     public static DataTable OfArrays(VariableStore store)
     {
-        var result = new DataTable { Name = "Main" };
+        var result = new DataTable { Name = "Main", Kind = EesPlotSource.Arrays };
         var cells = new Dictionary<(int Row, int Column), DataCell>();
         var columns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         int rows = 0;

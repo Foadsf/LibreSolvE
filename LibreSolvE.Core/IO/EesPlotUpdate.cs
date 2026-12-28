@@ -18,7 +18,7 @@ public static class EesPlotUpdate
             PlotData data = plot.ToPlotData();
             if (data.Series.Count == plot.Curves.Count && !plot.IsThreeDimensional)
                 for (int i = 0; i < data.Series.Count; i++)
-                    if (plot.Curves[i].FollowsTable && Points(plot.Curves[i], solution, table) is { } points)
+                    if (plot.Curves[i].FollowsTable && Points(plot.Curves[i], solution, OfTable(document, plot.Curves[i], table)) is { } points)
                     {
                         (data.Series[i].XValues, data.Series[i].YValues) = points;
                         data.Series[i].XErrors = data.Series[i].YErrors = null;
@@ -27,6 +27,10 @@ public static class EesPlotUpdate
         }
         return plots;
     }
+
+    /// <summary>The result, if it is of the Parametric Table that the curve belongs to.</summary>
+    private static ParametricTableResult? OfTable(EesDocument document, EesPlotCurve curve, ParametricTableResult? table) =>
+        table is { TableName: { } name } && curve.TableNumber <= document.ParametricTables.Count && !document.ParametricTables[curve.TableNumber - 1].Name.Equals(name, StringComparison.OrdinalIgnoreCase) ? null : table;
 
     /// <summary>
     /// The column with this name. A plot may have kept the name that a variable had before T1 was written T[1] or

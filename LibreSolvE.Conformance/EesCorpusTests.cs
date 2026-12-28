@@ -51,6 +51,16 @@ public class EesCorpusTests
         Assert.True(problems.Count == 0, $"{problems.Count} differences\n" + string.Join("\n", problems.Take(30)));
     }
 
+    /// <summary>Tables, plots and diagrams are read as records, not guessed at; files from before EES 9.37 have another layout.</summary>
+    [CorpusFact]
+    public void The_contents_of_every_file_are_read_as_records()
+    {
+        var docs = Files().Select(f => (Name: Path.GetFileName(f), Doc: EesBinaryCodec.ReadBytes(File.ReadAllBytes(f), f))).ToList();
+        Assert.All(docs, d => Assert.True(d.Doc.Sections != null, d.Name));
+        _output.WriteLine($"{docs.Count} files, of which old: {string.Join(", ", docs.Where(d => d.Doc.IsOldLayout).Select(d => $"{d.Name} ({d.Doc.Variables.Count} variables, {d.Doc.ParametricTables.Count} tables, {d.Doc.Plots.Count} plots)"))}");
+        Assert.InRange(docs.Count(d => d.Doc.IsOldLayout), 1, 3);
+    }
+
     /// <summary>Changing one equation leaves everything behind the equations (variables, tables, plots, diagram) as it was.</summary>
     [CorpusFact]
     public void An_edited_equation_changes_nothing_else_in_the_file()
