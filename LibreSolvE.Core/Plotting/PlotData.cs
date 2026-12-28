@@ -98,6 +98,8 @@ public sealed record PlotText
     public int Axis { get; init; }
     /// <summary>For a legend: the number of the curve, from 1, whose line and symbol stand in front of the text.</summary>
     public int Curve { get; init; }
+    /// <summary>Where the text starts as a part of the axes, from (0, 0) at the lower left to (1, 1); then Left, Top, Right and Bottom are not used.</summary>
+    public (double X, double Y)? Within { get; init; }
 }
 
 public enum PlotShapeKind { Line, Arrow, Box, Ellipse }

@@ -644,7 +644,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             LoadModelFromDisk(Program.InitialFilePath);
         }
-        else if (Examples.Count > 0)
+        else if (Examples.Count > 0 && Program.InitialMacroPath == null)
         {
             SelectedExample = Examples[0];
         }
@@ -731,6 +731,7 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <summary>The solution shown belongs to the model that was open before.</summary>
     private void ClearSolution()
     {
+        _session = null;
         _lastResult = null;
         VariableInfoRows.Clear();
         ParameterSliders.Clear();
@@ -860,16 +861,21 @@ public partial class MainWindowViewModel : ViewModelBase
         };
     }
 
+    private void ShowUnitSystem(UnitSystemConfig units)
+    {
+        CfgSystem = units.IsSI ? "SI" : "Eng";
+        CfgBasis = units.MassBasis;
+        CfgTemp = units.TemperatureUnit;
+        CfgPress = units.PressureUnit;
+        CfgEnergy = units.EnergyUnit;
+        CfgTrig = units.TrigInDegrees ? "Deg" : "Rad";
+    }
+
     private void ShowSolution(LseExecutionResult res, SolverSettings settings)
     {
         _lastResult = res;
         UnitSystemSummary = res.UnitSystem.ToString();
-        CfgSystem = res.UnitSystem.IsSI ? "SI" : "Eng";
-        CfgBasis = res.UnitSystem.MassBasis;
-        CfgTemp = res.UnitSystem.TemperatureUnit;
-        CfgPress = res.UnitSystem.PressureUnit;
-        CfgEnergy = res.UnitSystem.EnergyUnit;
-        CfgTrig = res.UnitSystem.TrigInDegrees ? "Deg" : "Rad";
+        ShowUnitSystem(res.UnitSystem);
 
         FormattedEquationsText = res.FormattedEquations.Count > 0
             ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
@@ -1314,7 +1320,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void LoadModelFromDisk(string path) => LoadDocument(EesBinaryCodec.ReadFile(path), path);
 
-    private void LoadDocument(EesDocument doc, string path)
+    private void LoadDocument(EesDocument doc, string path, bool solve = true)
     {
         _filePath = path;
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
@@ -1327,12 +1333,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (doc.IsBinarySource)
         {
             _useCustomUnitConfig = true;
-            CfgSystem = doc.UnitSystem.IsSI ? "SI" : "Eng";
-            CfgBasis = doc.UnitSystem.MassBasis;
-            CfgTemp = doc.UnitSystem.TemperatureUnit;
-            CfgPress = doc.UnitSystem.PressureUnit;
-            CfgEnergy = doc.UnitSystem.EnergyUnit;
-            CfgTrig = doc.UnitSystem.TrigInDegrees ? "Deg" : "Rad";
+            ShowUnitSystem(doc.UnitSystem);
             StopResidTol = doc.ResidualTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopChangeTol = doc.ChangeTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopMaxIter = doc.MaxIterations.ToString(CultureInfo.InvariantCulture);
@@ -1353,7 +1354,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
         MarkSaved();
-        RunFile();
+        if (solve) RunFile();
     }
 
     private void StylePlot(Plot plt, string title, string xLbl, string yLbl)
@@ -1408,10 +1409,13 @@ public partial class MainWindowViewModel : ViewModelBase
         PlotViewModels.Clear();
         var palette = GetPlotPalette();
 
-        // The plot windows that were saved in the .EES file, brought up to date.
-        if (_loadedEesDocument != null)
-            foreach (var stored in _loadedEesDocument.CurrentPlots(res, sweepPlot?.Sweep))
-                PlotViewModels.Add(new ScottPlotViewModel { Drawing = stored, Title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(stored.Settings.Title) });
+        // The plot windows that were saved in the .EES file, brought up to date, and those that a macro made.
+        var stored = _session != null ? _session.Plots.Select(p => (p.Name, p.Data)) : (_loadedEesDocument?.CurrentPlots(res, sweepPlot?.Sweep) ?? new()).Select(p => (Name: "", Data: p));
+        foreach (var (name, drawing) in stored)
+        {
+            string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title);
+            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : name });
+        }
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
         {

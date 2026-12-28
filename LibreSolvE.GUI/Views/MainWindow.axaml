@@ -44,6 +44,8 @@
                     <MenuItem Header="_Save" InputGesture="Ctrl+S" Command="{Binding SaveCommand}" />
                     <MenuItem Header="Save _As..." InputGesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
                     <Separator />
+                    <MenuItem Header="Play _Macro (.emf)..." Command="{Binding PlayMacroCommand}" />
+                    <Separator />
                     <MenuItem Header="_Report (HTML)..." InputGesture="Ctrl+P" Command="{Binding ExportHtmlReportCommand}" />
                     <MenuItem Header="Report (_LaTeX)..." Command="{Binding ExportLatexReportCommand}" />
                     <MenuItem Header="Copy Solution as _CSV" Command="{Binding CopySolutionCsvCommand}" />

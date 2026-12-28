@@ -213,7 +213,8 @@ public static partial class LseEngine
                 if (table.Text[r][c] is { Length: > 0 } text) { run.PreprocessContext.StringVariables[table.Columns[c]] = text; result.Text[(r, table.Columns[c])] = text; }
                 else if (double.IsFinite(table.Rows[r][c])) row[table.Columns[c]] = table.Rows[r][c];
             }
-            run.Overrides = new Dictionary<string, double>(row, StringComparer.OrdinalIgnoreCase) { ["TableRun#"] = r + 1 };
+            run.Overrides = new Dictionary<string, double>(opts.Overrides ?? new(), StringComparer.OrdinalIgnoreCase) { ["TableRun#"] = r + 1 };
+            foreach (var (name, value) in row) run.Overrides[name] = value;
             result.Rows.Add(row);
             try
             {

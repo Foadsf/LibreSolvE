@@ -128,10 +128,12 @@ public sealed partial class EesDocument
     public byte[]? RawPostVarTrailer { get; set; }
 
     /// <summary>An independent copy to edit and save, with the changes made to the Variable Info; it still saves by patching the original file.</summary>
+    /// <summary>A copy with its own equations and Variable Info. The Parametric Tables are shared: runs and macros fill them in.</summary>
     public EesDocument CloneForEditing()
     {
-        if (OriginalBytes == null) throw new InvalidOperationException("Only documents read from a binary .EES file can be cloned.");
-        var copy = EesBinaryCodec.ReadBinary(OriginalBytes);
+        var copy = OriginalBytes != null ? EesBinaryCodec.ReadBinary(OriginalBytes) : new EesDocument { UnitSystem = UnitSystem.Copy() };
+        copy.ParametricTables.Clear();
+        copy.ParametricTables.AddRange(ParametricTables);
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
         copy.EquationsText = EquationsText;

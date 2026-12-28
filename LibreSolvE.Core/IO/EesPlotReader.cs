@@ -120,7 +120,7 @@ public sealed class EesPlot
 
     private static PlotAxis Between(PlotAxis axis, double min, double max) => axis with { Min = min, Max = max };
 
-    private static PlotSeries SeriesOf(EesPlotCurve curve, IEnumerable<double> x, IEnumerable<double> y)
+    internal static PlotSeries SeriesOf(EesPlotCurve curve, IEnumerable<double> x, IEnumerable<double> y)
     {
         var (line, width) = curve.Line switch
         {

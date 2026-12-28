@@ -11,6 +11,7 @@ using LibreSolvE.Core;
 using LibreSolvE.Core.Analysis;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.IO;
+using LibreSolvE.Core.Session;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
 using Spectre.Console;
@@ -40,6 +41,8 @@ internal static class Program
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
+        if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
+        if (cmd.EndsWith(".emf", StringComparison.Ordinal)) return RunMacro(args);
         if (cmd == "plots") return RunPlots(args.Skip(1).ToArray());
         if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
         if (cmd is "convert-ees" or "import-ees" or "extract-ees") return RunConvertEes(args.Skip(1).ToArray());
@@ -74,7 +77,7 @@ internal static class Program
         bool autoUnits = false;
         var solverSettings = new SolverSettings();
         var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        bool solveTable = false;
+        bool solveTable = false, actions = true;
         string? tableName = null;
 
         for (int i = 0; i < args.Length; i++)
@@ -139,6 +142,8 @@ internal static class Program
                         else { Console.Error.WriteLine($"Error: --set {name}: '{text}' is not a number."); return 2; }
                     }
                     break;
+                case "--no-files":
+                    actions = false; break;
                 case "--solve-table":
                     solveTable = true;
                     // The name is optional, so a following argument is one only when the input file is already known or follows.
@@ -204,7 +209,7 @@ internal static class Program
             try
             {
                 return RunSolveTable(loadedDoc, inputFile, tableName, new LseRunOptions { SolverSettings = solverSettings },
-                    optSpec == null ? null : ParseOptimization(optSpec, optMaximize, optAlgo), uncSpec, csvOut, jsonOut, quiet);
+                    optSpec == null ? null : ParseOptimization(optSpec, optMaximize, optAlgo), uncSpec, csvOut, jsonOut, quiet, actions);
             }
             catch (Exception failure) when (failure is InvalidOperationException or FormatException)
             {
@@ -240,6 +245,14 @@ internal static class Program
             }
         }
         var result = cliOpt?.Solution ?? LseEngine.Run(source, options);
+
+        // What the model asks for after a solution: $Export, $SaveTable, $RunMacroAfter ...
+        var session = new ModelSession(loadedDoc, inputFile, options);
+        if (actions)
+        {
+            session.Finish(result);
+            result = session.Solution!;
+        }
 
         // Optional CLI Parametric Sweep
         ParametricTableResult? cliSweep = null;
@@ -291,7 +304,7 @@ internal static class Program
         if (!string.IsNullOrEmpty(plotDir))
         {
             // The plot windows saved in an .EES file, with the new solution, those that the equations ask for, and the fields of a PDE.
-            result.Plots.InsertRange(0, loadedDoc.CurrentPlots(result, cliSweep));
+            result.Plots.InsertRange(0, cliSweep != null || !actions ? loadedDoc.CurrentPlots(result, cliSweep) : session.Plots.Select(p => p.Data));
             result.Plots.AddRange(LibreSolvE.Core.Pde.PdePlots.Of(result));
             SavePlots(result.Plots, plotDir);
         }
@@ -321,6 +334,7 @@ internal static class Program
                 failureMessage = result.FailureMessage,
                 boundInputs = result.BoundInputs.Select(b => new { b.Name, Value = b.Text ?? (object)b.Value, b.Source }),
                 notes = result.Notes,
+                messages = session.Messages,
                 stringVariables = result.Store?.GetAllStringVariables().ToDictionary(k => k.Key, k => k.Value),
                 variables = result.Store?.GetAllVariableNames()
                     .OrderBy(k => k, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance)
@@ -372,7 +386,49 @@ internal static class Program
         }
 
         RenderRichOutput(inputFile, result, showBlocks, showFormatted, cliSweep, cliUnc, cliOpt, plotDir);
+        foreach (string message in session.Messages) Console.WriteLine(message);
         return result.Succeeded ? 0 : 1;
+    }
+
+    /// <summary>lse macro file.emf [model] [--arg value]... [--allow-run] [--plot-dir dir] [-q]</summary>
+    private static int RunMacro(string[] args)
+    {
+        var files = new List<string>();
+        var values = new List<string>();
+        bool quiet = false, mayRun = false;
+        string? plotDir = null;
+        for (int i = 0; i < args.Length; i++)
+            switch (args[i])
+            {
+                case "-q" or "--quiet": quiet = true; break;
+                case "--allow-run": mayRun = true; break;
+                case "--arg" when i + 1 < args.Length: values.Add(args[++i]); break;
+                case "--plot-dir" when i + 1 < args.Length: plotDir = args[++i]; break;
+                case var a when a.StartsWith('-') || files.Count == 2: Console.Error.WriteLine($"Error: '{a}' is not understood. Use: lse macro <file.emf> [model] [--arg value]... [--allow-run] [--plot-dir <dir>] [-q]"); return 2;
+                case var a: files.Add(a); break;
+            }
+        if (files.Count == 0) { Console.Error.WriteLine("Error: lse macro needs an .emf file."); return 2; }
+        foreach (string file in files) if (!File.Exists(file)) { Console.Error.WriteLine($"Error: file not found: '{file}'."); return 1; }
+
+        var session = files.Count == 2 ? new ModelSession(files[1])
+            : new ModelSession(new EesDocument(), Path.Combine(Path.GetDirectoryName(Path.GetFullPath(files[0]))!, "untitled.lse"));
+        (session.MayChangeFiles, session.MayRunPrograms) = (true, mayRun);
+        var runner = new MacroRunner(session, values);
+        if (!quiet) runner.Logged = Console.WriteLine;
+        using var stop = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+        session.Cancellation = stop.Token;
+        bool ok;
+        try { ok = runner.RunFile(files[0]); }
+        catch (Exception failure) when (failure is OperationCanceledException or IOException or InvalidDataException)
+        {
+            Console.Error.WriteLine($"Error: {failure.Message}");
+            return 1;
+        }
+        if (plotDir != null) SavePlots(session.Plots.Select(p => p.Data).ToList(), plotDir);
+        if (!quiet) foreach (string message in session.Messages) Console.WriteLine(message);
+        if (!ok) Console.Error.WriteLine($"Error: the macro stopped at {runner.Error}");
+        return ok ? 0 : 1;
     }
 
     /// <summary>Reads "Y1,Y2:x1=0.5,x2=2%".</summary>
@@ -396,7 +452,7 @@ internal static class Program
     }
 
     /// <summary>EES's Solve Table command (F3), or with an optimization or uncertainties its Min/Max Table (F5) or Uncertainty Table (F7).</summary>
-    private static int RunSolveTable(EesDocument doc, string path, string? name, LseRunOptions options, OptimizationSpec? optimize, string? uncertainty, string? csvOut, bool json, bool quiet)
+    private static int RunSolveTable(EesDocument doc, string path, string? name, LseRunOptions options, OptimizationSpec? optimize, string? uncertainty, string? csvOut, bool json, bool quiet, bool actions)
     {
         var table = name == null ? doc.ParametricTables.FirstOrDefault() : doc.ParametricTables.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (table == null)
@@ -407,11 +463,18 @@ internal static class Program
         }
         var clock = System.Diagnostics.Stopwatch.StartNew();
         ParametricTableResult result;
+        var messages = new List<string>();
         if (optimize != null) result = LseEngine.RunMinMaxTable(doc, path, table, optimize, options);
         else if (uncertainty != null)
         {
             var (targets, inputs) = ParseUncertainty(uncertainty);
             result = LseEngine.RunUncertaintyTable(doc, path, table, targets, inputs, options);
+        }
+        else if (actions)
+        {
+            var session = new ModelSession(doc, path, options);
+            result = session.SolveTable(table);
+            messages = session.Messages;
         }
         else result = ParametricTableSolver.Solve(doc, path, table, options);
         double ms = clock.Elapsed.TotalMilliseconds;
@@ -424,7 +487,7 @@ internal static class Program
                 file = Path.GetFileName(path), table = table.Name, succeeded = ok, elapsedMs = Math.Round(ms, 3), runs = result.TotalRuns, converged = result.ConvergedRuns,
                 inputs = table.InputColumns, columns = result.Columns,
                 rows = result.Rows.Select((row, r) => result.Columns.ToDictionary(c => c, c => row.TryGetValue(c, out double v) ? v : (object?)result.Text.GetValueOrDefault((r, c)))),
-                failures = result.Failures.ToDictionary(f => f.Key + 1, f => f.Value), notes = result.Notes
+                failures = result.Failures.ToDictionary(f => f.Key + 1, f => f.Value), notes = result.Notes, messages
             }, new JsonSerializerOptions { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals }));
         else if (!quiet)
         {
@@ -435,6 +498,7 @@ internal static class Program
                 view.AddRow(result.Columns.Select(c => result.Rows[r].TryGetValue(c, out double v) ? v.ToString("G6", CultureInfo.InvariantCulture) : Markup.Escape(result.Text.GetValueOrDefault((r, c), "-"))).Prepend((r + 1).ToString()).ToArray());
             AnsiConsole.Write(view);
             RenderNotes(result.Notes);
+            foreach (string message in messages) Console.WriteLine(message);
         }
         if (!json)
             foreach (var (row, why) in result.Failures) Console.Error.WriteLine($"Run {row + 1} failed: {why}");
@@ -1315,6 +1379,7 @@ internal static class Program
         Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES or .EEZ");
         Console.WriteLine("  lse patch-ees <file.ees> <new.lse> [-o <out>] Replace the equations, keep tables, plots & diagram");
         Console.WriteLine("  lse plots <file.ees> [-o <dir>]               List the plots saved in an .EES file, save them as SVG");
+        Console.WriteLine("  lse macro <file.emf> [model] [--arg value]    Play an EES macro (--allow-run lets it start programs)");
         Console.WriteLine("  lse verify-ees <file.ees|dir> [--verbose]     Compare the solution with the one EES saved in the file");
         Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
@@ -1334,6 +1399,7 @@ internal static class Program
         Console.WriteLine("  --minimize \"Y:x=lo..hi\"        Find minimum of Y over x in [lo, hi]");
         Console.WriteLine("  --plot-dir <dir>               Save the plots of the file and of {$PLOT ...} as SVG");
         Console.WriteLine("  --export-csv <file.csv>        Export solution, integral, or parametric table as CSV");
+        Console.WriteLine("  --no-files                     Do not carry out $Export, $SaveTable, $RunMacroAfter ... after solving");
         Console.WriteLine("  --json                         Machine-readable JSON output");
         Console.WriteLine("  -q, --quiet                    Suppress console output (exit code only)");
     }

@@ -80,6 +80,7 @@ public partial class MainWindowViewModel
         if (_running == null) return;
         _running.Cancel();
         _running = null;
+        _session = null; // the calculation may still be leaving it
         IsSolving = false;
         KpiSummary = StatusText = "Stopped";
     }
@@ -94,7 +95,7 @@ public partial class MainWindowViewModel
             return;
         }
         var settings = BuildActiveSolverSettings();
-        InBackground("Solving", (doc, path, options) => LseEngine.RunDocument(doc, path, options), res => { ShowSolution(res, settings); afterwards?.Invoke(); });
+        WithSession("Solving", session => session.Solve(), res => { ShowSolution(res, settings); afterwards?.Invoke(); });
     }
 
     private void CheckUnits() => Solve(() =>
@@ -169,7 +170,7 @@ public partial class MainWindowViewModel
         string yColumn = SweepPlotY.Trim();
         if (StoredTable is { } table)
         {
-            InBackground($"Solving {table.Name}", (doc, path, options) => ParametricTableSolver.Solve(doc, path, table, options), result =>
+            WithSession($"Solving {table.Name}", session => session.SolveTable(table), result =>
                 ShowTable(table.Name, result, result.Columns.Contains(yColumn, StringComparer.OrdinalIgnoreCase) ? yColumn : table.ComputedColumns.FirstOrDefault() ?? ""));
             return;
         }
@@ -213,15 +214,14 @@ public partial class MainWindowViewModel
 
         string goal = $"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}";
         if (ForEachRun && StoredTable is { } table)
-            InBackground("Min/Max Table", (doc, path, options) => LseEngine.RunMinMaxTable(doc, path, table, spec, options), result =>
+            WithSession("Min/Max Table", session => session.OptimizeTable(table, spec, 1, int.MaxValue), result =>
             {
                 ShowTable(goal, result, spec.ObjectiveVariable);
                 AnalysisOutputText = ParametricSummaryText;
             });
         else
-            InBackground("Min/Max", (doc, path, options) => { var (source, full) = LseEngine.PrepareDocument(doc, path, options); return LseEngine.RunOptimization(source, spec, full); }, best =>
+            WithSession("Min/Max", session => session.Optimize(spec), best =>
             {
-                if (!best.Converged) { ErrorBanner = best.FailureMessage ?? "No optimum found."; KpiSummary = StatusText = "Min/Max failed"; return; }
                 if (best.Solution != null) ShowSolution(best.Solution, BuildActiveSolverSettings());
                 AnalysisOutputText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}\n" + string.Concat(best.OptimalDecisionVariables.Select(d => $"  at {d.Key} = {TextGrid.Number(d.Value)}\n")) + $"\n{best.Evaluations} solutions, {best.AlgorithmUsed}";
                 KpiSummary = StatusText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}";
@@ -240,13 +240,13 @@ public partial class MainWindowViewModel
         catch (FormatException ex) { ErrorBanner = ex.Message; return; }
 
         if (ForEachRun && StoredTable is { } table)
-            InBackground("Uncertainty Table", (doc, path, options) => LseEngine.RunUncertaintyTable(doc, path, table, targets, inputs, options), result =>
+            WithSession("Uncertainty Table", session => session.PropagateTable(table, targets, inputs, 1, int.MaxValue), result =>
             {
                 ShowTable("Uncertainty", result, "U_" + targets[0]);
                 AnalysisOutputText = ParametricSummaryText;
             });
         else
-            InBackground("Uncertainty Propagation", (doc, path, options) => { var (source, full) = LseEngine.PrepareDocument(doc, path, options); return LseEngine.RunUncertaintyAnalysis(source, targets, inputs, full); }, results =>
+            WithSession("Uncertainty Propagation", session => session.Propagate(targets, inputs), results =>
             {
                 var sb = new StringBuilder();
                 foreach (var u in results)

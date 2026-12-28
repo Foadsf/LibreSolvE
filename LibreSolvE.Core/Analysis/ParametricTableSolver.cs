@@ -9,6 +9,9 @@ using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Analysis;
 
+/// <summary>Which runs of a table to solve, counted from 1, and how.</summary>
+public sealed record TableRunOptions(int FirstRow = 1, int LastRow = int.MaxValue, bool Backwards = false, bool StopAtError = false, bool UpdateGuesses = false);
+
 public static partial class ParametricTableSolver
 {
     // These make a run depend on the runs before it, so the table must be solved from top to bottom.
@@ -24,14 +27,17 @@ public static partial class ParametricTableSolver
     /// Solves one run per table row with the typed cells as inputs. Computed cells are cleared first, so nothing
     /// EES stored in the table can reach the result; failed runs leave them empty and are listed with their reason.
     /// </summary>
-    public static ParametricTableResult Solve(EesDocument doc, string path, EesParametricTable table, LseRunOptions? options = null)
+    public static ParametricTableResult Solve(EesDocument doc, string path, EesParametricTable table, LseRunOptions? options = null, TableRunOptions? how = null)
     {
+        how ??= new TableRunOptions();
+        int first = Math.Max(1, how.FirstRow) - 1, end = Math.Min(how.LastRow, table.Rows.Count);
+        bool Wanted(int r) => r >= first && r < end;
         var (source, opts) = LseEngine.PrepareDocument(doc, path, options);
         int runs = table.Rows.Count, cols = table.Columns.Count;
 
         var working = new LookupTable(table.Name, table.Columns) { IsParametric = true };
         for (int r = 0; r < runs; r++)
-            working.Rows.Add(table.Rows[r].Select((v, c) => table.IsInput[r][c] ? v : double.NaN).ToArray());
+            working.Rows.Add(table.Rows[r].Select((v, c) => table.IsInput[r][c] || !Wanted(r) ? v : double.NaN).ToArray());
         opts.LookupTables = opts.LookupTables?.ShallowCopy() ?? new LookupTableStore();
         opts.LookupTables.AddTable(working);
 
@@ -83,27 +89,33 @@ public static partial class ParametricTableSolver
                     working.Rows[r][c] = res.Store.GetVariable(table.Columns[c]);
         }
 
-        Keep(0, SolveRun(0));
-        bool sequential = ReferencesOtherRuns.IsMatch(source) || TableIntegral.IsMatch(source);
-        if (sequential)
+        bool sequential = how.StopAtError || how.UpdateGuesses || how.Backwards || ReferencesOtherRuns.IsMatch(source) || TableIntegral.IsMatch(source);
+        if (first < end && sequential)
         {
-            for (int r = 1; r < runs; r++)
+            int step = how.Backwards ? -1 : 1;
+            LseExecutionResult? last = null;
+            for (int r = how.Backwards ? end - 1 : first; Wanted(r); r += step)
             {
-                var res = SolveRun(r);
-                if (!res.Succeeded && results[r - 1]!.Succeeded) res = SolveRun(r, results[r - 1]);
+                var res = SolveRun(r, how.UpdateGuesses ? last : null);
+                if (!res.Succeeded && !how.UpdateGuesses && last != null) res = SolveRun(r, last);
                 Keep(r, res);
+                last = res.Succeeded ? res : last;
+                if (!res.Succeeded && how.StopAtError) break;
             }
         }
-        else
-            Parallel.For(1, runs, r => Keep(r, SolveRun(r)));
+        else if (first < end)
+        {
+            Keep(first, SolveRun(first));
+            Parallel.For(first + 1, end, r => Keep(r, SolveRun(r)));
+        }
 
         // A run that fails from the file's guesses gets a second try from its nearest solved neighbour.
-        for (int r = 1; r < runs && !sequential; r++)
+        for (int r = first + 1; r < end && !sequential; r++)
             if (!results[r]!.Succeeded && results[r - 1]!.Succeeded) Keep(r, SolveRun(r, results[r - 1]));
-        for (int r = runs - 2; r >= 0 && !sequential; r--)
+        for (int r = end - 2; r >= first && !sequential; r--)
             if (!results[r]!.Succeeded && results[r + 1]!.Succeeded) Keep(r, SolveRun(r, results[r + 1]));
 
-        var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns), Notes = results[0]?.Notes ?? Array.Empty<string>() };
+        var output = new ParametricTableResult { SweepVariable = string.Join(", ", table.InputColumns), Notes = results.FirstOrDefault(r => r != null)?.Notes ?? Array.Empty<string>(), Runs = results };
         output.Columns.AddRange(table.Columns);
         for (int r = 0; r < runs; r++)
         {
@@ -112,10 +124,11 @@ public static partial class ParametricTableSolver
             {
                 string name = table.Columns[c];
                 if (double.IsFinite(working.Rows[r][c])) row[name] = working.Rows[r][c];
-                if (texts[r].TryGetValue(name, out var text) || (results[r]!.Store?.HasStringVariable(name) == true && (text = results[r]!.Store!.GetStringVariable(name)) != null))
+                if (texts[r].TryGetValue(name, out var text) || (results[r]?.Store?.HasStringVariable(name) == true && (text = results[r]!.Store!.GetStringVariable(name)) != null))
                     output.Text[(r, name)] = text;
             }
             output.Rows.Add(row);
+            if (results[r] == null) continue;
             if (results[r]!.Succeeded) output.ConvergedRuns++;
             else output.Failures[r] = results[r]!.FailureMessage ?? "Did not solve.";
         }

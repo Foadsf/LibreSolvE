@@ -13,6 +13,7 @@ using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Pde;
 using LibreSolvE.Core.Plotting;
+using LibreSolvE.Core.Session;
 using LibreSolvE.Core.Properties;
 using LibreSolvE.Core.Solver;
 using Terminal.Gui;
@@ -35,7 +36,7 @@ internal static class Program
         if (args.Contains("--help") || args.Contains("-h"))
         {
             Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} - Interactive Engineering Equation Solver Workbench");
-            Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [--smoke-check]");
+            Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [<macro.emf>] [--smoke-check]");
             return 0;
         }
 
@@ -54,12 +55,16 @@ internal static class Program
             return 0;
         }
 
-        string? initialFile = args.FirstOrDefault(a => !a.StartsWith('-'));
-        if (initialFile != null && !File.Exists(initialFile))
+        var files = args.Where(a => !a.StartsWith('-')).ToList();
+        if (files.FirstOrDefault(f => !File.Exists(f)) is { } missing)
         {
-            Console.Error.WriteLine($"Error: file not found: '{initialFile}'.");
+            Console.Error.WriteLine($"Error: file not found: '{missing}'.");
             return 2;
         }
+        string? macro = files.FirstOrDefault(f => f.EndsWith(".emf", StringComparison.OrdinalIgnoreCase));
+        string? initialFile = files.FirstOrDefault(f => f != macro);
+        // The files that a macro opens are usually beside it.
+        if (macro != null && initialFile == null) Directory.SetCurrentDirectory(Path.GetDirectoryName(macro = Path.GetFullPath(macro))!);
 
         // Terminal.Gui 1.18's ncurses driver throws when a character arrives right behind a Backspace, which ends the program and loses
         // the model. Its .NET driver reads the same keys correctly and needs no ncurses library.
@@ -67,7 +72,7 @@ internal static class Program
         Application.Init();
         try
         {
-            var win = new WorkbenchWindow(initialFile);
+            var win = new WorkbenchWindow(initialFile, macro);
             Application.Top.Add(win);
             Application.Run();
         }
@@ -84,7 +89,7 @@ internal sealed class WorkbenchWindow : Window
     private readonly ListView _fileList;
     private readonly TextView _editor;
     private readonly TabView _tabs;
-    private readonly TextView _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView, _referenceView;
+    private readonly TextView _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView, _macroView, _referenceView;
     private readonly Label _banner;
 
     private List<string> _entries = new();
@@ -124,7 +129,7 @@ internal sealed class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile) : base($" LibreSolvE {LseEngine.Version} ")
+    public WorkbenchWindow(string? initialFile, string? macro) : base($" LibreSolvE {LseEngine.Version} ")
     {
         X = 0; Y = 0;
         Width = Dim.Fill();
@@ -138,6 +143,7 @@ internal sealed class WorkbenchWindow : Window
         _unitsView = MakeReadOnlyView();
         _tableView = MakeReadOnlyView();
         _plotView = MakeReadOnlyView();
+        _macroView = MakeReadOnlyView();
         _referenceView = MakeReadOnlyView();
         _referenceView.Text = BuildReferenceText();
 
@@ -148,6 +154,7 @@ internal sealed class WorkbenchWindow : Window
             ("_File", "_Open...", Key.CtrlMask | Key.O, "Ctrl+O", OpenFileDialog),
             ("_File", "_Save", Key.CtrlMask | Key.S, "Ctrl+S", () => Save(_currentFile)),
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
+            ("_File", "Play _Macro...", Key.Null, "", ChooseMacro),
             ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
@@ -173,6 +180,7 @@ internal sealed class WorkbenchWindow : Window
             ("_Windows", "_Residuals", Key.F11, "F11", () => ShowTab(_blocksView)),
             ("_Windows", "_Units", Key.Null, "", () => ShowTab(_unitsView)),
             ("_Windows", "_Tables", Key.Null, "", () => ShowTab(_tableView)),
+            ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
             ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
             ("T_ools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
             ("T_ools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
@@ -219,7 +227,7 @@ internal sealed class WorkbenchWindow : Window
 
         var results = new FrameView("") { X = Pos.Right(explorer), Y = Pos.Bottom(editorFrame), Width = Dim.Fill(), Height = Dim.Fill(1), ColorScheme = StudioBase };
         _tabs = new TabView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
-        foreach (var (name, view) in new[] { ("Solution", _solutionView), ("Arrays", _arraysView), ("Formatted", _formattedView), ("Residuals", _blocksView), ("Units", _unitsView), ("Tables", _tableView), ("Plots", _plotView), ("Reference", _referenceView) })
+        foreach (var (name, view) in new[] { ("Solution", _solutionView), ("Arrays", _arraysView), ("Formatted", _formattedView), ("Residuals", _blocksView), ("Units", _unitsView), ("Tables", _tableView), ("Plots", _plotView), ("Macro", _macroView), ("Reference", _referenceView) })
             _tabs.AddTab(new TabView.Tab(name, view), view == _solutionView);
         results.Add(_tabs);
         Add(editorFrame, results, explorer);
@@ -242,8 +250,10 @@ internal sealed class WorkbenchWindow : Window
         if (Directory.Exists(examplesDir)) _currentDir = examplesDir;
         RefreshFileList();
         if (!string.IsNullOrEmpty(initialFile)) LoadFile(initialFile);
-        else LoadTemplate(RankineTemplate, "Rankine cycle");
+        else if (macro == null) LoadTemplate(RankineTemplate, "Rankine cycle");
+        else Show(null, "");
         _editor.SetFocus();
+        if (macro != null) Loaded += () => { Stop(); PlayMacro(macro); };
     }
 
     private static TextView MakeReadOnlyView() => new()
@@ -345,6 +355,7 @@ internal sealed class WorkbenchWindow : Window
         Stop();
         _currentFile = path;
         _lastResult = null;
+        _session = null;
         _editor.Text = equations;
         _saved = Source;
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
@@ -451,16 +462,103 @@ internal sealed class WorkbenchWindow : Window
         });
     }
 
+    // ----- What a model does besides its equations: $Export, $SaveTable, $RunMacroAfter and macro files -----
+
+    /// <summary>The open model with what macros changed in it. It lives until another model is opened.</summary>
+    private ModelSession? _session;
+
+    /// <summary>The clipboard of the desktop where the terminal has one, and otherwise one that this program keeps for itself.</summary>
+    private sealed class TerminalClipboard : TextClipboard
+    {
+        public override string? Text
+        {
+            get => Clipboard.IsSupported && Clipboard.TryGetClipboardData(out string text) ? text : base.Text;
+            set
+            {
+                base.Text = value;
+                if (Clipboard.IsSupported) Clipboard.TrySetClipboardData(value ?? "");
+            }
+        }
+    }
+
+    private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
+    {
+        ModelSession? session = _session;
+        InBackground(what, (doc, options) =>
+        {
+            if (session == null) session = new ModelSession(doc, ModelPath, options) { Clipboard = new TerminalClipboard(), Ask = AskFromBackground };
+            else session.Refresh(doc, options);
+            session.Cancellation = options.SolverSettings.Cancellation;
+            return work(session);
+        }, result =>
+        {
+            _session = session;
+            show(result);
+            if (session!.Messages.Count == 0) return;
+            _solutionView.Text = _solutionView.Text + "\n" + string.Join("\n", session.Messages.Select(m => "> " + Wrap(m, 100)));
+            Banner(session.Messages.Count == 1 ? session.Messages[0] : $"{session.Messages.Count} messages at the end of the Solution tab. {session.Messages[^1]}");
+        });
+    }
+
+    private static int AskFromBackground(IReadOnlyList<string> buttons, string question)
+    {
+        int answer = -1;
+        using var done = new ManualResetEventSlim();
+        Application.MainLoop.Invoke(() =>
+        {
+            answer = MessageBox.Query("Macro", Wrap(question, 60), buttons.Select(b => NStack.ustring.Make(b)).ToArray());
+            done.Set();
+        });
+        done.Wait();
+        return answer < 0 ? buttons.Count : answer + 1;
+    }
+
+    private void ChooseMacro()
+    {
+        var dialog = new OpenDialog("Play Macro", "An EES macro (.emf)") { DirectoryPath = _currentDir };
+        Application.Run(dialog);
+        if (!dialog.Canceled && dialog.FilePath?.ToString() is { } path && File.Exists(path)) PlayMacro(path);
+    }
+
+    private void PlayMacro(string path)
+    {
+        string name = Path.GetFileName(path);
+        var log = new List<string>();
+        ShowTab(_macroView);
+        WithSession($"Playing {name}", session =>
+        {
+            session.MayChangeFiles = true;
+            var runner = new MacroRunner(session) { Logged = line => { lock (log) log.Add(line); } };
+            try { return runner.RunFile(path) ? null : runner.Error; }
+            finally { session.MayChangeFiles = false; }
+        }, error =>
+        {
+            var played = _session!;
+            if (played.ModelPath != Path.GetFullPath(ModelPath) || !ReferenceEquals(played.Document, _doc))
+            {
+                (_doc, _currentFile) = (played.Document, played.ModelPath);
+                _editor.Text = _doc.EquationsText;
+                _saved = Source;
+            }
+            if (played.Solution != null) ShowResult(played.Solution);
+            if (played.TableResult is { } table) ShowTable("Table", table);
+            _macroView.Text = string.Join("\n", log);
+            ShowTab(_macroView);
+            Banner(error == null ? $"Played {name}" : $"{name} stopped at {error}");
+        });
+    }
+
     private void Stop()
     {
         if (_running == null) return;
         _running.Cancel();
         _running = null;
+        _session = null; // the calculation may still be leaving it
         Banner("Stopped.");
     }
 
     private void SolveCurrent(Action? afterwards = null)
-        => InBackground("Solving", (doc, options) => LseEngine.RunDocument(doc, ModelPath, options), res => { ShowResult(res); afterwards?.Invoke(); });
+        => WithSession("Solving", session => session.Solve(), res => { ShowResult(res); afterwards?.Invoke(); });
 
     private void ShowResult(LseExecutionResult res)
     {
@@ -634,7 +732,7 @@ internal sealed class WorkbenchWindow : Window
     private void SolveTable()
     {
         if (_doc.ParametricTables.Count > 0)
-            OnTable(table => InBackground($"Solving {table.Name}", (doc, options) => ParametricTableSolver.Solve(doc, ModelPath, table, options), result => ShowTable(table.Name, result)));
+            OnTable(table => WithSession($"Solving {table.Name}", session => session.SolveTable(table), result => ShowTable(table.Name, result)));
         else
             Ask("Vary a variable", new[] { ("Variable", ""), ("First value", ""), ("Last value", ""), ("Runs", "10") }, v =>
             {
@@ -668,9 +766,9 @@ internal sealed class WorkbenchWindow : Window
             if (v[0].Length == 0 || bounds.Count == 0) throw new FormatException("Name the variable to optimize and what to vary, for example x=0..10.");
             var spec = new OptimizationSpec(v[0], bounds, v[1].StartsWith("max", StringComparison.OrdinalIgnoreCase));
             if (table != null)
-                InBackground("Min/Max Table", (doc, options) => LseEngine.RunMinMaxTable(doc, ModelPath, table, spec, options), result => ShowTable($"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}", result));
+                WithSession("Min/Max Table", session => session.OptimizeTable(table, spec, 1, int.MaxValue), result => ShowTable($"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}", result));
             else
-                InBackground("Min/Max", (doc, options) => { var (source, full) = LseEngine.PrepareDocument(doc, ModelPath, options); return LseEngine.RunOptimization(source, spec, full); }, best =>
+                WithSession("Min/Max", session => session.Optimize(spec), best =>
                 {
                     if (best.Solution != null) ShowResult(best.Solution);
                     MessageBox.Query("Min/Max", best.Converged
@@ -690,9 +788,9 @@ internal sealed class WorkbenchWindow : Window
             var inputs = InputUncertainty.ParseList(v[1]);
             if (targets.Length == 0 || inputs.Count == 0) throw new FormatException("Name the calculated variables and the uncertain inputs, for example T=0.5, P=2%.");
             if (table != null)
-                InBackground("Uncertainty Table", (doc, options) => LseEngine.RunUncertaintyTable(doc, ModelPath, table, targets, inputs, options), result => ShowTable("Uncertainty", result));
+                WithSession("Uncertainty Table", session => session.PropagateTable(table, targets, inputs, 1, int.MaxValue), result => ShowTable("Uncertainty", result));
             else
-                InBackground("Uncertainty Propagation", (doc, options) => { var (source, full) = LseEngine.PrepareDocument(doc, ModelPath, options); return LseEngine.RunUncertaintyAnalysis(source, targets, inputs, full); }, results =>
+                WithSession("Uncertainty Propagation", session => session.Propagate(targets, inputs), results =>
                     Message("Uncertainty Propagation", string.Join("\n\n", results.Select(u => $"{u.TargetVariable} = {TextGrid.Number(u.NominalValue)} ± {u.TotalUncertainty:G4}\n" +
                         string.Join("\n", u.Contributions.Select(c => $"{c.InputVariable} = {TextGrid.Number(c.NominalValue)} ± {c.Uncertainty:G4}   derivative {c.Sensitivity:G4}   {c.PercentContribution:F1} %"))))));
         });
@@ -766,7 +864,8 @@ internal sealed class WorkbenchWindow : Window
         var sb = new StringBuilder();
         int columns = _plotView.Bounds.Width > 40 ? _plotView.Bounds.Width - 2 : 78, rows = Math.Clamp(columns * 3 / 10, 16, 40);
         // The plot windows that were saved in the .EES file, brought up to date.
-        foreach (PlotData stored in _doc.CurrentPlots(res, sweep))
+        // Those that a macro made are among them.
+        foreach (PlotData stored in _session?.Plots.Select(p => p.Data) ?? _doc.CurrentPlots(res, sweep))
             sb.AppendLine(PlotMarkup.Plain(stored.Settings.Title)).AppendLine(BraillePlotter.Render(stored, columns));
         if (sweep != null && sweep.Rows.Count >= 2 && sweep.Columns.Count >= 2)
         {

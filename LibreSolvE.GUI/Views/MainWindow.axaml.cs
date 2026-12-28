@@ -21,6 +21,7 @@ public partial class MainWindow : Window
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
         Closing += OnClosing;
+        if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
     }
 
     private bool _mayClose;

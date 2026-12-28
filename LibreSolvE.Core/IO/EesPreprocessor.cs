@@ -34,7 +34,12 @@ public sealed partial class EesPreprocessResult
     public string? DoLastSource { get; set; }
     /// <summary>Variables that $Input or $Import 'clipboard' take from outside the model.</summary>
     public List<string> RequestedInputs { get; } = new();
+    /// <summary>Commands to carry out after the calculation, from $RunMacroAfter.</summary>
     public string? MacroAfterSource { get; set; }
+    /// <summary>$RunMacroAfter /A: after every run of a Parametric Table instead of after the last.</summary>
+    public bool MacroAfterEveryRun { get; set; }
+    /// <summary>The directives of the main program that exchange data with files, tables and plots, in their order.</summary>
+    public List<string> DataDirectives { get; } = new();
     public bool ComplexModeRequested { get; set; }
     public bool CheckUnitsEnabled { get; set; } = true;
     public bool WarningsEnabled { get; set; } = true;
@@ -79,6 +84,38 @@ public static partial class EesPreprocessor
     [GeneratedRegex(@"^\s*\$Import\s+(?:/[A-Za-z]\s+)*'clipboard'\s+(.+)$", RegexOptions.IgnoreCase)]
     private static partial Regex ImportClipboardRegexPattern();
     private static readonly Regex ImportClipboardRegex = ImportClipboardRegexPattern();
+    [GeneratedRegex(@"^\$RunMacroAfter\b(\s*/A\b)?\s*((?:[^{""/]|/(?!/))*)", RegexOptions.IgnoreCase)]
+    private static partial Regex RunMacroAfterRegexPattern();
+    private static readonly Regex RunMacroAfterRegex = RunMacroAfterRegexPattern();
+    [GeneratedRegex(@"^\$(Export|ExportText|ExportPlot|Import|ImportText|SaveTable|SaveLookup|SaveVarInfo|CopyToLookup|ClearLookup|ClearParametric|UpdateGuesses|StopCrit(eria)?)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DataDirectiveRegexPattern();
+    private static readonly Regex DataDirectiveRegex = DataDirectiveRegexPattern();
+
+    /// <summary>The line up to a comment: "..." , {...} or //, unless inside single quotes.</summary>
+    internal static string WithoutLineComments(string line)
+    {
+        var kept = new System.Text.StringBuilder();
+        bool quoted = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c == '\'') quoted = !quoted;
+            if (!quoted)
+            {
+                if (c == '/' && i + 1 < line.Length && line[i + 1] == '/') break;
+                if (c is '"' or '{')
+                {
+                    int end = line.IndexOf(c == '{' ? '}' : '"', i + 1);
+                    if (end < 0) break;
+                    kept.Append(' ');
+                    i = end;
+                    continue;
+                }
+            }
+            kept.Append(c);
+        }
+        return kept.ToString().Trim();
+    }
     [GeneratedRegex(@"UnitSystem\s*\(\s*'([^']+)'\s*\)", RegexOptions.IgnoreCase)]
     private static partial Regex UnitSystemCheckRegexPattern();
     private static readonly Regex UnitSystemCheckRegex = UnitSystemCheckRegexPattern();
@@ -129,17 +166,27 @@ public static partial class EesPreprocessor
         // Stack entry: (parentActive, branchTaken, currentlyActive)
         var ifStack = new Stack<(bool ParentActive, bool BranchTaken, bool Active)>();
         bool inDoLast = false;
-        bool inMacro = false;
+        bool inMacro = false, macroWanted = false;
+        int subprogramDepth = 0;
 
         foreach (var line in rawLines)
         {
             string trimmed = line.Trim();
             bool parentActive = ifStack.Count == 0 || ifStack.Peek().Active;
 
-            // Handle $RunMacroAfter ... $EndMacro
-            if (trimmed.StartsWith("$RunMacroAfter", StringComparison.OrdinalIgnoreCase))
+            // Handle $RunMacroAfter ... $EndMacro, and $RunMacroAfter file.emf
+            if (!inMacro && RunMacroAfterRegex.Match(trimmed) is { Success: true } runMacro)
             {
-                inMacro = true;
+                bool wanted = parentActive;
+                if (wanted) result.MacroAfterEveryRun = runMacro.Groups[1].Success;
+                string macroFile = runMacro.Groups[2].Value.Trim().Trim('\'');
+                if (macroFile.Length > 0)
+                {
+                    if (wanted) result.DataDirectives.Add("$RunMacroAfter " + macroFile);
+                    outLines.Add("{ $RunMacroAfter }");
+                    continue;
+                }
+                (inMacro, macroWanted) = (true, wanted);
                 outLines.Add("{ $RunMacroAfter }");
                 continue;
             }
@@ -152,7 +199,7 @@ public static partial class EesPreprocessor
                 }
                 else
                 {
-                    macroLines.Add(line);
+                    if (macroWanted) macroLines.Add(line);
                     outLines.Add("{ macro }");
                 }
                 continue;
@@ -254,9 +301,15 @@ public static partial class EesPreprocessor
                 {
                     string names = inpMatch.Success ? inpMatch.Groups[1].Value : Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "");
                     result.RequestedInputs.AddRange(names.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+                    if (impMatch.Success && subprogramDepth == 0) result.DataDirectives.Add(WithoutLineComments(trimmed));
                     outLines.Add("{ external input }");
                     continue;
                 }
+
+                // A lone END closes a subprogram: IF, REPEAT and DUPLICATE have endings of their own or appear in the main program only.
+                if (HeaderRegex.IsMatch(trimmed)) subprogramDepth = 1;
+                else if (subprogramDepth > 0 && Regex.IsMatch(trimmed, @"^END\b(?!\s*(IF|CASE))", RegexOptions.IgnoreCase)) subprogramDepth = 0;
+                if (subprogramDepth == 0 && DataDirectiveRegex.IsMatch(trimmed)) result.DataDirectives.Add(WithoutLineComments(trimmed));
 
                 string emitLine = line;
 

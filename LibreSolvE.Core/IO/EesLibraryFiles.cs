@@ -60,6 +60,7 @@ public static class EesLibraryFiles
                 string name = Encoding.GetEncoding(1252).GetString(b, pos + 1, length);
                 int unit = name.IndexOfAny(new[] { '\r', '\n' });
                 table.Columns.Add((unit < 0 ? name : name[..unit]).Trim());
+                table.Units.Add(unit < 0 ? "" : name[unit..].Trim());
                 pos += NameField;
                 for (int r = 0; r < rows; r++)
                 {

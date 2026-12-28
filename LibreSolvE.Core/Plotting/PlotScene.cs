@@ -185,7 +185,7 @@ public sealed class PlotScene
     private static List<TextRun> Run(string text) => new() { new TextRun(text, 0, false, false, false) };
 
     /// <summary>Limits around the data when none were given.</summary>
-    private static PlotAxis AxisFor(PlotAxis? given, double? min, double? max, bool log, bool grid, IEnumerable<double> data)
+    internal static PlotAxis AxisFor(PlotAxis? given, double? min, double? max, bool log, bool grid, IEnumerable<double> data)
     {
         if (given is { IsUsable: true }) return given;
         var values = data.Where(v => double.IsFinite(v) && (!log || v > 0)).ToList();
@@ -263,6 +263,8 @@ public sealed class PlotScene
         YTicks(y, x0, 1, true);
         if (right != null) YTicks(right, x1, -1, true); else YTicks(y, x1, -1, false);
 
+        foreach (PlotText t in _plot.Texts)
+            if (t.Within is { } at) Text(t.Text, x0 + at.X * (x1 - x0), y1 - at.Y * (y1 - y0), t.Size, SceneAnchor.Start, t.Angle, color: t.Color == "#000000" ? null : t.Color);
         if (placed) DrawPlaced(x, y);
         else
         {
@@ -483,7 +485,7 @@ public sealed class PlotScene
                     break;
             }
         }
-        foreach (PlotText t in _plot.Texts)
+        foreach (PlotText t in _plot.Texts.Where(t => t.Within == null))
         {
             double l = Math.Min(t.Left, t.Right) + _shiftX, r = Math.Max(t.Left, t.Right) + _shiftX, top = Math.Min(t.Top, t.Bottom) + _shiftY, bottom = Math.Max(t.Top, t.Bottom) + _shiftY;
             string ink = t.Color == "#000000" ? _ink : t.Color;

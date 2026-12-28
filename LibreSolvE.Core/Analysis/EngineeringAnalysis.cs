@@ -20,6 +20,8 @@ public sealed partial class LookupTable
     /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
     public bool IsParametric { get; init; }
     public List<string> Columns { get; } = new();
+    /// <summary>The units of the columns, as far as they are known; can be shorter than <see cref="Columns"/>.</summary>
+    public List<string> Units { get; } = new();
     public List<double[]> Rows { get; } = new();
     /// <summary>Text cells by zero-based row and column.</summary>
     public Dictionary<(int Row, int Column), string> Text { get; } = new();
@@ -61,6 +63,7 @@ public sealed partial class LookupTableStore
 
     public void RegisterTable(LookupTable table) => _tables[table.Name] = table;
     public void AddTable(LookupTable table) => _tables[table.Name] = table;
+    public void RemoveTable(string name) => _tables.Remove(name);
     public bool HasTables => _tables.Count > 0;
     public IReadOnlyCollection<LookupTable> GetAllTables() => _tables.Values;
 
@@ -164,7 +167,36 @@ public sealed partial class LookupTableStore
     /// <summary>Loads a native EES lookup table (.LKT) or a text table.</summary>
     public static LookupTable LoadFile(string path)
         => Path.GetExtension(path).Equals(".lkt", StringComparison.OrdinalIgnoreCase) && IO.EesLibraryFiles.IsNativeLookup(File.ReadAllBytes(path))
-            ? IO.EesLibraryFiles.ReadLookup(path) : LoadCsv(path);
+            ? IO.EesLibraryFiles.ReadLookup(path) : LoadText(path) ?? LoadCsv(path);
+
+    /// <summary>
+    /// An EES .TXT lookup file: the numbers of rows and columns, with a negative number of columns a line "A name [unit]" for each,
+    /// and then the cells. Null when the file is something else.
+    /// </summary>
+    private static LookupTable? LoadText(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)) return null;
+        string[] lines = File.ReadAllLines(path);
+        var size = lines.FirstOrDefault()?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>();
+        if (size.Length != 2 || !int.TryParse(size[0], out int rows) || !int.TryParse(size[1], out int columns) || columns == 0) return null;
+        int width = Math.Abs(columns), first = columns < 0 ? 1 + width : 1;
+        if (lines.Length < first) return null;
+        var table = new LookupTable(Path.GetFileNameWithoutExtension(path));
+        for (int c = 0; c < width; c++)
+        {
+            var heading = columns < 0 ? Regex.Match(lines[1 + c].Trim(), @"^\S+\s+(.*?)\s*(?:\[([^\]]*)\])?$") : Match.Empty;
+            table.Columns.Add(heading.Success && heading.Groups[1].Length > 0 ? heading.Groups[1].Value : $"COLUMN{c + 1}");
+            table.Units.Add(heading.Groups[2].Value);
+        }
+        foreach (string line in lines.Skip(first).Where(l => l.Trim().Length > 0))
+        {
+            if (rows > 0 && table.Rows.Count == rows) break;
+            var cells = line.Contains('\t') ? line.Split('\t').Select(Session.ModelFiles.Cell).ToList() : Session.ModelFiles.Values(line);
+            for (int c = 0; c < Math.Min(width, cells.Count); c++) if (cells[c].Text is { } text) table.Text[(table.Rows.Count, c)] = text;
+            table.Rows.Add(Enumerable.Range(0, width).Select(c => c < cells.Count ? cells[c].Number : double.NaN).ToArray());
+        }
+        return table;
+    }
 
     private LookupTable Need(string name) => TryGetTable(name, out var table) ? table : throw new KeyNotFoundException($"Lookup table '{name}' not found.");
 
@@ -874,6 +906,9 @@ public static partial class RisConverter
 public sealed partial class ParametricTableResult
 {
     public string SweepVariable { get; set; } = "";
+    /// <summary>The solution of every run that was solved.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<LseExecutionResult?> Runs { get; set; } = Array.Empty<LseExecutionResult?>();
     public List<string> Columns { get; } = new();
     public List<Dictionary<string, double>> Rows { get; } = new();
     /// <summary>Text cells by row and column, for string variables.</summary>

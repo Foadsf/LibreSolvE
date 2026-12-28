@@ -1,0 +1,645 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.IO;
+using LibreSolvE.Core.Plotting;
+
+namespace LibreSolvE.Core.Session;
+
+/// <summary>
+/// A model that is open, with its tables, plots, clipboard and latest solution. The engine only calculates;
+/// a session also carries out what the model asks for afterwards: $Export, $SaveTable, $RunMacroAfter and so on.
+/// </summary>
+public sealed class ModelSession
+{
+    public EesDocument Document { get; private set; }
+    public string ModelPath { get; private set; }
+    /// <summary>Where relative file names start.</summary>
+    public string Folder { get; set; }
+    public LseRunOptions Options { get; private set; }
+    public LookupTableStore Tables { get; private set; }
+    public LseExecutionResult? Solution { get; private set; }
+    public ParametricTableResult? TableResult { get; private set; }
+    public List<SessionPlot> Plots { get; } = new();
+    public IReadOnlyList<UncertaintyResult> Uncertainties { get; private set; } = Array.Empty<UncertaintyResult>();
+    public TextClipboard Clipboard { get; set; } = new();
+    /// <summary>What was done outside the model, such as files that were written.</summary>
+    public List<string> Messages { get; } = new();
+    /// <summary>Whether $RunMacroAfter is carried out.</summary>
+    public bool RunsMacros { get; set; } = true;
+    /// <summary>Lets a macro delete, rename and replace files other than the data files it exports.</summary>
+    public bool MayChangeFiles { get; set; }
+    /// <summary>Lets a macro start other programs.</summary>
+    public bool MayRunPrograms { get; set; }
+    /// <summary>Asks the user: the captions of the buttons and the question; returns the number of the button, from 1.</summary>
+    public Func<IReadOnlyList<string>, string, int>? Ask { get; set; }
+    /// <summary>Saves a plot as a picture in a format that is not SVG. Returns false when it cannot.</summary>
+    public Func<PlotData, string, bool>? SavePicture { get; set; }
+    public CancellationToken Cancellation { get; set; }
+
+    /// <summary>Variables that a macro has set.</summary>
+    public Dictionary<string, double> Numbers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> Texts { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private ModelScope? _scope;
+    private bool _inMacro;
+
+    public ModelSession(EesDocument document, string path, LseRunOptions? options = null)
+    {
+        (Document, ModelPath) = (document, Path.GetFullPath(path));
+        Options = options?.Clone() ?? new LseRunOptions();
+        Folder = Options.BaseDirectory ?? Path.GetDirectoryName(ModelPath)!;
+        Tables = Options.LookupTables ?? document.EmbeddedLookupTables;
+        LoadPlots();
+    }
+
+    public ModelSession(string path, LseRunOptions? options = null) : this(EesBinaryCodec.ReadFile(path), path, options) { }
+
+    /// <summary>
+    /// Takes over the same model after it was edited. The variables, tables and plots that macros made stay.
+    /// </summary>
+    public void Refresh(EesDocument document, LseRunOptions options)
+    {
+        (Document, Options) = (document, options.Clone());
+        Tables = Options.LookupTables ?? document.EmbeddedLookupTables;
+        Messages.Clear();
+        _scope = null;
+    }
+
+    public void Open(string path)
+    {
+        Document = EesBinaryCodec.ReadFile(path);
+        ModelPath = Path.GetFullPath(path);
+        Folder = Path.GetDirectoryName(ModelPath)!;
+        Reset();
+    }
+
+    public void New()
+    {
+        Document = new EesDocument();
+        ModelPath = Path.Combine(Folder, "untitled.lse");
+        Reset();
+    }
+
+    private void Reset()
+    {
+        Tables = Document.EmbeddedLookupTables;
+        Options.SolverSettings = new SolverSettings();
+        (Options.VariableUnits, Options.InitialUnitSystem, Options.SourceEesDocument, Options.PreprocessContext) = (null, null, null, null);
+        (Solution, TableResult, _scope) = (null, null, null);
+        LoadPlots();
+    }
+
+    private void LoadPlots()
+    {
+        Plots.Clear();
+        for (int i = 0; i < Document.Plots.Count; i++)
+        {
+            int index = i;
+            string title = Document.Plots[i].Title;
+            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", () => Document.CurrentPlots(Solution, TableResult)[index]));
+        }
+    }
+
+    // ------------------------------------------------------------------ solving
+
+    private LseRunOptions RunOptions()
+    {
+        var options = Options.Clone();
+        options.LookupTables = Tables;
+        options.Clipboard = Clipboard;
+        options.BaseDirectory = Folder;
+        options.SolverSettings.Cancellation = Cancellation;
+        if (Numbers.Count > 0) options.Overrides = Merged(options.Overrides, Numbers);
+        if (Texts.Count > 0) options.TextOverrides = Merged(options.TextOverrides, Texts);
+        return options;
+    }
+
+    private static Dictionary<string, T> Merged<T>(Dictionary<string, T>? first, Dictionary<string, T> then)
+    {
+        var all = new Dictionary<string, T>(first ?? new(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in then) all[name] = value;
+        return all;
+    }
+
+    /// <summary>Solves the equations with the variables that were assigned, and does what they ask for afterwards.</summary>
+    public LseExecutionResult Solve()
+    {
+        NeedNoConflict();
+        var result = LseEngine.RunDocument(Document, ModelPath, RunOptions());
+        Finish(result);
+        return result;
+    }
+
+    /// <summary>A variable that a macro sets cannot be set by the equations as well.</summary>
+    private void NeedNoConflict()
+    {
+        if (Numbers.Count + Texts.Count == 0) return;
+        foreach (Match m in Regex.Matches(EesPreprocessorText(), @"(?m)^[ \t]*([A-Za-z][\w#]*\$?(?:\[\d+(?:,\d+)*\])?)\s*=\s*('[^'\r\n]*'|[-+.\d][\d.eE+-]*)\s*(\[[^\]]*\]\s*)?(;|$)"))
+            if (Numbers.ContainsKey(m.Groups[1].Value) || Texts.ContainsKey(m.Groups[1].Value))
+                throw new InvalidOperationException($"{m.Groups[1].Value} is set by the macro and by the equations. Remove one of them, or use Reset {m.Groups[1].Value} in the macro.");
+    }
+
+    private string EesPreprocessorText() => Regex.Replace(Document.EquationsText, "\"[^\"]*\"|\\{[^}]*\\}|//[^\n]*", "").Replace("\r", "");
+
+    /// <summary>Takes over a solution, also one that was calculated elsewhere, and carries out the directives of the model.</summary>
+    public void Finish(LseExecutionResult result)
+    {
+        Solution = result;
+        _scope = null;
+        if (!result.Succeeded) return;
+        UpdatePlots();
+        RunDirectives(result, new[] { result });
+        if (RunsMacros && !_inMacro) RunMacroAfter(result);
+    }
+
+    public ParametricTableResult SolveTable(EesParametricTable table, TableRunOptions? how = null)
+    {
+        NeedNoConflict();
+        how ??= new TableRunOptions();
+        // With /A the macro may change the table between runs, so they are solved one at a time.
+        if (RunsMacros && !_inMacro && Regex.IsMatch(Document.EquationsText, @"(?mi)^\s*\$RunMacroAfter\s+/A\b"))
+        {
+            ParametricTableResult? all = null;
+            var runs = new LseExecutionResult?[table.Rows.Count];
+            for (int r = Math.Max(1, how.FirstRow); r <= Math.Min(how.LastRow, table.Rows.Count); r++)
+            {
+                var one = ParametricTableSolver.Solve(Document, ModelPath, table, RunOptions(), how with { FirstRow = r, LastRow = r });
+                Store(table, one, r, r);
+                runs[r - 1] = one.Runs[r - 1];
+                if (all != null) foreach (var (row, why) in all.Failures) one.Failures[row] = why;
+                one.ConvergedRuns += all?.ConvergedRuns ?? 0;
+                all = one;
+                if (runs[r - 1] is { Succeeded: true } solved) { Solution = solved; _scope = null; RunMacroAfter(solved); }
+                else if (how.StopAtError) break;
+            }
+            if (all == null) throw new InvalidOperationException($"Table '{table.Name}' has no runs in {how.FirstRow}..{how.LastRow}.");
+            all.Runs = runs;
+            FinishTable(all);
+            return all;
+        }
+        var result = ParametricTableSolver.Solve(Document, ModelPath, table, RunOptions(), how);
+        Store(table, result, how.FirstRow, how.LastRow);
+        FinishTable(result);
+        if (RunsMacros && !_inMacro && result.Runs.LastOrDefault(r => r is { Succeeded: true }) is { } last) RunMacroAfter(last);
+        return result;
+    }
+
+    /// <summary>Takes over a solved table and carries out the directives for each of its runs.</summary>
+    public void FinishTable(ParametricTableResult result)
+    {
+        TableResult = result;
+        _scope = null;
+        var runs = result.Runs.OfType<LseExecutionResult>().Where(r => r.Succeeded).ToList();
+        if (runs.Count == 0) return;
+        Solution = runs[^1];
+        foreach (var run in runs) InputDirectives.CopyToLookups(run.DataDirectives, run.Store!, Tables, Folder);
+        UpdatePlots();
+        RunDirectives(runs[^1], runs);
+    }
+
+    /// <summary>Curves for which "automatic update" is on in the file follow their tables.</summary>
+    private void UpdatePlots()
+    {
+        foreach (var plot in Plots) plot.Update();
+    }
+
+    /// <summary>Puts the calculated cells of a result in the table, so that they can be shown, saved and plotted.</summary>
+    private static void Store(EesParametricTable table, ParametricTableResult result, int firstRow, int lastRow)
+    {
+        for (int r = Math.Max(1, firstRow) - 1; r < Math.Min(lastRow, table.Rows.Count); r++)
+            for (int c = 0; c < table.Columns.Count; c++)
+                if (!table.IsInput[r][c])
+                {
+                    table.Rows[r][c] = result.Rows[r].TryGetValue(table.Columns[c], out double v) ? v : double.NaN;
+                    table.Text[r][c] = result.Text.GetValueOrDefault((r, table.Columns[c]));
+                }
+    }
+
+    private void RunMacroAfter(LseExecutionResult result)
+    {
+        var sources = result.DataDirectives.Where(d => d.StartsWith("$RunMacroAfter ", StringComparison.OrdinalIgnoreCase)).Select(d => d["$RunMacroAfter ".Length..].Trim()).ToList();
+        if (sources.Count == 0 && string.IsNullOrWhiteSpace(result.MacroAfter)) return;
+        _inMacro = true;
+        try
+        {
+            var runner = new MacroRunner(this);
+            foreach (string file in sources) runner.RunFile(ModelFiles.Resolve(file, Folder));
+            if (!string.IsNullOrWhiteSpace(result.MacroAfter)) runner.Run(result.MacroAfter);
+            if (runner.Error != null) Messages.Add($"The macro after the calculation stopped: {runner.Error}");
+        }
+        catch (Exception failure) when (failure is IOException or UnauthorizedAccessException) { Messages.Add($"The macro after the calculation was not run: {failure.Message}"); }
+        finally { _inMacro = false; }
+    }
+
+    // ------------------------------------------------------------------ variables
+
+    /// <summary>A copy in which every value counts as given.</summary>
+    internal static VariableStore Given(VariableStore store)
+    {
+        var copy = store.NewScope();
+        foreach (string name in store.GetAllVariableNames()) copy.SetVariable(name, store.GetVariable(name));
+        foreach (var (name, text) in store.GetAllStringVariables()) copy.SetStringVariable(name, text);
+        foreach (var (name, unit) in store.GetAllUnits()) copy.SetUnit(name, unit);
+        return copy;
+    }
+
+    /// <summary>The latest solution together with the variables that were assigned.</summary>
+    public ModelScope Scope
+    {
+        get
+        {
+            if (_scope != null) return _scope;
+            VariableStore store = Solution?.Store is { } solved ? Given(solved) : new VariableStore { UnitSystem = Options.InitialUnitSystem ?? Document.UnitSystem };
+            foreach (var (name, value) in Numbers) store.SetVariable(name, value);
+            foreach (var (name, text) in Texts) store.SetStringVariable(name, text);
+            var known = Tables.ShallowCopy();
+            foreach (var table in Document.ParametricTables) if (!known.TryGetTable(table.Name, out _)) known.AddTable(AsLookup(table));
+            return _scope = new ModelScope(store, known, Folder, Solution?.Ast);
+        }
+    }
+
+    private static LookupTable AsLookup(EesParametricTable table)
+    {
+        var lookup = new LookupTable(table.Name, table.Columns) { IsParametric = true };
+        lookup.Rows.AddRange(table.Rows);
+        for (int r = 0; r < table.Rows.Count; r++) for (int c = 0; c < table.Columns.Count; c++) if (table.Text[r][c] is { Length: > 0 } text) lookup.Text[(r, c)] = text;
+        return lookup;
+    }
+
+    /// <summary>For changes to tables, which the scope may have a copy of.</summary>
+    internal void Changed() => _scope = null;
+
+    public void Assign(string name, DataCell value)
+    {
+        Scope.Set(name, value);
+        if (ModelScope.IsText(name)) Texts[name] = Scope.Store.GetStringVariable(name);
+        else Numbers[name] = value.Number;
+    }
+
+    public void Unassign(string name)
+    {
+        Numbers.Remove(name);
+        Texts.Remove(name);
+        _scope = null;
+    }
+
+    private string UnitOf(string variable) => Solution?.Store?.GetUnit(variable) is { Length: > 0 } unit ? unit : Document.Variables.FirstOrDefault(v => v.Name.Equals(variable, StringComparison.OrdinalIgnoreCase))?.Units ?? "";
+
+    /// <summary>Guess, limits and units of a variable; null leaves one as it is.</summary>
+    public void SetVariableInfo(string name, double? guess = null, double? lower = null, double? upper = null, string? units = null)
+    {
+        var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (info == null) Document.Variables.Add(info = new EesVariableInfo { Name = name });
+        var settings = Options.SolverSettings.GetVariableSettings(name);
+        if (guess is { } g) { info.SetGuess(g); Options.SolverSettings.SetGuessValue(name, g); }
+        if (lower != null || upper != null)
+        {
+            double? lo = lower ?? info.LowerBound ?? (settings.HasLowerBound ? settings.LowerBound : null), hi = upper ?? info.UpperBound ?? (settings.HasUpperBound ? settings.UpperBound : null);
+            (info.LowerBound, info.UpperBound) = (lo, hi);
+            Options.SolverSettings.SetBounds(name, lo, hi);
+        }
+        if (units != null)
+        {
+            info.Units = units;
+            Options.VariableUnits = new Dictionary<string, string>(Options.VariableUnits ?? new(), StringComparer.OrdinalIgnoreCase) { [name] = units };
+        }
+    }
+
+    public void UpdateGuesses()
+    {
+        if (Solution is not { Succeeded: true, Store: { } store }) throw new InvalidOperationException("There is no solution to take the guess values from.");
+        foreach (string name in store.GetAllVariableNames()) if (double.IsFinite(store.GetVariable(name))) SetVariableInfo(name, guess: store.GetVariable(name));
+    }
+
+    public void ResetGuesses()
+    {
+        foreach (var info in Document.Variables) (info.GuessValue, info.HasNonDefaultGuess) = (1, false);
+        var old = Options.SolverSettings;
+        var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds };
+        foreach (var (name, v) in old.AllVariableSettings) if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
+        Options.SolverSettings = fresh;
+    }
+
+    public void SetStopCriteria(CommandText command)
+    {
+        var settings = Options.SolverSettings;
+        InputDirectives.ApplyStopCriteria(command, settings, Scope.Number);
+        // The document holds criteria of its own, of which the engine takes the strictest.
+        (Document.ResidualTolerance, Document.ChangeTolerance, Document.MaxIterations) = (settings.Tolerance, settings.ChangeTolerance, settings.MaxIterations);
+    }
+
+    public void SetUnits(string words)
+    {
+        Options.InitialUnitSystem = (Options.InitialUnitSystem ?? Document.UnitSystem).Copy();
+        Options.InitialUnitSystem.ApplyDirective("$UnitSystem " + words);
+        Document.UnitSystem = Options.InitialUnitSystem.Copy();
+        _scope = null;
+    }
+
+    // ------------------------------------------------------------------ analyses
+
+    public OptimizationResult Optimize(OptimizationSpec spec)
+    {
+        var (source, options) = LseEngine.PrepareDocument(Document, ModelPath, RunOptions());
+        var best = LseEngine.RunOptimization(source, spec, options);
+        if (!best.Converged) throw new InvalidOperationException(best.FailureMessage ?? "No optimum was found.");
+        if (best.Solution != null) Finish(best.Solution);
+        return best;
+    }
+
+    public (double Lower, double Upper) LimitsOf(string name)
+    {
+        var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        var set = Options.SolverSettings.GetVariableSettings(name);
+        double? lower = info?.LowerBound ?? (set.HasLowerBound ? set.LowerBound : null), upper = info?.UpperBound ?? (set.HasUpperBound ? set.UpperBound : null);
+        return lower is { } lo && upper is { } hi && double.IsFinite(lo) && double.IsFinite(hi) ? (lo, hi) : throw new InvalidOperationException($"{name} needs a lower and an upper limit; set them with VarInfo {name} Lower=... Upper=...");
+    }
+
+    public ParametricTableResult OptimizeTable(EesParametricTable table, OptimizationSpec spec, int first, int last) => ByRun(table, first, last, part => LseEngine.RunMinMaxTable(Document, ModelPath, part, spec, RunOptions()));
+
+    public IReadOnlyList<UncertaintyResult> Propagate(IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs)
+    {
+        var (source, options) = LseEngine.PrepareDocument(Document, ModelPath, RunOptions());
+        return Uncertainties = LseEngine.RunUncertaintyAnalysis(source, targets, inputs, options);
+    }
+
+    public ParametricTableResult PropagateTable(EesParametricTable table, IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs, int first, int last) =>
+        ByRun(table, first, last, part => LseEngine.RunUncertaintyTable(Document, ModelPath, part, targets, inputs, RunOptions()));
+
+    private ParametricTableResult ByRun(EesParametricTable table, int first, int last, Func<EesParametricTable, ParametricTableResult> analyse)
+    {
+        (first, last) = (Math.Max(1, first), Math.Min(last, table.Rows.Count));
+        var part = new EesParametricTable { Name = table.Name };
+        part.Columns.AddRange(table.Columns);
+        for (int r = first - 1; r < last; r++) { part.Rows.Add(table.Rows[r]); part.IsInput.Add(table.IsInput[r]); part.Text.Add(table.Text[r]); }
+        var result = analyse(part);
+        foreach (string column in result.Columns.Concat(result.Rows.SelectMany(r => r.Keys)).Where(c => c.StartsWith("U_", StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
+            if (!table.Columns.Contains(column, StringComparer.OrdinalIgnoreCase)) ParametricEdit.AddColumn(table, column);
+        for (int r = 0; r < result.Rows.Count; r++)
+            for (int c = 0; c < table.Columns.Count; c++)
+                if (!table.IsInput[first - 1 + r][c]) table.Rows[first - 1 + r][c] = result.Rows[r].TryGetValue(table.Columns[c], out double v) ? v : double.NaN;
+        TableResult = result;
+        _scope = null;
+        UpdatePlots();
+        return result;
+    }
+
+    // ------------------------------------------------------------------ tables
+
+    public EesParametricTable Parametric(string word) => Numbered(Document.ParametricTables, word, t => t.Name, "Parametric table");
+
+    public LookupTable Lookup(string word)
+    {
+        string name = Scope.Text(word);
+        return Tables.TryGetTable(name, out var table) ? table : Numbered(Tables.GetAllTables().Where(t => !t.IsParametric).ToList(), word, t => t.Name, "Lookup table");
+    }
+
+    /// <summary>By name, or by its number from 1.</summary>
+    private T Numbered<T>(IReadOnlyList<T> all, string word, Func<T, string> nameOf, string what) where T : class
+    {
+        string name = Scope.Text(word);
+        return all.FirstOrDefault(t => nameOf(t).Trim().Equals(name.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? (int.TryParse(name, out int number) && number >= 1 && number <= all.Count ? all[number - 1] : null)
+            ?? throw new KeyNotFoundException($"There is no {what} '{name}'.{(all.Count > 0 ? $" There {(all.Count == 1 ? "is" : "are")} {string.Join(", ", all.Select(t => $"'{nameOf(t)}'"))}." : "")}");
+    }
+
+    private static readonly Regex Numbering = new(@"^(PAR|LOOK|ARR|INT)(?:AMETRIC|UP|AYS|EGRAL)?(\d*)$", RegexOptions.IgnoreCase);
+
+    /// <summary>A table by its name or as PAR1, LOOK2, ARR and INT; also as $SaveTable names them: 'Lookup:my table'.</summary>
+    public DataTable Table(string word)
+    {
+        string name = Scope.Text(word).Trim();
+        int colon = name.IndexOf(':');
+        if (colon > 0 && Numbering.Match(name[..colon]) is { Success: true } kind) return OfKind(kind.Groups[1].Value, "'" + name[(colon + 1)..].Trim() + "'");
+        if (Document.ParametricTables.FirstOrDefault(t => t.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)) is { } parametric) return DataTable.Of(parametric, UnitOf);
+        if (Tables.TryGetTable(name, out var lookup)) return DataTable.Of(lookup);
+        if (name.Equals("Main", StringComparison.OrdinalIgnoreCase)) return OfKind("ARR", "1");
+        return Numbering.Match(name) is { Success: true } m ? OfKind(m.Groups[1].Value, m.Groups[2].Value is { Length: > 0 } n ? n : "1") : throw new KeyNotFoundException($"There is no table '{name}'.");
+    }
+
+    private DataTable OfKind(string kind, string which)
+    {
+        switch (kind.ToUpperInvariant())
+        {
+            case "PAR": return DataTable.Of(Parametric(which), UnitOf);
+            case "LOOK": return DataTable.Of(Lookup(which));
+            case "ARR":
+                var arrays = DataTable.OfArrays(Scope.Store);
+                return arrays.Rows.Count > 0 ? arrays : throw new InvalidOperationException("The solution has no arrays.");
+            default:
+                return Solution?.IntegralTable is { Count: > 0 } integral ? DataTable.OfIntegral(integral, UnitOf) : throw new InvalidOperationException("The solution has no Integral table. The $IntegralTable directive makes one.");
+        }
+    }
+
+    // ------------------------------------------------------------------ files
+
+    private void Write(string file, string text, bool append)
+    {
+        if (ModelFiles.IsClipboard(file))
+        {
+            Clipboard.Text = append ? Clipboard.Text + text : text;
+            return;
+        }
+        string path = ModelFiles.Write(file, Folder, text, append);
+        Messages.Add($"Wrote {path}");
+    }
+
+    private void RunDirectives(LseExecutionResult last, IReadOnlyList<LseExecutionResult> runs)
+    {
+        foreach (string line in last.DataDirectives)
+        {
+            var directive = CommandText.Parse(line);
+            try
+            {
+                switch (directive.Name.ToUpperInvariant())
+                {
+                    case "$EXPORT":
+                    case "$EXPORTTEXT":
+                        Export(directive, (directive.Has("F") || directive.Has("C") ? new[] { last } : runs).Select(r => new ModelScope(Given(r.Store!), Tables, Folder, r.Ast)).ToList());
+                        break;
+                    case "$SAVETABLE": SaveTable(directive, directive.Arguments); break;
+                    case "$SAVELOOKUP": SaveTable(directive, directive.Arguments.Select((a, i) => i == 0 ? $"'Lookup:{Scope.Text(a)}'" : a).ToList()); break;
+                    case "$SAVEVARINFO": SaveVariableInfo(directive.Arguments.Count > 0 ? Scope.Text(directive.Arguments[0]) : Path.ChangeExtension(ModelPath, ".var")); break;
+                    case "$EXPORTPLOT": SavePlot(directive.Need(1, "the name of a plot"), Scope.Text(directive.Need(0, "the name of a file"))); break;
+                    case "$UPDATEGUESSES": UpdateGuesses(); break;
+                    case "$CLEARPARAMETRIC": break; // calculated cells are always cleared before a table is solved
+                }
+            }
+            catch (Exception failure) when (failure is not OperationCanceledException) { Messages.Add($"{directive.Name}: {failure.Message}"); }
+        }
+    }
+
+    /// <summary>Export and ExportText, once for every scope: the runs of a table, or a single solution.</summary>
+    public void Export(CommandText command, IReadOnlyList<ModelScope> scopes)
+    {
+        bool lines = command.Name.TrimStart('$').Equals("ExportText", StringComparison.OrdinalIgnoreCase);
+        string file = scopes[^1].Text(command.Need(0, "the name of a file"));
+        bool clipboard = ModelFiles.IsClipboard(file);
+        string extension = clipboard ? "" : Path.GetExtension(file).ToLowerInvariant();
+        bool lookup = extension == ".txt" && !command.Has("H") && !lines;
+        char separator = extension == ".csv" ? ',' : '\t';
+        bool quotes = !command.Has("Q") && !lines, names = command.Has("V") && !lookup, units = command.Has("U") && !lookup;
+        var text = new StringBuilder();
+        List<(string Name, string Format)> columns = new();
+        foreach (var scope in scopes)
+        {
+            columns.Clear();
+            var cells = new List<string>();
+            foreach (string word in command.Arguments.Skip(1))
+            {
+                int colon = word.StartsWith('\'') ? -1 : word.LastIndexOf(':');
+                string? format = colon > 0 && Regex.IsMatch(word[(colon + 1)..], "^[AEFGaefg][0-9]*$") ? word[(colon + 1)..] : null;
+                string item = format == null ? word : word[..colon];
+                foreach (string name in ModelScope.IsName(item) ? scope.Names(item) : new[] { item })
+                {
+                    DataCell cell = scope.Value(name);
+                    string shown = cell.Text != null ? quotes ? $"'{cell.Text}'" : cell.Text : ModelFiles.Number(cell.Number, format ?? (command.Has("D") ? "A" : null));
+                    if (names) shown = name + "\t" + shown;
+                    if (units && ModelScope.IsName(name) && scope.Store.GetUnit(name) is { Length: > 0 } unit) shown += $"\t[{unit}]";
+                    cells.Add(shown);
+                    columns.Add((ModelScope.IsName(name) ? scope.Store.GetUnit(name) is { Length: > 0 } u ? $"{name} [{u}]" : name : $"COLUMN{columns.Count + 1}", cell.Text != null ? "S" : (format ?? (command.Has("D") ? "A" : "E8")).ToUpperInvariant()));
+                }
+            }
+            bool own = lines || command.Has("N") && !lookup;
+            text.Append(string.Join(own ? "\r\n" : separator.ToString(), cells)).Append(command.Has("L") && !own ? separator.ToString() : "\r\n");
+        }
+        if (!lookup) { Write(file, text.ToString(), command.Has("A")); return; }
+
+        // An EES lookup file begins with its size, which grows when rows are appended.
+        int rows = scopes.Count;
+        string path = ModelFiles.Resolve(file, Folder), before = "";
+        if (command.Has("A") && File.Exists(path) && Regex.Match(File.ReadAllText(path), @"^(\d+)([ \t]+-(\d+)\r?\n)([\s\S]*)$") is { Success: true } old && old.Groups[3].Value == columns.Count.ToString(CultureInfo.InvariantCulture))
+        {
+            rows += int.Parse(old.Groups[1].Value, CultureInfo.InvariantCulture);
+            before = old.Groups[4].Value;
+        }
+        else before = string.Concat(columns.Select(c => $"{c.Format} {c.Name}\r\n"));
+        Write(file, $"{rows}\t-{columns.Count}\r\n{before}{text}", false);
+    }
+
+    /// <summary>'Table' 'File' /A /C1..10 /E /N /R2..5 /T /Q</summary>
+    public void SaveTable(CommandText command, IReadOnlyList<string> arguments)
+    {
+        if (arguments.Count < 2) throw new FormatException($"{command.Name} needs the name of a table and of a file.");
+        string file = Scope.Text(arguments[1]);
+        if (file.StartsWith('?')) throw new NotSupportedException("A file name that is asked for with ? is not supported; write the name of the file.");
+        DataTable table = Table(arguments[0]);
+        var (row, lastRow) = command.Option("R") is { Length: > 0 } r ? Scope.Range(r) : (1, table.Rows.Count);
+        var (column, lastColumn) = command.Option("C") is { Length: > 0 } c ? Scope.Range(c) : (1, table.Columns.Count);
+        table = table.Part(row, column, lastRow, lastColumn);
+        string extension = Path.GetExtension(file).ToLowerInvariant();
+        if (extension is ".lkt" or ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files can be read but not written. A .txt file with the options /E /N holds the same and opens in EES as a Lookup table.");
+        Write(file, table.ToText(extension == ".csv" ? ',' : '\t', command.Has("N"), command.Has("T"), command.Has("E") && extension == ".txt", !command.Has("Q")), command.Has("A"));
+    }
+
+    /// <summary>The Solution window as text.</summary>
+    public string SolutionText()
+    {
+        if (Solution?.Store is not { } store || !Solution.Succeeded) throw new InvalidOperationException("There is no solution.");
+        var text = new StringBuilder($"Unit Settings: {Solution.UnitSystem}\r\n");
+        var values = store.GetAllVariableNames().Where(n => n != "TableRun#").ToDictionary(n => n, n => store.GetVariable(n).ToString("G6", CultureInfo.InvariantCulture), StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in store.GetAllStringVariables()) if (!name.StartsWith("EESFile", StringComparison.OrdinalIgnoreCase) && name != "TableName$") values[name] = $"'{value}'";
+        foreach (var (name, value) in values.OrderBy(v => v.Key, VariableNameOrder.Instance))
+            text.Append(name).Append(" = ").Append(value).Append(store.GetUnit(name) is { Length: > 0 } unit ? $" [{unit}]" : "").Append("\r\n");
+        return text.ToString();
+    }
+
+    public void SaveSolution(string file, bool append) => Write(file, SolutionText(), append);
+
+    private void SaveVariableInfo(string file)
+    {
+        // As $VarInfo lines, which an equation file or $Include can read.
+        var text = new StringBuilder();
+        foreach (var v in Document.Variables.Where(v => v.HasNonDefaultGuess || v.LowerBound != null || v.UpperBound != null || v.Units.Length > 0))
+        {
+            string Number(double value) => ModelFiles.Number(value);
+            text.Append("$VarInfo ").Append(v.Name);
+            if (v.HasNonDefaultGuess) text.Append(" guess=").Append(Number(v.GuessValue));
+            if (v.LowerBound is { } lower) text.Append(" lower=").Append(Number(lower));
+            if (v.UpperBound is { } upper) text.Append(" upper=").Append(Number(upper));
+            if (v.Units.Length > 0) text.Append(" units='").Append(v.Units).Append('\'');
+            text.Append("\r\n");
+        }
+        Write(file, text.ToString(), false);
+    }
+
+    /// <summary>Saves the model itself.</summary>
+    public string Save(string? file = null)
+    {
+        string path = file == null ? ModelPath : ModelFiles.Resolve(file, Folder);
+        if (Path.GetExtension(path).ToLowerInvariant() is not (".ees" or ".eez" or ".lse" or ".txt")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' was not written: a model is saved as .ees, .eez, .lse or .txt.");
+        if (Solution is { Succeeded: true, Store: { } store }) Document.SetSolution(store);
+        EesBinaryCodec.WriteFile(Document, path);
+        ModelPath = path;
+        Messages.Add($"Wrote {path}");
+        return path;
+    }
+
+    // ------------------------------------------------------------------ plots
+
+    /// <summary>By name, by number from 1, or 0 for the one that is in front: the last.</summary>
+    public SessionPlot Plot(string word) => Plots.Count > 0 && Scope.Text(word) == "0" ? Plots[^1] : Numbered(Plots, word, p => p.Name, "plot");
+
+    public void SavePlot(string plot, string file)
+    {
+        PlotData data = Plot(plot).Data;
+        string path = ModelFiles.Resolve(file, Folder), extension = Path.GetExtension(path).ToLowerInvariant();
+        if (extension is not (".svg" or ".png" or ".jpg" or ".jpeg" or ".bmp" or ".tif" or ".gif" or ".emf")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' is not the name of a picture.");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (extension != ".svg" && SavePicture?.Invoke(data, path) != true) path = Path.ChangeExtension(path, ".svg");
+        if (Path.GetExtension(path) == ".svg") new SvgPlotRenderer().SaveToFile(data, path);
+        Messages.Add($"Wrote {path}");
+    }
+}
+
+/// <summary>Changes to a Parametric table. Rows count from 1.</summary>
+internal static class ParametricEdit
+{
+    public static void AddColumn(EesParametricTable table, string name)
+    {
+        table.Columns.Add(name);
+        for (int r = 0; r < table.Rows.Count; r++)
+        {
+            table.Rows[r] = table.Rows[r].Append(double.NaN).ToArray();
+            table.IsInput[r] = table.IsInput[r].Append(false).ToArray();
+            table.Text[r] = table.Text[r].Append(null).ToArray();
+        }
+    }
+
+    public static void InsertRows(EesParametricTable table, int after, int count)
+    {
+        after = Math.Clamp(after, 0, table.Rows.Count);
+        int width = table.Columns.Count;
+        for (int i = 0; i < count; i++)
+        {
+            table.Rows.Insert(after, Enumerable.Repeat(double.NaN, width).ToArray());
+            table.IsInput.Insert(after, new bool[width]);
+            table.Text.Insert(after, new string?[width]);
+        }
+    }
+
+    public static void DeleteRows(EesParametricTable table, int first, int count)
+    {
+        count = Math.Min(count, table.Rows.Count - first + 1);
+        if (first < 1 || count < 1) return;
+        table.Rows.RemoveRange(first - 1, count);
+        table.IsInput.RemoveRange(first - 1, count);
+        table.Text.RemoveRange(first - 1, count);
+    }
+
+    /// <summary>An empty cell is one that the equations calculate.</summary>
+    public static void Set(EesParametricTable table, int row, int column, DataCell cell)
+    {
+        if (row < 1 || row > table.Rows.Count) throw new ArgumentOutOfRangeException(nameof(row), $"Table '{table.Name}' has no run {row}.");
+        table.Rows[row - 1][column] = cell.Number;
+        table.Text[row - 1][column] = cell.Text;
+        table.IsInput[row - 1][column] = !cell.IsEmpty;
+    }
+
+    public static int ColumnOf(EesParametricTable table, string column) =>
+        table.Columns.FindIndex(c => c.Equals(column, StringComparison.OrdinalIgnoreCase)) is >= 0 and var found ? found
+        : int.TryParse(column, out int number) && number >= 1 && number <= table.Columns.Count ? number - 1 : throw new KeyNotFoundException($"Table '{table.Name}' has no column '{column}'.");
+}

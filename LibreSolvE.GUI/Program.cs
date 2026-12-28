@@ -8,6 +8,8 @@ namespace LibreSolvE.GUI;
 sealed class Program
 {
     public static string? InitialFilePath { get; private set; }
+    /// <summary>A macro named on the command line, played when the window is open.</summary>
+    public static string? InitialMacroPath { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
@@ -25,12 +27,17 @@ sealed class Program
             return 0;
         }
 
-        InitialFilePath = args.FirstOrDefault(a => !a.StartsWith('-'));
-        if (InitialFilePath != null && !System.IO.File.Exists(InitialFilePath))
+        var files = args.Where(a => !a.StartsWith('-')).ToList();
+        if (files.FirstOrDefault(f => !System.IO.File.Exists(f)) is { } missing)
         {
-            Console.Error.WriteLine($"Error: file not found: '{InitialFilePath}'.");
+            Console.Error.WriteLine($"Error: file not found: '{missing}'.");
             return 2;
         }
+        InitialMacroPath = files.FirstOrDefault(f => f.EndsWith(".emf", StringComparison.OrdinalIgnoreCase));
+        InitialFilePath = files.FirstOrDefault(f => f != InitialMacroPath);
+        // The files that a macro opens are usually beside it.
+        if (InitialMacroPath != null && InitialFilePath == null)
+            System.IO.Directory.SetCurrentDirectory(System.IO.Path.GetDirectoryName(InitialMacroPath = System.IO.Path.GetFullPath(InitialMacroPath))!);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

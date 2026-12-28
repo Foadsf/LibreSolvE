@@ -29,6 +29,10 @@ public sealed class LseRunOptions
     public bool FailOnUnitMismatch { get; set; }
     public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
+    /// <summary>Text variables that are given outside the equations.</summary>
+    public Dictionary<string, string>? TextOverrides { get; set; }
+    /// <summary>Where $Import 'clipboard' reads. Without one, or when it is empty, the values must come from elsewhere.</summary>
+    public Session.TextClipboard? Clipboard { get; set; }
     public UnitSystemConfig? InitialUnitSystem { get; set; }
     public EesPreprocessContext? PreprocessContext { get; set; }
     public Dictionary<string, string>? VariableUnits { get; set; }
@@ -66,6 +70,11 @@ public sealed class LseExecutionResult
     internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
     /// <summary>The executor of this run, to evaluate its equations at other values.</summary>
     internal StatementExecutor? Executor { get; set; }
+    /// <summary>What the model asks a program to do with the solution: $Export, $SaveTable, $RunMacroAfter ... See <see cref="Session.ModelSession"/>.</summary>
+    public IReadOnlyList<string> DataDirectives { get; set; } = Array.Empty<string>();
+    /// <summary>The commands between $RunMacroAfter and $EndMacro.</summary>
+    public string? MacroAfter { get; set; }
+    public bool MacroAfterEveryRun { get; set; }
     public bool ParseSucceeded { get; set; }
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
@@ -96,6 +105,12 @@ public sealed class PreparedLseModel
     internal bool AutoUnits { get; init; }
     internal IReadOnlyList<string> RequestedInputs { get; init; } = Array.Empty<string>();
     internal SolverSettings BaseSettings { get; init; } = new();
+    /// <summary>Values given outside the equations or read by $Import.</summary>
+    internal Dictionary<string, double> GivenNumbers { get; init; } = new();
+    internal Dictionary<string, string> GivenTexts { get; init; } = new();
+    internal IReadOnlyList<string> DataDirectives { get; init; } = Array.Empty<string>();
+    internal string? MacroAfter { get; init; }
+    internal bool MacroAfterEveryRun { get; init; }
     internal UnitSystemConfig? InitialUnitSystem { get; init; }
     internal LookupTableStore? LookupTables { get; init; }
     internal bool FailOnUnitMismatch { get; init; }
@@ -182,10 +197,12 @@ public static partial class LseEngine
             SolverSettings = options?.SolverSettings.Clone() ?? new SolverSettings(),
             BaseDirectory = options?.BaseDirectory ?? Path.GetDirectoryName(Path.GetFullPath(path)),
             ModelPath = options?.ModelPath ?? Path.GetFullPath(path),
-            LookupTables = options?.LookupTables ?? (doc.EmbeddedLookupTables.HasTables ? doc.EmbeddedLookupTables : null),
+            LookupTables = options?.LookupTables ?? doc.EmbeddedLookupTables,
             FailOnUnitMismatch = options?.FailOnUnitMismatch ?? false,
             AutoUnits = options?.AutoUnits ?? false,
             Overrides = options?.Overrides,
+            TextOverrides = options?.TextOverrides,
+            Clipboard = options?.Clipboard,
             InitialUnitSystem = options?.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
             PreprocessContext = options?.PreprocessContext,
             VariableUnits = options?.VariableUnits,
@@ -237,7 +254,10 @@ public static partial class LseEngine
             if (string.IsNullOrEmpty(ppCtx.BaseDirectory)) ppCtx.BaseDirectory = options.BaseDirectory;
             if (ppCtx.InitialUnitSystem == null) ppCtx.InitialUnitSystem = options.InitialUnitSystem;
 
+            foreach (var (name, text) in options.TextOverrides ?? new()) ppCtx.StringVariables[name] = text;
+
             var pp = EesPreprocessor.Process(sourceText, ppCtx);
+            (result.DataDirectives, result.MacroAfter, result.MacroAfterEveryRun) = (pp.DataDirectives, pp.MacroAfterSource, pp.MacroAfterEveryRun);
             string expandedSource = pp.ExpandedSource;
             var superset = SupersetDirectiveParser.Extract(expandedSource);
             var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
@@ -255,8 +275,11 @@ public static partial class LseEngine
             result.Ast = fileNode;
             result.FormattedEquations.AddRange(FormattedEquationRenderer.RenderUnicode(fileNode));
 
+            var activeLookupTables = options.LookupTables ?? new LookupTableStore();
+            var (givenNumbers, givenTexts) = Session.InputDirectives.Read(pp.DataDirectives, fileNode, options, activeLookupTables);
+
             // Canonical Continuum PDE lowering (if {$PDE ...} directives are present)
-            var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, options.Overrides);
+            var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, givenNumbers);
             result.PdeInfo = pdeInfo;
             result.DiscretizedAst = pdeInfo != null ? execAst : null;
 
@@ -285,6 +308,7 @@ public static partial class LseEngine
             if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
             if (superset.RequestedTolerance.HasValue) settings.Tolerance = superset.RequestedTolerance.Value;
             if (superset.RequestedMaxIterations.HasValue) settings.MaxIterations = superset.RequestedMaxIterations.Value;
+            Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
             foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
             foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
 
@@ -303,9 +327,8 @@ public static partial class LseEngine
             if (!autoUnits)
                 UnitParser.ApplyUnitsToVariableStore(store, unitsDict);
 
-            if (options.Overrides != null)
-                foreach (var kvp in options.Overrides)
-                    store.SetVariable(kvp.Key, kvp.Value);
+            foreach (var (name, value) in givenNumbers) store.SetVariable(name, value);
+            foreach (var (name, text) in givenTexts) store.SetStringVariable(name, text);
 
             var executor = new StatementExecutor(store, registry, settings)
             {
@@ -319,7 +342,6 @@ public static partial class LseEngine
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
             }
-            var activeLookupTables = options.LookupTables ?? new LookupTableStore();
             UserlibLoader.LoadInto(execAst, expandedSource, options.BaseDirectory, activeLookupTables, ParseToAst);
             executor.LookupTables = activeLookupTables;
 
@@ -360,6 +382,8 @@ public static partial class LseEngine
                 doLastExec.Execute(doLastAst, null);
                 doLastExec.SolveRemainingAlgebraicEquations();
             }
+
+            if (ok) Session.InputDirectives.CopyToLookups(pp.DataDirectives, store, activeLookupTables, options.BaseDirectory);
 
             // In AutoUnits mode, convert solved SI values back to each variable's requested display unit
             if (autoUnits && ok && autoDisplayUnits != null)
@@ -459,6 +483,7 @@ public static partial class LseEngine
         };
         if (string.IsNullOrEmpty(ppCtx.BaseDirectory)) ppCtx.BaseDirectory = options.BaseDirectory;
         if (ppCtx.InitialUnitSystem == null) ppCtx.InitialUnitSystem = options.InitialUnitSystem;
+        foreach (var (name, text) in options.TextOverrides ?? new()) ppCtx.StringVariables[name] = text;
 
         var pp = EesPreprocessor.Process(sourceText, ppCtx);
         string expandedSource = pp.ExpandedSource;
@@ -467,7 +492,9 @@ public static partial class LseEngine
         foreach (var (name, unit) in options.VariableUnits ?? new())
             if (!string.IsNullOrWhiteSpace(unit)) unitsDict[name] = unit;
         var fileNode = ParseToAst(expandedSource);
-        var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, options.Overrides);
+        var preparedTables = options.LookupTables ?? new LookupTableStore();
+        var (givenNumbers, givenTexts) = Session.InputDirectives.Read(pp.DataDirectives, fileNode, options, preparedTables);
+        var (execAst, pdeInfo) = PdeDiscretizer.TryLower(fileNode, expandedSource, ParseToAst, givenNumbers);
 
         bool autoUnits = options.AutoUnits || superset.AutoUnits ||
             Regex.IsMatch(expandedSource, @"(?mi)^\s*\$AutoUnits\b");
@@ -491,12 +518,12 @@ public static partial class LseEngine
         if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
         if (superset.RequestedTolerance.HasValue) settings.Tolerance = superset.RequestedTolerance.Value;
         if (superset.RequestedMaxIterations.HasValue) settings.MaxIterations = superset.RequestedMaxIterations.Value;
+        Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
         foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
         foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
 
         EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
 
-        var preparedTables = options.LookupTables ?? new LookupTableStore();
         UserlibLoader.LoadInto(execAst, expandedSource, options.BaseDirectory, preparedTables, ParseToAst);
 
         return new PreparedLseModel
@@ -509,6 +536,11 @@ public static partial class LseEngine
             AutoUnits = autoUnits,
             BaseSettings = settings,
             RequestedInputs = pp.RequestedInputs,
+            GivenNumbers = givenNumbers,
+            GivenTexts = givenTexts,
+            DataDirectives = pp.DataDirectives,
+            MacroAfter = pp.MacroAfterSource,
+            MacroAfterEveryRun = pp.MacroAfterEveryRun,
             InitialUnitSystem = options.InitialUnitSystem,
             LookupTables = preparedTables,
             FailOnUnitMismatch = options.FailOnUnitMismatch,
@@ -531,7 +563,7 @@ public static partial class LseEngine
         IReadOnlyList<StatementExecutor.TableIntegral>? previousTableIntegrals = null)
     {
         var sw = Stopwatch.StartNew();
-        var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits };
+        var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits, DataDirectives = model.DataDirectives, MacroAfter = model.MacroAfter, MacroAfterEveryRun = model.MacroAfterEveryRun };
         try
         {
             var settings = settingsOverride ?? model.BaseSettings.Clone();
@@ -550,6 +582,8 @@ public static partial class LseEngine
             if (!model.AutoUnits)
                 UnitParser.ApplyUnitsToVariableStore(store, model.UnitsDict);
 
+            foreach (var (name, value) in model.GivenNumbers) store.SetVariable(name, value);
+            foreach (var (name, text) in model.GivenTexts) store.SetStringVariable(name, text);
             if (overrides != null)
                 foreach (var kvp in overrides)
                     store.SetVariable(kvp.Key, kvp.Value);
@@ -584,6 +618,7 @@ public static partial class LseEngine
                 ApplyAutoUnitsDisplayConversion(store, executor.LastUnitReport, model.AutoDisplayUnits);
 
             result.Store = store;
+            result.IntegralTable = executor.GetIntegralTableData();
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.ExecAst, store)).ToList();
