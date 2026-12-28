@@ -478,7 +478,7 @@ public static partial class LseEngine
         catch (Exception ex)
         {
             result.SolveSucceeded = false;
-            result.FailureMessage = $"{ex.GetType().Name}: {ex.Message}";
+            result.FailureMessage = $"{ex.GetType().Name}: {Evaluation.CallTrace.Describe(ex)}";
         }
 
         result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
@@ -663,7 +663,7 @@ public static partial class LseEngine
         catch (Exception ex)
         {
             result.SolveSucceeded = false;
-            result.FailureMessage = $"{ex.GetType().Name}: {ex.Message}";
+            result.FailureMessage = $"{ex.GetType().Name}: {Evaluation.CallTrace.Describe(ex)}";
         }
         result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
         return result;

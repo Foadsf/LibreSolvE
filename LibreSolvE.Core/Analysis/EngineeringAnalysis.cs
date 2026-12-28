@@ -697,7 +697,7 @@ public static partial class FormattedEquationRenderer
                 string dt = dir.Text.Trim();
                 // $VarInfo and $TabStops are GUI/layout metadata, not mathematical equations (EES F10 parity)
                 if (!dt.StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase) &&
-                    !dt.StartsWith("$TabStops", StringComparison.OrdinalIgnoreCase))
+                    !dt.StartsWith("$TabStops", StringComparison.OrdinalIgnoreCase) && !dt.StartsWith("$TabWidth", StringComparison.OrdinalIgnoreCase))
                     lines.Add($"▸ {dt}");
             }
         }

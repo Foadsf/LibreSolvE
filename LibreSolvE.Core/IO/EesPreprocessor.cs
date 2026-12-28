@@ -412,8 +412,8 @@ public static partial class EesPreprocessor
     {
         "Allow", "Arrays", "Attributes", "AutoSetUnits", "AutoUnits", "Bookmark", "CheckUnits", "ClearLookup", "ClearParametric", "Common", "Complex", "Constant", "ConvertEESREFPROPUnits", "CopyToLookup",
         "DefaultArraySize", "DiagramUpdate", "DoLast", "Else", "ElseIf", "EndDoLast", "EndIf", "EndMacro", "Export", "ExportPlot", "ExportText", "HideWindow", "If", "IfNot", "Import", "ImportText", "Include", "Input",
-        "IntegralAutoStep", "IntegralTable", "Keyboard", "Load", "Local", "MaxCalls", "OpenLookup", "Private", "Python", "Real", "Recompile", "Reference", "RunMacroAfter", "SaveLookup", "SaveTable", "SaveVarInfo",
-        "ShowWindow", "StopCrit", "StopCriteria", "SumRow", "Syntax", "TabStops", "Trace", "UnitSystem", "UpdateGuesses", "VarInfo", "Warnings", "Warning",
+        "IntegralAutoStep", "IntegralTable", "Keyboard", "Load", "Local", "MaxCalls", "OpenLookup", "Private", "Python", "Real", "Recompile", "Reference", "RequiredOutputs", "RunMacroAfter", "SaveLookup", "SaveTable", "SaveVarInfo",
+        "ShowWindow", "StopCrit", "StopCriteria", "SumRow", "Syntax", "TabStops", "TabWidth", "Trace", "UnitSystem", "UpdateGuesses", "VarInfo", "Warnings", "Warning",
         "Plot", "PropPlot", "Pde", "Pi", "Buckingham", "Bounds", "Guess", "Solver", "Ode", "Units", "Parametric"
     };
 

@@ -902,7 +902,7 @@ public partial class ExpressionEvaluatorVisitor
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
-        return RunLimited(fn.Name, fn.Body, fn.Parameters, argExprs);
+        return RunLimited("FUNCTION", fn.Name, fn.Body, fn.Parameters, argExprs);
     }
 
     private VariableStore ExecuteUserProcedureToStore(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
@@ -910,10 +910,10 @@ public partial class ExpressionEvaluatorVisitor
         if (inputExprs.Count != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputExprs.Count}.");
 
-        return RunLimited(proc.Name, proc.Body, proc.Inputs, inputExprs);
+        return RunLimited("PROCEDURE", proc.Name, proc.Body, proc.Inputs, inputExprs);
     }
 
-    private VariableStore RunLimited(string routine, List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> inputExprs)
+    private VariableStore RunLimited(string kind, string routine, List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> inputExprs)
     {
         // $MaxCalls=N: after N evaluations the results are frozen. The outputs of one call are read one by one, so equal
         // arguments count once; this also makes them come from the same draw of Random().
@@ -926,7 +926,7 @@ public partial class ExpressionEvaluatorVisitor
                 return entry.CachedStore;
         }
 
-        var localStore = RunBody(body, parameters, inputExprs, reuse: maxCalls == 0);
+        var localStore = RunBody(kind, routine, body, parameters, inputExprs, reuse: maxCalls == 0);
         if (maxCalls > 0)
         {
             int prev = _procMaxCallsCache.TryGetValue(routine, out var e) ? e.Calls : 0;
@@ -1011,7 +1011,7 @@ public partial class ExpressionEvaluatorVisitor
         if (inputVals.Length != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
 
-        var localStore = RunBody(proc.Body, proc.Inputs, inputVals.Select(v => (ExpressionNode)new NumberNode(v)).ToList(), reuse: true);
+        var localStore = RunBody("PROCEDURE", proc.Name, proc.Body, proc.Inputs, inputVals.Select(v => (ExpressionNode)new NumberNode(v)).ToList(), reuse: true);
 
         var outputs = new double[proc.Outputs.Count];
         for (int i = 0; i < proc.Outputs.Count; i++)
@@ -1097,7 +1097,7 @@ public partial class ExpressionEvaluatorVisitor
     /// Runs a FUNCTION or PROCEDURE body and returns its variables, which are valid until the next call. A $UnitSystem in the body applies
     /// to that body only; without one the caller's units apply.
     /// </summary>
-    private VariableStore RunBody(List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> arguments, bool reuse)
+    private VariableStore RunBody(string kind, string routine, List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> arguments, bool reuse)
     {
         var info = AboutBody(body);
         if (!_frames.TryGetValue(body, out var idle)) _frames[body] = idle = new Stack<Frame>();
@@ -1107,6 +1107,7 @@ public partial class ExpressionEvaluatorVisitor
             frame = new Frame(store, CreateChildEvaluator(store));
             frame.Evaluator._forBody = true;
         }
+        frame.Evaluator._at = null;
         try
         {
             frame.Store.Clear();
@@ -1133,6 +1134,7 @@ public partial class ExpressionEvaluatorVisitor
             finally { _functionRegistry.UnitSystem = callers; }
             return frame.Store;
         }
+        catch (Exception ex) when (CallTrace.Note(ex, kind, routine, frame.Evaluator._at)) { throw; }
         finally { if (reuse) idle.Push(frame); }
     }
 
@@ -1159,6 +1161,8 @@ public partial class ExpressionEvaluatorVisitor
     }
 
     private const int ReturnFromBody = int.MinValue;
+    /// <summary>The statement of a body that is running, for the message of an error.</summary>
+    private StatementNode? _at;
 
     /// <summary>
     /// Runs a block of a FUNCTION or PROCEDURE body. The result is null when it ran to its end, <see cref="ReturnFromBody"/> after a RETURN,
@@ -1184,6 +1188,7 @@ public partial class ExpressionEvaluatorVisitor
 
         while (pc < flat.Length)
         {
+            _at = flat[pc];
             Cancellation.ThrowIfCancellationRequested();
             if (++guard > MaxSteps)
                 throw new InvalidOperationException("Infinite loop detected in FUNCTION/PROCEDURE (exceeded 100,000 steps).");
@@ -1380,6 +1385,7 @@ public partial class ExpressionEvaluatorVisitor
             for (int i = 0; i < Math.Min(proc.Outputs.Count, call.Outputs.Count); i++)
             {
                 string formal = proc.Outputs[i];
+                if (call.Outputs[i] is EmptyArgNode) continue;
                 if (formal.EndsWith('$'))
                 {
                     if (call.Outputs[i] is VariableNode text && results.HasStringVariable(formal)) _variableStore.SetStringVariable(text.Name, results.GetStringVariable(formal));
@@ -1459,6 +1465,7 @@ public partial class ExpressionEvaluatorVisitor
         var results = new List<(string To, string From)>();
         ExpressionNode Wanted(ExpressionNode argument, int i)
         {
+            if (argument is EmptyArgNode) return argument;
             if (argument is ArrayRangeNode range)
             {
                 int count = 0;

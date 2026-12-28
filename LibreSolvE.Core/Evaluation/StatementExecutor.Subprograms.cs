@@ -8,7 +8,7 @@ namespace LibreSolvE.Core.Evaluation;
 
 public partial class StatementExecutor
 {
-    private int _subprogramCalls;
+    private readonly Dictionary<string, int> _subprogramCalls = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Replaces each CALL of a SUBPROGRAM or MODULE by the equations in its body, with the parameters replaced by what the call gives
@@ -32,14 +32,18 @@ public partial class StatementExecutor
     {
         var formals = sub.Inputs.Concat(sub.Outputs).ToList();
         var actuals = call.Inputs.Concat(call.Outputs).ToList();
+        // Outputs may be left out, at the end or with nothing between two commas. They are then variables of the subprogram only.
+        if (call.Outputs.Count > 0 && call.Inputs.Count == sub.Inputs.Count) while (actuals.Count < formals.Count) actuals.Add(EmptyArgNode.Instance);
         if (formals.Count != actuals.Count)
             throw new InvalidOperationException($"Line {call.Line}: {sub.Name} has {formals.Count} parameters, and the call gives {actuals.Count}.");
         RequireSameUnits(sub, call);
 
         // Loop limits and array sizes have to be numbers before the body can be written out.
         var sizes = SizesIn(sub, formals, actuals);
-        var names = new Renaming($"__sub{++_subprogramCalls}_{sub.Name}_");
-        for (int i = 0; i < formals.Count; i++) names.Add(formals[i].Replace(" ", ""), actuals[i], text => IndexValue(text, sizes, sub, call), Whole);
+        // T of the second call of Turbine is Turbine\\2.T, as EES calls it. No name in the equations can have such a point.
+        int number = _subprogramCalls[sub.Name] = _subprogramCalls.GetValueOrDefault(sub.Name) + 1;
+        var names = new Renaming($@"{sub.Name}\{number}.");
+        for (int i = 0; i < formals.Count; i++) if (actuals[i] is not EmptyArgNode) names.Add(formals[i].Replace(" ", ""), actuals[i], text => IndexValue(text, sizes, sub, call), Whole);
 
         // $Common names are variables of the main program.
         foreach (string name in sub.Body.OfType<DirectiveNode>().Select(d => d.Text.Trim()).Where(d => d.StartsWith("$Common", StringComparison.OrdinalIgnoreCase))

@@ -436,7 +436,7 @@ public partial class StatementExecutor
         }
         foreach (var e in open)
             try { _evaluator.EvaluateString(e.RightHandSide); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {e.Line} ({e.LeftHandSide} = {e.RightHandSide}): {ex.Message}"); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {e.Line} ({CallTrace.Readable(e.ToString())}): {CallTrace.Describe(ex)}"); }
     }
 
     /// <summary>The size of the Arrays table: the highest index, and one column per array (per second index of a matrix).</summary>
@@ -779,14 +779,14 @@ public partial class StatementExecutor
             {
                 if (BuiltInUnits(call) is not var (inUnits, outUnits)) continue;
                 for (int k = 0; k < Math.Min(outUnits.Length, call.Outputs.Count); k++)
-                    all.Add(new EquationNode(call.Outputs[k], new FunctionCallNode(call.TargetName, call.Inputs) { Line = call.Line, ToldUnits = (outUnits[k], k == 0 ? inUnits : Array.Empty<string?>()) }) { Line = call.Line });
+                    if (call.Outputs[k] is not EmptyArgNode) all.Add(new EquationNode(call.Outputs[k], new FunctionCallNode(call.TargetName, call.Inputs) { Line = call.Line, ToldUnits = (outUnits[k], k == 0 ? inUnits : Array.Empty<string?>()) }) { Line = call.Line });
                 continue;
             }
             List<ExpressionNode> inputs = Numbered(call.Inputs), outputs = Numbered(call.Outputs);
             inputs.ForEach(Tell);
             string?[] wanted = _evaluator.UnitsOf(routine, inputs, outputs.Count, ofOutputs: false), given = _evaluator.UnitsOf(routine, inputs, outputs.Count, ofOutputs: true);
             for (int k = 0; k < outputs.Count; k++)
-                all.Add(new EquationNode(outputs[k], new FunctionCallNode(call.TargetName, inputs) { Line = call.Line, ToldUnits = (given[k], k == 0 ? wanted : Array.Empty<string?>()) }) { Line = call.Line });
+                if (outputs[k] is not EmptyArgNode) all.Add(new EquationNode(outputs[k], new FunctionCallNode(call.TargetName, inputs) { Line = call.Line, ToldUnits = (given[k], k == 0 ? wanted : Array.Empty<string?>()) }) { Line = call.Line });
         }
         return all;
     }
@@ -822,6 +822,7 @@ public partial class StatementExecutor
             {
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue; // left out, as in CALL P(a: , c)
                     // A text output is no numeric equation; it is evaluated as soon as the inputs are known.
                     if (proc.Outputs[k].EndsWith('$') || (call.Outputs[k] is VariableNode outVarNode && IsStringVarName(outVarNode.Name)))
                     {
@@ -869,6 +870,7 @@ public partial class StatementExecutor
                     new List<StatementNode> { new CallStatementNode(call.TargetName, Variables(formalInputs), Variables(formalOutputs)) });
                 for (int k = 0; k < outputs.Count; k++)
                 {
+                    if (outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (external, k);
                     var eq = new EquationNode(outputs[k], new FunctionCallNode(synthFn, inputs) { Line = call.Line }) { Line = call.Line };
@@ -900,6 +902,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < Math.Min(3, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_NASA_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (nasaProc, k);
                     var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
@@ -922,6 +925,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < Math.Min(8, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_NH3H2O_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (nh3Proc, k);
                     var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
@@ -971,6 +975,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < outCount; k++)
                 {
+                    if (wantedOutputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (builtinProc, k);
                     var eq = new EquationNode(wantedOutputs[k], new FunctionCallNode(synthFn, givenInputs) { Line = call.Line }) { Line = call.Line };
@@ -1303,7 +1308,7 @@ public partial class StatementExecutor
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        _executionErrors.Add($"Line {eq.Line} ({eq}): {ex.Message}");
+                        _executionErrors.Add($"Line {eq.Line} ({CallTrace.Readable(eq.ToString())}): {CallTrace.Describe(ex)}");
                         equations.RemoveAt(i);
                     }
                 }

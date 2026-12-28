@@ -983,7 +983,7 @@ public static class UnitChecker
                 {
                     report.Issues.Add(new UnitCheckIssue(
                         eq.Line,
-                        eq.ToString() ?? "",
+                        Evaluation.CallTrace.Readable(eq.ToString() ?? ""),
                         $"Dimensional mismatch at line {eq.Line}: LHS has dimensions [{lhs.Value.FormatDimensions()}] while RHS has [{rhs.Value.FormatDimensions()}].",
                         "Check missing physical constants or unit conversion factors.",
                         UnitIssueSeverity.Error));
@@ -996,7 +996,7 @@ public static class UnitChecker
                     string ru = DimensionalUnits.FormatCanonicalUnit(rhs.Value);
                     report.Issues.Add(new UnitCheckIssue(
                         eq.Line,
-                        eq.ToString() ?? "",
+                        Evaluation.CallTrace.Readable(eq.ToString() ?? ""),
                         $"Unit scale mismatch at line {eq.Line}: LHS is [{lu}] while RHS is [{ru}] (ratio {factor:G6}).",
                         $"Multiply RHS by CONVERT('{ru}', '{lu}') = {factor:G6}, or enable {{$UNITS auto}}.",
                         UnitIssueSeverity.Warning));
