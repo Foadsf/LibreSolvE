@@ -48,7 +48,7 @@ public static partial class ParametricTableSolver
         {
             string key = string.Join("\n", strings.Select(kv => kv.Key + "=" + kv.Value));
             if (models.TryGetValue(key, out var m)) return m;
-            var ctx = new EesPreprocessContext { InParametricTable = true, BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem };
+            var ctx = new EesPreprocessContext { InParametricTable = true, InDiagramWindow = opts.PreprocessContext?.InDiagramWindow ?? false, BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem };
             foreach (var kv in strings) ctx.StringVariables[kv.Key] = kv.Value;
             opts.PreprocessContext = ctx;
             return models[key] = LseEngine.Prepare(source, opts);

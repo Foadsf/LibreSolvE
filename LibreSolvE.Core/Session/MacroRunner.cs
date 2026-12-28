@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Diagrams;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Properties;
@@ -167,10 +168,33 @@ public sealed partial class MacroRunner
         {
             string name = line[..equals].TrimEnd(':', ' ', '\t');
             if (ModelScope.IsName(name.Replace(" ", "")) && Regex.IsMatch(name, @"^[^\s\[]+\s*(\[.*\])?$")) { Assign(name.Replace(" [", "["), line[(equals + 1)..].Trim()); return next; }
-            if (Regex.IsMatch(name, @"^(?!EXCEL|WORD|MATLAB|SERIAL)\w+\.[\w.]+$", RegexOptions.IgnoreCase)) { Skip("settings of controls in the Diagram window have no effect"); return next; }
+            if (Regex.IsMatch(name, @"^(?!EXCEL|WORD|MATLAB|SERIAL)\w+\.[\w.]+\$?\s*(\[[^\]]*\])?$", RegexOptions.IgnoreCase)) { Setting(name, line[(equals + 1)..].Trim()); return next; }
+        }
+        if (Regex.Match(line, @"^(?!EXCEL|WORD|MATLAB|SERIAL)(\w+)\.(hide|show)\s*(\[[^\]]*\])?$", RegexOptions.IgnoreCase) is { Success: true } shown)
+        {
+            Setting($"{shown.Groups[1].Value}.hide{shown.Groups[3].Value}", shown.Groups[2].Value.Equals("hide", StringComparison.OrdinalIgnoreCase) ? "1" : "0");
+            return next;
         }
         Command(line, first);
         return next;
+    }
+
+    /// <summary>Name.left = 100: a setting of an item on the Diagram window.</summary>
+    private void Setting(string name, string value)
+    {
+        name = name.Replace(" ", "");
+        if (name.Contains('[')) name = Scope.Element(name);
+        if (name.Split('[')[0].EndsWith(".show", StringComparison.OrdinalIgnoreCase)) (name, value) = (Regex.Replace(name, @"\.show(?=$|\[)", ".hide", RegexOptions.IgnoreCase), Scope.Number(value) != 0 ? "0" : "1");
+        _session.SetDiagram(name, ModelScope.IsText(name) ? new(double.NaN, Scope.Text(value)) : new(Scope.Number(value)));
+    }
+
+    /// <summary>CheckBox 'Name' Check {Execute} and RadioButton 'Name' 2 {Execute}.</summary>
+    private void Control(CommandText c, bool isCheckBox)
+    {
+        string name = Scope.Text(c.Need(0, "the name of the control")), action = c.Need(1, isCheckBox ? "Check or UnCheck" : "the number of a button");
+        action = ModelScope.IsTextExpression(action) ? Scope.Text(action) : Regex.IsMatch(action, "^(un)?check$", RegexOptions.IgnoreCase) ? action : Scope.Integer(action).ToString(CultureInfo.InvariantCulture);
+        var item = _session.SetControl(name, action);
+        if (item.Kind != (isCheckBox ? DiagramKind.CheckBox : DiagramKind.RadioGroup)) throw new ArgumentException($"'{name}' is not a {(isCheckBox ? "check box" : "group of buttons")}.");
     }
 
     private void Skip(string why) => Write($"  skipped: {why}");
@@ -449,14 +473,20 @@ public sealed partial class MacroRunner
                 break;
             }
             case "LOGFILENAME": _logFile = line[11..].Trim().Trim('\'') is { Length: > 0 } log ? log : null; break;
-            case "SHOWWINDOW" or "SHOW": ShowWindow?.Invoke(string.Join(' ', c.Arguments.Select((a, i) => i == 0 ? a : Scope.Text(a)))); break;
-            case "HIDEWINDOW" or "HIDE" or "BEEP" or "TABSTOPS" or "PRINTSETUP": break;
+            case "SHOWWINDOW" or "SHOW":
+                Shown(true);
+                ShowWindow?.Invoke(string.Join(' ', c.Arguments.Select((a, i) => i == 0 ? a : Scope.Text(a)))); break;
+            case "HIDEWINDOW" or "HIDE": Shown(false); break;
+            case "BEEP" or "TABSTOPS" or "PRINTSETUP": break;
             case "PRINT": Skip("printing is not supported; save the report or the plot instead"); break;
-            case "CHECKBOX" or "RADIOBUTTON": Skip("controls in the Diagram window have no effect"); break;
+            case "CHECKBOX" or "RADIOBUTTON": Control(c, first == "CHECKBOX"); break;
             case "LOADLIB": Environment.SetEnvironmentVariable("LSE_USERLIB_DIR", ModelFiles.Resolve(FileName(line, "LOADLIB"), _session.Folder)); break;
             default: throw new NotSupportedException($"'{(first.Length > 0 ? line.Split(' ', '(')[0] : line)}' is not a macro command.");
         }
         _session.Changed();
+
+        // The controls of a Diagram count only while its window is open.
+        void Shown(bool shown) { if (c.Arguments.Count > 0 && c.Arguments[0].StartsWith("DIAG", StringComparison.OrdinalIgnoreCase) && _session.Document.Diagram is { } diagram) diagram.IsShown = shown; }
     }
 
     private string Existing(string file)
@@ -594,7 +624,8 @@ public sealed partial class MacroRunner
             _session.Clipboard.Text = string.Join("\r\n", kept);
             return;
         }
-        if (what.StartsWith("DIA") || what.StartsWith("PLOT")) throw new NotSupportedException("Copying a picture is not supported; SavePlot writes it to a file.");
+        if (what.StartsWith("DIA")) { _session.Clipboard.Picture = _session.DiagramSvg(_session.DiagramWindow(rest.Count > 0 ? Scope.Text(rest[0]) : "")); return; }
+        if (what.StartsWith("PLOT")) { _session.Clipboard.Picture = new SvgPlotRenderer().RenderToSvg(_session.Plot(rest.Count > 0 ? rest[0] : what.Length > 4 && what[4..].All(char.IsDigit) ? what[4..] : "1").Data); return; }
         bool named = rest.Count > 0 && !Regex.IsMatch(rest[0], @"^R\d", RegexOptions.IgnoreCase) && !(rest.Count >= 4 && rest.Count % 2 == 0 && ModelScope.IsTextExpression(rest[0]) && Regex.IsMatch(Scope.Text(rest[0]), @"^R\d+$", RegexOptions.IgnoreCase));
         string name = named ? rest[0] : "1";
         if (named) rest.RemoveAt(0);

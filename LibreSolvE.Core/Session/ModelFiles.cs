@@ -7,6 +7,8 @@ namespace LibreSolvE.Core.Session;
 public class TextClipboard
 {
     public virtual string? Text { get; set; }
+    /// <summary>A picture as SVG, which a macro copied.</summary>
+    public virtual string? Picture { get; set; }
 }
 
 /// <summary>Reading and writing the text files that models and macros exchange data with.</summary>

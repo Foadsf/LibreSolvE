@@ -84,7 +84,7 @@ internal static class Program
     }
 }
 
-internal sealed class WorkbenchWindow : Window
+internal sealed partial class WorkbenchWindow : Window
 {
     private readonly ListView _fileList;
     private readonly TextView _editor;
@@ -181,6 +181,7 @@ internal sealed class WorkbenchWindow : Window
             ("_Windows", "_Units", Key.Null, "", () => ShowTab(_unitsView)),
             ("_Windows", "_Tables", Key.Null, "", () => ShowTab(_tableView)),
             ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
+            ("_Windows", "_Diagram", Key.CtrlMask | Key.D, "Ctrl+D", () => ShowDiagram(0)),
             ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
             ("T_ools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
             ("T_ools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
@@ -202,6 +203,7 @@ internal sealed class WorkbenchWindow : Window
         // Ahead of the focused view: the editor would otherwise use Ctrl+E, Ctrl+K and others for itself.
         Application.RootKeyEvent = key =>
         {
+            if (_screen is { } open && Application.Current == open.Screen) return open.Keys(key.Key);
             if (Application.Current != Application.Top) return false;
             foreach (var c in commands)
                 if (c.Key != Key.Null && c.Key == key.Key)
@@ -335,9 +337,9 @@ internal sealed class WorkbenchWindow : Window
     /// <summary>False when the user wants to go on editing.</summary>
     private bool MayDiscard()
     {
-        if (Source == _saved) return true;
+        if (Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram) return true;
         int choice = MessageBox.Query("Unsaved changes", $"Save the changes to {(_currentFile == null ? "this model" : Path.GetFileName(_currentFile))}?", "Save", "Don't save", "Cancel");
-        if (choice == 0) { Save(_currentFile); return Source == _saved; }
+        if (choice == 0) { Save(_currentFile); return Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram; }
         return choice == 1;
     }
 
@@ -357,7 +359,7 @@ internal sealed class WorkbenchWindow : Window
         _lastResult = null;
         _session = null;
         _editor.Text = equations;
-        _saved = Source;
+        MarkSaved();
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
         ShowStoredTables();
         RenderPlots(null, null);
@@ -410,7 +412,7 @@ internal sealed class WorkbenchWindow : Window
             return;
         }
         _currentFile = path;
-        _saved = Source;
+        MarkSaved();
         Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
     }
@@ -541,7 +543,7 @@ internal sealed class WorkbenchWindow : Window
             {
                 (_doc, _currentFile) = (played.Document, played.ModelPath);
                 _editor.Text = _doc.EquationsText;
-                _saved = Source;
+                MarkSaved();
             }
             if (played.Solution != null) ShowResult(played.Solution);
             if (played.TableResult is { } table) ShowTable("Table", table);
@@ -580,6 +582,7 @@ internal sealed class WorkbenchWindow : Window
         }
 
         string units = res.UnitReport?.IsConsistent == false ? $"{res.UnitReport.Issues.Count} unit problem(s), F8" : "units consistent";
+        if (_doc.Diagram != null) units += " | Ctrl+D Diagram";
         Banner($"Solved in {res.ElapsedMs:F0} ms | {res.UnitSystem} | largest residual {res.SolveReport?.MaxResidual ?? 0:E1} | {units}");
 
         var outside = res.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1000,7 +1003,8 @@ internal sealed class WorkbenchWindow : Window
         "F9  Variable Info        F10 Formatted Equations\n" +
         "F11 Residuals            F12 Find Next\n" +
         "Ctrl+E Equations         Ctrl+U Solution\n" +
-        "Ctrl+Y Arrays            Ctrl+K Check/Format\n" +
+        "Ctrl+Y Arrays            Ctrl+D Diagram\n" +
+        "Ctrl+1 Plots             Ctrl+K Check/Format\n" +
         "Ctrl+G Update Guesses    Ctrl+F Find, Ctrl+R Replace\n" +
         "Ctrl+N New  Ctrl+O Open  Ctrl+S Save  Ctrl+Q Quit\n" +
         "Esc stops a calculation; Alt opens the menus\n\n" +

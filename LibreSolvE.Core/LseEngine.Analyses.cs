@@ -16,6 +16,7 @@ public static partial class LseEngine
     {
         var opts = options?.Clone() ?? new LseRunOptions();
         var context = new EesPreprocessContext { BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem };
+        context.InDiagramWindow = options?.PreprocessContext?.InDiagramWindow ?? false;
         if (options?.PreprocessContext != null)
             foreach (var (name, text) in options.PreprocessContext.StringVariables) context.StringVariables[name] = text;
         situation(context);
@@ -205,7 +206,7 @@ public static partial class LseEngine
             opts.SolverSettings.Cancellation.ThrowIfCancellationRequested();
             var run = opts.Clone();
             var row = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            run.PreprocessContext = new EesPreprocessContext();
+            run.PreprocessContext = new EesPreprocessContext { InDiagramWindow = opts.PreprocessContext?.InDiagramWindow ?? false };
             foreach (var (name, text) in opts.PreprocessContext?.StringVariables ?? new()) run.PreprocessContext.StringVariables[name] = text;
             for (int c = 0; c < table.Columns.Count; c++)
             {

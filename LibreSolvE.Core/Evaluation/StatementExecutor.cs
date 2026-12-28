@@ -88,6 +88,7 @@ public partial class StatementExecutor
     }
 
     public IO.EesDocument? SourceEesDocument { get; set; }
+    public Diagrams.DiagramInputs? DiagramInputs { get; set; }
 
     private readonly List<InputBinding> _boundInputs = new();
     /// <summary>Inputs taken from the .EES file rather than from the equations.</summary>
@@ -995,7 +996,7 @@ public partial class StatementExecutor
         catch (Exception caught) when (caught is not OperationCanceledException) { return false; }
     }
 
-    private static readonly (string Name, double Value)[] RuntimeCounters = { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0) };
+    private static readonly (string Name, double Value)[] RuntimeCounters = { ("TableRun#", 1.0), ("Loop#", 1.0), ("PixelsPerInch#", 96.0), ("DiagramWidth#", 800.0), ("DiagramHeight#", 600.0) };
 
     /// <summary>Set while solving a Parametric Table: the table, not the last saved run, then supplies the table inputs.</summary>
     public bool InTableRun { get; set; }
@@ -1018,7 +1019,7 @@ public partial class StatementExecutor
 
     private string? ExternalInputSource(IO.EesVariableInfo v) => v.SolveBlock switch
     {
-        IO.EesVariableInfo.BlockConstant => "Diagram window input saved in the .EES file",
+        IO.EesVariableInfo.BlockConstant => "input saved in the .EES file",
         IO.EesVariableInfo.BlockTable when !InTableRun => "Parametric Table input of the last run saved in the .EES file",
         IO.EesVariableInfo.BlockMacro or IO.EesVariableInfo.BlockImport => "set by a macro or import, saved in the .EES file",
         _ => null
@@ -1060,7 +1061,8 @@ public partial class StatementExecutor
         var unknowns = new HashSet<string>(eqs.SelectMany(e => e), StringComparer.OrdinalIgnoreCase);
         if (unknowns.Count <= eqs.Count) return true;
 
-        var candidates = RuntimeCounters.Where(c => unknowns.Contains(c.Name)).Select(c => new InputBinding(c.Name, c.Name == "TableRun#" ? SavedTableRun() : c.Value, "EES run counter")).ToList();
+        var candidates = RuntimeCounters.Where(c => unknowns.Contains(c.Name)).Select(c => new InputBinding(c.Name, c.Name == "TableRun#" ? SavedTableRun() : c.Name.StartsWith("Diagram") && SourceEesDocument?.Diagram?.Windows[0] is { Width: > 0, Height: > 0 } window ? (c.Name == "DiagramWidth#" ? window.Width : window.Height) : c.Value, "EES run counter")).ToList();
+        if (DiagramInputs != null) candidates.AddRange(DiagramInputs.Numbers.Where(n => unknowns.Contains(n.Key)).Select(n => new InputBinding(n.Key, n.Value, Diagrams.DiagramInputs.Source)));
         if (SourceEesDocument is { IsBinarySource: true })
             candidates.AddRange(SourceEesDocument.Variables
                 .Where(v => ExternalInputSource(v) != null && !v.IsStringVariable && unknowns.Contains(v.Name) && v.SolvedValue is { } x && double.IsFinite(x) && Math.Abs(x) < 1e50)

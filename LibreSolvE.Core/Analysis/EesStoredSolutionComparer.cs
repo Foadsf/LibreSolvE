@@ -66,6 +66,7 @@ public static class EesStoredSolutionComparer
     private static readonly (string Name, string Pattern, Action<EesPreprocessContext> Set)[] Contexts =
     {
         ("Diagram window", "Diagram", c => c.InDiagramWindow = true),
+        ("Equations window", "Diagram", c => c.InDiagramWindow = false),
         ("Parametric Table", "Parametric", c => c.InParametricTable = true),
         ("Min/Max", "MinMax", c => c.InMinMax = true),
     };
@@ -105,8 +106,8 @@ public static class EesStoredSolutionComparer
             bool arithmetic = !Evaluation.StatementExecutor.UsesExternalFunction(eq);
             result.Disagreements.Add(new(eq.Line, $"{eq.LeftHandSide} = {eq.RightHandSide}", left, right, arithmetic));
             // Cancellation can leave a few per cent in a difference; a saved solution never misses by more.
-            // A variable set to a plain number has no cancellation at all.
-            bool literal = eq.LeftHandSide is VariableNode && eq.RightHandSide is NumberNode;
+            // A variable set to a plain number or to another variable has no cancellation at all.
+            bool literal = eq.LeftHandSide is VariableNode && eq.RightHandSide is NumberNode or VariableNode;
             if (arithmetic && (literal || diff > 0.05 * scale) && diff > 1e-6 && result.Agreement == EesAgreement.Mismatch) result.Agreement = EesAgreement.StaleReference;
         }
     }

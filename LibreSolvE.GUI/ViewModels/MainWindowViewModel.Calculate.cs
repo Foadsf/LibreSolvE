@@ -265,9 +265,10 @@ public partial class MainWindowViewModel
     // ----- Unsaved changes -----
 
     private string _savedText = "";
-    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText;
+    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
+    private int _savedDiagram;
 
-    private void MarkSaved() => _savedText = (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n");
+    private void MarkSaved() => (_savedText, _savedDiagram) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0);
 
     /// <summary>False when the user wants to go on editing. Asks only when equations would be lost.</summary>
     public async Task<bool> MayDiscardAsync()

@@ -37,6 +37,10 @@ public sealed class LseRunOptions
     public EesPreprocessContext? PreprocessContext { get; set; }
     public Dictionary<string, string>? VariableUnits { get; set; }
     public EesDocument? SourceEesDocument { get; set; }
+    /// <summary>What was entered on the Diagram window of the model.</summary>
+    public Diagrams.DiagramInputs? DiagramInputs { get; set; }
+    /// <summary>The last solution, which tells what variables such as Name.hide are; without it the values saved in the file.</summary>
+    public Diagrams.DiagramValues? DiagramValues { get; set; }
 
     public LseRunOptions Clone()
     {
@@ -117,6 +121,7 @@ public sealed class PreparedLseModel
     internal string? BaseDirectory { get; init; }
     internal string? ModelPath { get; init; }
     internal EesDocument? SourceEesDocument { get; init; }
+    internal Diagrams.DiagramInputs? DiagramInputs { get; init; }
     /// <summary>Text variables set outside the equations.</summary>
     internal IReadOnlyDictionary<string, string>? Texts { get; set; }
 
@@ -206,19 +211,30 @@ public static partial class LseEngine
             InitialUnitSystem = options?.InitialUnitSystem ?? (doc.IsBinarySource ? doc.UnitSystem : null),
             PreprocessContext = options?.PreprocessContext,
             VariableUnits = options?.VariableUnits,
-            SourceEesDocument = doc.IsBinarySource ? doc : options?.SourceEesDocument
+            DiagramValues = options?.DiagramValues,
+            SourceEesDocument = doc.IsBinarySource || doc.Diagram != null ? doc : options?.SourceEesDocument
         };
+        string source = doc.EquationsText;
         if (doc.IsBinarySource)
         {
-            Analysis.DiagramTextInference.Apply(doc, path);
             doc.ApplyToOptions(opts);
-            if (doc.DiagramStringDefaults.Count > 0)
-            {
-                opts.PreprocessContext ??= new EesPreprocessContext { BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem };
-                foreach (var kv in doc.DiagramStringDefaults) opts.PreprocessContext.StringVariables.TryAdd(kv.Key, kv.Value);
-            }
+            source = doc.ToLseSource(includeMetadataDirectives: true);
         }
-        return (doc.IsBinarySource ? doc.ToLseSource(includeMetadataDirectives: true) : doc.EquationsText, opts);
+        if (doc.Diagram is { IsShown: true } diagram)
+        {
+            var inputs = opts.DiagramInputs = diagram.Inputs(options?.DiagramValues ?? Diagrams.DiagramValues.Of(doc, null));
+            opts.PreprocessContext ??= new EesPreprocessContext { BaseDirectory = opts.BaseDirectory, InitialUnitSystem = opts.InitialUnitSystem, InDiagramWindow = true };
+            foreach (var (name, text) in inputs.Texts) opts.PreprocessContext.StringVariables.TryAdd(name, text);
+            foreach (Match m in Regex.Matches(inputs.Statements, @"(?<![\w.])([A-Za-z]\w*\$)\s*=\s*'([^'\r\n]*)'")) opts.PreprocessContext.StringVariables.TryAdd(m.Groups[1].Value, m.Groups[2].Value);
+            string statements = inputs.Statements;
+            if (Regex.Match(statements, @"(?im)(^|;)[ \t]*(\$UnitSystem[^;\r\n]*)") is { Success: true } units && !Regex.IsMatch(doc.EquationsText, @"(?mi)^\s*\$UnitSystem\b"))
+            {
+                source = new Regex(@"(?m)^\$UnitSystem [^\r\n]*").Replace(source, _ => units.Groups[2].Value.Trim(), 1);
+                statements = statements.Remove(units.Groups[2].Index, units.Groups[2].Length);
+            }
+            if (statements.Trim().Length > 0) source += "\r\n" + statements;
+        }
+        return (source, opts);
     }
 
     /// <summary>Names the $Input and $Import values nobody supplied; they are never made up.</summary>
@@ -229,13 +245,13 @@ public static partial class LseEngine
     }
 
     /// <summary>The Diagram window texts a model read because its equations use those string variables without defining them.</summary>
-    private static IEnumerable<InputBinding> DiagramTextInputs(EesDocument? doc, EesFileNode ast, VariableStore store)
+    private static IEnumerable<InputBinding> DiagramTextInputs(EesDocument? doc, Diagrams.DiagramInputs? inputs, EesFileNode ast, VariableStore store)
     {
-        if (doc == null || doc.DiagramStringDefaults.Count == 0) yield break;
+        if (doc == null || inputs == null) yield break;
         var assigned = new HashSet<string>(ast.Statements.OfType<EquationNode>().Select(e => e.LeftHandSide).OfType<VariableNode>().Select(v => v.Name), StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, text) in doc.DiagramStringDefaults)
+        foreach (var (name, text) in inputs.Texts)
             if (!assigned.Contains(name) && store.GetStringVariable(name) == text && Regex.IsMatch(doc.EquationsText, @"(?<![A-Za-z0-9_])" + Regex.Escape(name), RegexOptions.IgnoreCase))
-                yield return new InputBinding(name, double.NaN, doc.InferredDiagramTexts.Contains(name) ? "Diagram window choice, inferred from the solution saved in the .EES file" : "Diagram window text saved in the .EES file") { Text = text };
+                yield return new InputBinding(name, double.NaN, Diagrams.DiagramInputs.Source) { Text = text };
     }
 
     public static LseExecutionResult Run(string sourceText, LseRunOptions? options = null)
@@ -334,11 +350,12 @@ public static partial class LseEngine
             {
                 BaseDirectory = options.BaseDirectory,
                 ModelPath = options.ModelPath,
-                SourceEesDocument = options.SourceEesDocument
+                SourceEesDocument = options.SourceEesDocument,
+                DiagramInputs = options.DiagramInputs
             };
-            if (options.SourceEesDocument != null)
+            if (options.DiagramInputs != null)
             {
-                foreach (var kvp in options.SourceEesDocument.DiagramStringDefaults)
+                foreach (var kvp in options.DiagramInputs.Texts)
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
             }
@@ -412,7 +429,7 @@ public static partial class LseEngine
 
             result.Store = store;
             result.Executor = executor;
-            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, execAst, store)).ToList();
+            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, options.DiagramInputs, execAst, store)).ToList();
             if (ok) result.Notes = NotesOf(executor, store);
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
@@ -546,7 +563,8 @@ public static partial class LseEngine
             FailOnUnitMismatch = options.FailOnUnitMismatch,
             BaseDirectory = options.BaseDirectory,
             ModelPath = options.ModelPath,
-            SourceEesDocument = options.SourceEesDocument
+            SourceEesDocument = options.SourceEesDocument,
+            DiagramInputs = options.DiagramInputs
         };
     }
 
@@ -592,12 +610,12 @@ public static partial class LseEngine
             if (stringOverrides != null)
                 foreach (var kvp in stringOverrides)
                     store.SetStringVariable(kvp.Key, kvp.Value);
-            if (model.SourceEesDocument != null)
-                foreach (var kvp in model.SourceEesDocument.DiagramStringDefaults)
+            if (model.DiagramInputs != null)
+                foreach (var kvp in model.DiagramInputs.Texts)
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, ModelPath = model.ModelPath, SourceEesDocument = model.SourceEesDocument, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
+            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, ModelPath = model.ModelPath, SourceEesDocument = model.SourceEesDocument, DiagramInputs = model.DiagramInputs, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
             if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
 
@@ -621,7 +639,7 @@ public static partial class LseEngine
             result.IntegralTable = executor.GetIntegralTableData();
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
             result.Executor = executor;
-            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.ExecAst, store)).ToList();
+            result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.DiagramInputs, model.ExecAst, store)).ToList();
             if (ok && !(inTableRun && store.GetVariable("TableRun#") > 1)) result.Notes = NotesOf(executor, store);
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;

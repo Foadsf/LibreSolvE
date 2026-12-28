@@ -104,11 +104,31 @@ internal sealed class EesSections
     public byte[]? Background;
     public List<DiagramText> DiagramTexts = new();
     public byte[] DiagramStrings = Array.Empty<byte>();
+    /// <summary>The Diagram of an old file could not be read.</summary>
+    public bool LacksDiagram;
     public List<Shape> DiagramShapes = new();
     /// <summary>What LibreSolvE does not change: information on the variables of subprograms, Min/Max and Uncertainty settings, colours, constants, the Report window and comments.</summary>
     public byte[] Rest = Array.Empty<byte>();
 
     public TableGroup this[TableKind kind] => Tables[(int)kind];
+
+    /// <summary>The text behind a length byte. What stands after it is left over from longer texts.</summary>
+    public static string TextOf(byte[] text)
+    {
+        string all = text.Length > 1 ? EesBinaryCodec.ReadShortString(text, 0, Math.Min(255, text.Length - 1)) : "";
+        int end = all.IndexOf('\0');
+        return end < 0 ? all : all[..end];
+    }
+
+    /// <summary>A text with its length byte; the record of the text keeps the length and the text as well.</summary>
+    public static byte[] ToShortString(string text, byte[] record)
+    {
+        byte[] letters = EesBinaryCodec.EncodeCp1252(text.Length > 255 ? text[..255] : text);
+        BinaryPrimitives.WriteInt16LittleEndian(record.AsSpan(0x49), (short)letters.Length);
+        byte[] counted = letters.Prepend((byte)letters.Length).ToArray();
+        counted.CopyTo(record, 0x4B);
+        return counted;
+    }
 
     private static readonly string[] UsualColors = { "000000", "FF0000", "0000FF", "408000", "800080", "004080", "00FFFF", "00FF00", "008080", "FFFF80", "808080", "FF80FF", "C0C0C0", "800000", "808040", "4080FF" };
 
@@ -174,12 +194,18 @@ internal sealed class EesSections
     }
 
     /// <summary>
-    /// The tables and plots of a file from before EES 9.37 in the records of today; the Diagram is left out. Null when they are not
+    /// The tables and plots of a file from before EES 9.37 in the records of today. Null when they are not
     /// where they should be. Those files had shorter records: a column began with its caption only, and a plot had its title among its texts.
     /// </summary>
     public static EesSections? ReadOld(byte[] data, Func<int, bool> isText)
     {
-        try { return new Reader(data, isText).ReadOld(); }
+        try
+        {
+            var reader = new Reader(data, isText);
+            EesSections all = reader.ReadOld();
+            all.LacksDiagram = !reader.HasOldDiagram;
+            return all;
+        }
         catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException or InvalidDataException or OverflowException) { return null; }
     }
 
@@ -197,7 +223,49 @@ internal sealed class EesSections
             all.AfterTables = I32();
             int plots = U16();
             for (int i = 0; i < plots; i++) all.Plots.Add(ReadPlot());
+            HasOldDiagram = ReadOldDiagram(all);
             return all;
+        }
+
+        public bool HasOldDiagram { get; private set; }
+
+        /// <summary>
+        /// The Diagram: the same records as today without the fields added since. No size tells where it starts, so it is
+        /// looked for: a count, that many windows of 19 bytes and then the settings of the Diagram, its first text.
+        /// </summary>
+        private bool ReadOldDiagram(EesSections all)
+        {
+            const int window = 0x13, text = 0x4B, shape = 0x73;
+            int from = _at;
+            for (int start = from; start < data.Length - 200; start++)
+            {
+                int windows = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(start)), after = start + 2 + windows * window;
+                if (windows is < 5 or > 500 || after + 8 + text > data.Length || data[after + 8] != 11 || BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(after + 2)) is < 0 or > 1) continue;
+                try
+                {
+                    var texts = new List<DiagramText>();
+                    var stored = new List<byte[]>();
+                    _at = start + 2;
+                    for (int i = 0; i < windows; i++) stored.Add(Take(window));
+                    ushort afterWindows = U16();
+                    byte[]? frame = null, background = null;
+                    if (I32() > 0) (frame, background) = (Take(8), Sized());
+                    int count = U16();
+                    for (int i = 0; i < count; i++)
+                    {
+                        texts.Add(ReadText(text));
+                        i += texts[^1].Options.Count;
+                    }
+                    byte[] strings = Sized();
+                    List<Shape> shapes = ReadShapes(shape);
+                    (all.Windows, all.AfterWindows, all.BackgroundFrame, all.Background) = (stored, afterWindows, frame, background);
+                    (all.DiagramTexts, all.DiagramStrings, all.DiagramShapes) = (texts, strings, shapes);
+                    return true;
+                }
+                catch (Exception e) when (e is ArgumentException or InvalidDataException or OverflowException) { }
+            }
+            _at = from;
+            return false;
         }
 
         /// <summary>A record with room for what was added to it since.</summary>
@@ -365,10 +433,24 @@ internal sealed class EesSections
             return plot;
         }
 
-        private DiagramText ReadText()
+        /// <summary>The record of a text of the Diagram, followed by the text. Before 9.37 the colours stood only at their old place.</summary>
+        private DiagramText ReadRecord(int size)
         {
-            var text = new DiagramText { Record = Take(DiagramTextSize) };
-            text.Text = Take(S(text.Record, 0x49) + 1);
+            byte[] record = Take(size);
+            byte[] words = Take(S(record, 0x49) + 1);
+            if (size < DiagramTextSize)
+            {
+                record = Enlarged(record, DiagramTextSize);
+                words.AsSpan(0, Math.Min(words.Length, 256)).CopyTo(record.AsSpan(0x4B));
+                record.AsSpan(0x1F, 4).CopyTo(record.AsSpan(0x16E));
+                record.AsSpan(0x1B, 4).CopyTo(record.AsSpan(0x172));
+            }
+            return new DiagramText { Record = record, Text = words };
+        }
+
+        private DiagramText ReadText(int size = DiagramTextSize)
+        {
+            DiagramText text = ReadRecord(size);
             if (S(text.Record, 0x3D) == -2)
             {
                 text.PictureFrame = Array.Empty<byte>();
@@ -381,21 +463,18 @@ internal sealed class EesSections
             }
             if (I(text.Record, 5) != 0)
                 for (int i = S(text.Record, 0x41); i > 0; i--)
-                {
-                    byte[] record = Take(DiagramTextSize);
-                    text.Options.Add(new DiagramText { Record = record, Text = Take(S(record, 0x49) + 1) });
-                }
+                    text.Options.Add(ReadRecord(size));
             return text;
         }
 
-        private List<Shape> ReadShapes()
+        private List<Shape> ReadShapes(int size = ShapeSize)
         {
             var shapes = new List<Shape>();
             int count = U16();
-            Size(ShapeSize);
+            if (size == ShapeSize) Size(ShapeSize);
             for (int i = 0; i < count; i++)
             {
-                var shape = new Shape { Record = Take(ShapeSize) };
+                var shape = new Shape { Record = Enlarged(Take(size), ShapeSize) };
                 shapes.Add(shape);
                 int type = shape.Record[0];
                 if (type > 11) throw new InvalidDataException($"An unknown object {type}.");
@@ -403,13 +482,13 @@ internal sealed class EesSections
                 {
                     // The texts of a group: all that remains of the list.
                     shape.Texts = new List<DiagramText>();
-                    while (++i < count) shape.Texts.Add(ReadText());
+                    while (++i < count) shape.Texts.Add(ReadText(size == ShapeSize ? DiagramTextSize : 0x4B));
                     break;
                 }
                 if (I(shape.Record, 0x67) != 0)
                 {
                     if (type == 11) shape.Members = Enumerable.Range(0, I32() & 0xFFFF).Select(_ => I32()).ToList();
-                    else shape.Parts = ReadShapes();
+                    else shape.Parts = ReadShapes(size);
                 }
                 switch (type)
                 {

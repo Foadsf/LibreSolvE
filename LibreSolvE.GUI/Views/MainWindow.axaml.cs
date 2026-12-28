@@ -68,6 +68,7 @@ public partial class MainWindow : Window
             (ctrl, Key.U) => Run(vm.ShowSolutionWindowCommand),
             (ctrl, Key.Y) => Run(vm.ShowArraysWindowCommand),
             (ctrl, Key.I) => Run(vm.ShowIntegralWindowCommand),
+            (ctrl, Key.D) => Run(vm.ShowDiagramWindowCommand),
             (ctrl, Key.D1) => Run(vm.ShowPlotsWindowCommand),
             (ctrlShift, Key.D1) => Run(vm.ShowLookupWindowCommand),
             (ctrl, Key.G) => Run(vm.UpdateGuessesCommand),

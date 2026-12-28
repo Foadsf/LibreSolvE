@@ -43,6 +43,7 @@ internal static class Program
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
         if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
         if (cmd.EndsWith(".emf", StringComparison.Ordinal)) return RunMacro(args);
+        if (cmd == "diagram") return DiagramCommand.Run(args.Skip(1).ToArray());
         if (cmd == "plots") return RunPlots(args.Skip(1).ToArray());
         if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
         if (cmd is "convert-ees" or "import-ees" or "extract-ees") return RunConvertEes(args.Skip(1).ToArray());

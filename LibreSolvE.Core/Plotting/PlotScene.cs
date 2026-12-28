@@ -4,7 +4,18 @@ namespace LibreSolvE.Core.Plotting;
 
 public readonly record struct ScenePoint(double X, double Y);
 
-public abstract record SceneItem;
+public abstract record SceneItem
+{
+    /// <summary>Only the part inside this rectangle is drawn.</summary>
+    public SceneBox? Within { get; init; }
+}
+
+public readonly record struct SceneBox(double Left, double Top, double Right, double Bottom);
+
+/// <summary>Several outlines that are filled as one, so that one can be a hole in another.</summary>
+public sealed record SceneFigures(IReadOnlyList<SceneFigure> Figures, string? Stroke, double Width = 1, string? Fill = null, bool EvenOdd = true, string Dash = "solid") : SceneItem;
+
+public sealed record SceneFigure(IReadOnlyList<ScenePoint> Points, bool Closed);
 
 /// <summary>A line through points, or a filled outline. <paramref name="Clipped"/>: only the part inside the axes is drawn.</summary>
 public sealed record ScenePath(IReadOnlyList<ScenePoint> Points, string? Stroke, double Width = 1, string? Fill = null, bool Closed = false, string Dash = "solid", bool Clipped = false) : SceneItem;
@@ -12,9 +23,15 @@ public sealed record ScenePath(IReadOnlyList<ScenePoint> Points, string? Stroke,
 public enum SceneAnchor { Start, Middle, End }
 
 /// <summary>Text with its baseline at Y, turned counterclockwise around (X, Y).</summary>
-public sealed record SceneText(double X, double Y, IReadOnlyList<TextRun> Runs, double Size, SceneAnchor Anchor = SceneAnchor.Start, double Angle = 0, string Color = "#000000") : SceneItem;
+public sealed record SceneText(double X, double Y, IReadOnlyList<TextRun> Runs, double Size, SceneAnchor Anchor = SceneAnchor.Start, double Angle = 0, string Color = "#000000") : SceneItem
+{
+    /// <summary>Null for the usual sans serif font.</summary>
+    public string? Font { get; init; }
+    /// <summary>The width the text takes in the original, or 0 when it is not known. Text in another font is squeezed to it.</summary>
+    public double Length { get; init; }
+}
 
-/// <summary>A picture of W by H pixels in 0xRRGGBB, stretched over a rectangle.</summary>
+/// <summary>A picture of W by H pixels in 0xRRGGBB, or -1 where nothing is drawn, stretched over a rectangle.</summary>
 public sealed record SceneImage(double X, double Y, double Width, double Height, int[,] Pixels) : SceneItem;
 
 /// <summary>

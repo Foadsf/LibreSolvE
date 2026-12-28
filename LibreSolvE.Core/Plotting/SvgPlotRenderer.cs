@@ -26,8 +26,24 @@ public class SvgPlotRenderer
         svg.AppendLine($"  <defs><clipPath id=\"{id}\"><rect x=\"{N(l)}\" y=\"{N(t)}\" width=\"{N(r - l)}\" height=\"{N(b - t)}\"/></clipPath></defs>");
         svg.AppendLine("  <rect width=\"100%\" height=\"100%\" fill=\"#FFFFFF\"/>");
 
-        foreach (SceneItem item in scene.Items)
+        WriteItems(svg, scene.Items, id);
+        svg.AppendLine("</svg>");
+        return svg.ToString();
+    }
+
+    /// <param name="id">Of the clip path for lines that stay inside the axes; also the first part of the names of others.</param>
+    internal static void WriteItems(StringBuilder svg, IEnumerable<SceneItem> items, string id)
+    {
+        string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+        var boxes = new Dictionary<SceneBox, string>();
+        foreach (SceneItem item in items)
         {
+            if (item.Within is { } box && !boxes.ContainsKey(box))
+            {
+                boxes[box] = $"{id}w{boxes.Count}";
+                svg.AppendLine($"  <clipPath id=\"{boxes[box]}\"><rect x=\"{N(box.Left)}\" y=\"{N(box.Top)}\" width=\"{N(Math.Max(0, box.Right - box.Left))}\" height=\"{N(Math.Max(0, box.Bottom - box.Top))}\"/></clipPath>");
+            }
+            if (item.Within is { } around) svg.Append($"  <g clip-path=\"url(#{boxes[around]})\">");
             switch (item)
             {
                 case ScenePath path:
@@ -40,9 +56,24 @@ public class SvgPlotRenderer
                     if (path.Clipped) svg.Append($" clip-path=\"url(#{id})\"");
                     svg.AppendLine("/>");
                     break;
+                case SceneFigures figures:
+                    svg.Append("  <path d=\"");
+                    foreach (SceneFigure figure in figures.Figures)
+                    {
+                        for (int i = 0; i < figure.Points.Count; i++) svg.Append(i == 0 ? 'M' : i == 1 ? 'L' : ' ').Append(N(figure.Points[i].X)).Append(',').Append(N(figure.Points[i].Y));
+                        if (figure.Closed) svg.Append('Z');
+                    }
+                    svg.Append($"\" fill=\"{figures.Fill ?? "none"}\"");
+                    if (figures.EvenOdd && figures.Fill != null) svg.Append(" fill-rule=\"evenodd\"");
+                    if (figures.Stroke != null) svg.Append($" stroke=\"{figures.Stroke}\" stroke-width=\"{N(figures.Width)}\"");
+                    if (DashOf(figures.Dash, figures.Width) is { } dashes) svg.Append($" stroke-dasharray=\"{string.Join(' ', dashes.Select(N))}\"");
+                    svg.AppendLine("/>");
+                    break;
                 case SceneText text:
                     string anchor = text.Anchor switch { SceneAnchor.Middle => "middle", SceneAnchor.End => "end", _ => "start" };
                     svg.Append($"  <text x=\"{N(text.X)}\" y=\"{N(text.Y)}\" font-size=\"{N(text.Size)}\" fill=\"{text.Color}\" text-anchor=\"{anchor}\" xml:space=\"preserve\"");
+                    if (text.Font != null) svg.Append($" font-family=\"'{Escape(text.Font)}', Arial, sans-serif\"");
+                    if (text.Length > 0) svg.Append($" textLength=\"{N(text.Length)}\" lengthAdjust=\"spacingAndGlyphs\"");
                     if (text.Angle != 0) svg.Append($" transform=\"rotate({N(-text.Angle)} {N(text.X)} {N(text.Y)})\"");
                     svg.Append('>');
                     double shifted = 0;
@@ -65,7 +96,20 @@ public class SvgPlotRenderer
                     svg.AppendLine($"  <image x=\"{N(image.X)}\" y=\"{N(image.Y)}\" width=\"{N(image.Width)}\" height=\"{N(image.Height)}\" preserveAspectRatio=\"none\" xlink:href=\"data:image/png;base64,{Convert.ToBase64String(Png(image.Pixels))}\"/>");
                     break;
             }
+            if (item.Within != null) svg.AppendLine("  </g>");
         }
+    }
+
+    /// <summary>A picture that is not a plot.</summary>
+    public static string RenderToSvg(IEnumerable<SceneItem> items, double width, double height, string title, string background = "#FFFFFF", bool withDeclaration = true)
+    {
+        string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+        var svg = new StringBuilder();
+        if (withDeclaration) svg.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>");
+        svg.AppendLine($"<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{N(width)}\" height=\"{N(height)}\" viewBox=\"0 0 {N(width)} {N(height)}\" font-family=\"Arial, Helvetica, 'Liberation Sans', sans-serif\">");
+        svg.AppendLine($"  <title>{Escape(title)}</title>");
+        svg.AppendLine($"  <rect width=\"100%\" height=\"100%\" fill=\"{background}\"/>");
+        WriteItems(svg, items, "d" + Math.Abs(string.GetHashCode(title, StringComparison.Ordinal)).ToString(CultureInfo.InvariantCulture));
         svg.AppendLine("</svg>");
         return svg.ToString();
     }
@@ -88,11 +132,13 @@ public class SvgPlotRenderer
     /// <summary>Text for XML: control characters cannot be written there at all.</summary>
     private static string Escape(string text) => WebUtility.HtmlEncode(new string(text.Where(c => c >= ' ').ToArray()));
 
-    /// <summary>A PNG file of the pixels, 0xRRGGBB, addressed [x, y] from the top left.</summary>
+    /// <summary>A PNG file of the pixels, 0xRRGGBB or -1 for none, addressed [x, y] from the top left.</summary>
     internal static byte[] Png(int[,] pixels)
     {
         int width = pixels.GetLength(0), height = pixels.GetLength(1);
-        var raw = new byte[height * (1 + width * 3)];
+        bool holes = false;
+        foreach (int pixel in pixels) if (pixel < 0) { holes = true; break; }
+        var raw = new byte[height * (1 + width * (holes ? 4 : 3))];
         for (int y = 0, at = 0; y < height; y++)
         {
             at++; // no filter
@@ -102,6 +148,7 @@ public class SvgPlotRenderer
                 raw[at++] = (byte)(c >> 16);
                 raw[at++] = (byte)(c >> 8);
                 raw[at++] = (byte)c;
+                if (holes) raw[at++] = (byte)(c < 0 ? 0 : 255);
             }
         }
         using var packed = new MemoryStream();
@@ -112,7 +159,7 @@ public class SvgPlotRenderer
         var header = new byte[13];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header, width);
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
-        (header[8], header[9]) = (8, 2);
+        (header[8], header[9]) = (8, (byte)(holes ? 6 : 2));
         Chunk("IHDR", header);
         Chunk("IDAT", packed.ToArray());
         Chunk("IEND", Array.Empty<byte>());

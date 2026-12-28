@@ -106,6 +106,7 @@
                     <MenuItem Header="_Solution" InputGesture="Ctrl+U" Command="{Binding ShowSolutionWindowCommand}" />
                     <MenuItem Header="_Arrays" InputGesture="Ctrl+Y" Command="{Binding ShowArraysWindowCommand}" />
                     <MenuItem Header="_Residuals" InputGesture="F11" Command="{Binding ShowBlocksResidualsWindowCommand}" />
+                    <MenuItem Header="_Diagram" InputGesture="Ctrl+D" Command="{Binding ShowDiagramWindowCommand}" />
                     <MenuItem Header="_Plots" InputGesture="Ctrl+D1" Command="{Binding ShowPlotsWindowCommand}" />
                     <Separator />
                     <MenuItem Header="_Calculator" Command="{Binding ShowCalculatorWindowCommand}" />
@@ -1156,6 +1157,38 @@
                                 <TextBox Text="{Binding ThermoLabOutput}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                          Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                          FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="12" />
+                            </DockPanel>
+                        </TabItem>
+                        <!-- Tab 6: Diagram windows -->
+                        <TabItem Header="Diagram">
+                            <DockPanel Margin="2,10,2,2">
+                                <Border DockPanel.Dock="Top"
+                                        IsVisible="{Binding HasDiagram}"
+                                        Background="{DynamicResource CardAltBg}"
+                                        BorderBrush="{DynamicResource BorderHairline}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,6"
+                                        Margin="0,0,0,8">
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ComboBox ItemsSource="{Binding DiagramWindowNames}" SelectedIndex="{Binding SelectedDiagramWindow}" IsVisible="{Binding HasChildDiagrams}" FontSize="11.5" Margin="0,0,10,0" AutomationProperties.Name="Diagram window" />
+                                        <ComboBox ItemsSource="{Binding DiagramZooms}" SelectedItem="{Binding SelectedDiagramZoom}" FontSize="11.5" Margin="0,0,14,0" AutomationProperties.Name="Zoom" />
+                                        <CheckBox Content="Solve on change" IsChecked="{Binding SolvesOnInput}" FontSize="12" Margin="0,0,14,0" VerticalAlignment="Center" />
+                                        <CheckBox Content="Edit" IsChecked="{Binding IsEditingDiagram}" FontSize="12" Margin="0,0,14,0" VerticalAlignment="Center" />
+                                        <ComboBox ItemsSource="{Binding NewDiagramItems}" SelectedIndex="{Binding NewDiagramItem}" IsVisible="{Binding IsEditingDiagram}" FontSize="11.5" Margin="0,0,14,0" AutomationProperties.Name="Add an item" />
+                                        <Button Classes="subtle" Content="{Binding PlayLabel}" Command="{Binding PlayDiagramCommand}" IsVisible="{Binding CanAnimate}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
+                                        <Button Classes="subtle" Content="Reset Inputs" Command="{Binding ResetDiagramInputsCommand}" Padding="10,4" FontSize="11.5" Margin="0,0,8,0" />
+                                        <Button Classes="subtle" Content="Save Picture..." Command="{Binding SaveDiagramCommand}" Padding="10,4" FontSize="11.5" />
+                                    </WrapPanel>
+                                </Border>
+                                <StackPanel IsVisible="{Binding HasNoDiagram}" Spacing="12" Margin="20" VerticalAlignment="Top">
+                                    <TextBlock Text="This model has no Diagram window. A Diagram window shows results on a drawing and has input boxes, lists and buttons for the model."
+                                               Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" FontSize="12.5" />
+                                    <Button Classes="accent" Content="New Diagram" Command="{Binding StartDiagramCommand}" />
+                                </StackPanel>
+                                <Border IsVisible="{Binding HasDiagram}" BorderBrush="{DynamicResource BorderHairline}" BorderThickness="1">
+                                    <ThemeVariantScope RequestedThemeVariant="Light"><views:DiagramView Scene="{Binding DiagramScene}" User="{Binding DiagramUser}" IsEditing="{Binding IsEditingDiagram}" Zoom="{Binding DiagramZoom}" /></ThemeVariantScope>
+                                </Border>
                             </DockPanel>
                         </TabItem>
                     </TabControl>

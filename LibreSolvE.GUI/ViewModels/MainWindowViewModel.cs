@@ -650,7 +650,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    public void SetWindow(Window window) => _window = window;
+    public void SetWindow(Window window)
+    {
+        _window = window;
+        StartDiagramTimers();
+    }
 
     private void PopulateExamples()
     {
@@ -760,6 +764,7 @@ public partial class MainWindowViewModel : ViewModelBase
         EquationsVM.EquationText = "";
         MarkSaved();
         ErrorBanner = "";
+        OpenDiagram(false);
         StatusText = "New model";
     }
 
@@ -1354,6 +1359,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
         MarkSaved();
+        OpenDiagram(solve);
         if (solve) RunFile();
     }
 
@@ -1512,6 +1518,7 @@ public partial class MainWindowViewModel : ViewModelBase
             PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "ODE Trajectory" });
         }
         OnPropertyChanged(nameof(PlotsTabHeader));
+        DrawDiagram();
     }
 
     private async Task OpenFileAsync()
@@ -1615,7 +1622,7 @@ public partial class MainWindowViewModel : ViewModelBase
         else
         {
             await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
-            StatusText = $"Saved: {Path.GetFileName(_filePath)}";
+            StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram ? "; its Diagram window needs an .ees file" : "")}";
         }
         MarkSaved();
     }
@@ -1626,7 +1633,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save LibreSolvE (.lse) or Native EES (.ees) Model",
-            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
+            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? HasDiagram ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
             DefaultExtension = ".lse",
             FileTypeChoices = new[]
             {

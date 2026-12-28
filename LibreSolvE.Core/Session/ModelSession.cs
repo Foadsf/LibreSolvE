@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Diagrams;
 using LibreSolvE.Core.Evaluation;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
@@ -12,7 +13,7 @@ namespace LibreSolvE.Core.Session;
 /// A model that is open, with its tables, plots, clipboard and latest solution. The engine only calculates;
 /// a session also carries out what the model asks for afterwards: $Export, $SaveTable, $RunMacroAfter and so on.
 /// </summary>
-public sealed class ModelSession
+public sealed partial class ModelSession
 {
     public EesDocument Document { get; private set; }
     public string ModelPath { get; private set; }
@@ -112,6 +113,7 @@ public sealed class ModelSession
         options.Clipboard = Clipboard;
         options.BaseDirectory = Folder;
         options.SolverSettings.Cancellation = Cancellation;
+        options.DiagramValues ??= DiagramValues;
         if (Numbers.Count > 0) options.Overrides = Merged(options.Overrides, Numbers);
         if (Texts.Count > 0) options.TextOverrides = Merged(options.TextOverrides, Texts);
         return options;
@@ -150,6 +152,7 @@ public sealed class ModelSession
         Solution = result;
         _scope = null;
         if (!result.Succeeded) return;
+        if (result.Store != null) Document.Diagram?.Forget(result.Store);
         UpdatePlots();
         RunDirectives(result, new[] { result });
         if (RunsMacros && !_inMacro) RunMacroAfter(result);

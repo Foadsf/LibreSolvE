@@ -55,6 +55,8 @@ public sealed partial class EesVariableInfo
     public bool IsFixedInput => SolveBlock == BlockConstant;
     /// <summary>True when VarRec+74 == 4 (EES string variable, e.g. G$, P$, Stroke$).</summary>
     public bool IsStringVariable { get; set; }
+    /// <summary>How EES shows the value: 3 automatically, 1 with fixed decimals, 2 as a power of ten, 4 text; then the number of figures.</summary>
+    internal (byte Style, byte Digits) Format { get; set; } = (3, 3);
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
     internal int RecordIndex { get; set; } = -1;
 }
@@ -107,14 +109,27 @@ public sealed partial class EesDocument
     public List<EesVariableInfo> Variables { get; } = new();
     public Analysis.LookupTableStore EmbeddedLookupTables { get; } = new();
     public List<EesParametricTable> ParametricTables { get; } = new();
-    public Dictionary<string, string> DiagramStringDefaults { get; } = new(StringComparer.OrdinalIgnoreCase);
-    /// <summary>The entries of drop-down lists on the Diagram window.</summary>
-    public List<string> DiagramTextOptions { get; } = new();
-    /// <summary>Texts in <see cref="DiagramStringDefaults"/> that were found by matching the saved solution.</summary>
-    public HashSet<string> InferredDiagramTexts { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Where the Parametric and Lookup tables end in <see cref="RawPostVarTrailer"/>.</summary>
     public int EndOfTables { get; set; }
-    internal bool DiagramTextsChecked { get; set; }
+
+    private Diagrams.Diagram? _diagram;
+    private bool _diagramRead;
+    /// <summary>The Diagram window; null when there is nothing on it.</summary>
+    public Diagrams.Diagram? Diagram
+    {
+        get
+        {
+            if (!_diagramRead) (_diagramRead, _diagram) = (true, Diagrams.Diagram.Of(this));
+            return _diagram;
+        }
+    }
+
+    /// <summary>The Diagram window, a new one when there was none.</summary>
+    public Diagrams.Diagram StartDiagram()
+    {
+        if (Diagram == null) _diagram = Diagrams.Diagram.Of(this, evenEmpty: true);
+        return _diagram!;
+    }
 
     private List<EesPlot>? _plots;
     /// <summary>The plot windows saved in the file, read when they are first asked for.</summary>
@@ -125,7 +140,7 @@ public sealed partial class EesDocument
     /// <summary>Everything after the variables; null for files older than EES 9.37 and for models that are not from an .EES file.</summary>
     internal EesSections? Sections { get; set; }
 
-    /// <summary>The file is from before EES 9.37. It is changed in place as long as its tables and plots stay as they are; with other tables it becomes a file of today's layout, without its Diagram.</summary>
+    /// <summary>The file is from before EES 9.37. It is changed in place as long as its tables and plots stay as they are; with other tables it becomes a file of today's layout.</summary>
     public bool IsOldLayout { get; internal set; }
     /// <summary>What the last saving could not keep, for the user; null when everything was kept.</summary>
     public string? SavingNote { get; private set; }
@@ -171,6 +186,7 @@ public sealed partial class EesDocument
         copy.ParametricTables.AddRange(ParametricTables);
         copy.SetLookupTables(EmbeddedLookupTables);
         (copy.PlotStates, copy.SolvedArrays, copy.SolvedIntegral) = (PlotStates, SolvedArrays, SolvedIntegral);
+        (copy._diagram, copy._diagramRead) = (Diagram, true);
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
         copy.EquationsText = EquationsText;
@@ -193,6 +209,8 @@ public sealed partial class EesDocument
             if (!byName.TryGetValue(name, out var v))
                 Variables.Add(v = new EesVariableInfo { Name = name, GuessValue = store.GetGuessValue(name) });
             v.SolvedValue = store.GetVariable(name);
+            // A new variable: without the number of a block its value would not count as solved.
+            if (v.SolveBlock == 0) v.SolveBlock = store.IsSolvedSet(name) ? 1 : EesVariableInfo.BlockConstant;
             if (string.IsNullOrWhiteSpace(v.Units)) v.Units = store.GetUnit(name);
         }
         SolvedArrays = Session.DataTable.OfArrays(store);
@@ -531,6 +549,7 @@ public static partial class EesBinaryCodec
                         UpperBound = parsedHi,
                         Units = units,
                         SolveBlock = blockIdx,
+                        Format = (varType, data[rBase + 75]),
                         IsStringVariable = varType == 4 || name.EndsWith("$", StringComparison.Ordinal)
                     };
                     doc.Variables.Add(vInfo);
@@ -548,7 +567,6 @@ public static partial class EesBinaryCodec
                     doc.IsOldLayout = layout.IsOld;
                     if (doc.Sections != null) EesTableContent.Read(doc.Sections, doc);
                     else doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
-                    TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults, doc.DiagramTextOptions);
                 }
             }
         }
@@ -574,7 +592,7 @@ public static partial class EesBinaryCodec
         doc.NoteOnSaving(null);
         if (layout.IsOld && ContentsDiffer(doc, before))
         {
-            doc.NoteOnSaving("This file was from before EES 9.37 and is now in the layout of today, without its Diagram window.");
+            doc.NoteOnSaving(before.Sections is { LacksDiagram: false } ? null : "This file was from before EES 9.37 and is now in the layout of today, without its Diagram window.");
             var anew = new EesDocument { EquationsText = NormalizeLineEndings(doc.EquationsText ?? "") + doc.TrailingMetaComments, UnitSystem = doc.UnitSystem, ResidualTolerance = doc.ResidualTolerance, ChangeTolerance = doc.ChangeTolerance, MaxIterations = doc.MaxIterations };
             anew.Variables.AddRange(doc.Variables);
             anew.CopyContents(doc);
@@ -615,6 +633,7 @@ public static partial class EesBinaryCodec
             int r = layout.Records + v.RecordIndex * layout.RecordSize;
             if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); if (!layout.IsOld) WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
             if (v.SolvedValue != o.SolvedValue) WriteSolvedValue(v.SolvedValue, tail, r, twice: !layout.IsOld);
+            if (v.SolveBlock != o.SolveBlock) BitConverter.GetBytes((ushort)v.SolveBlock).CopyTo(tail, r + 72);
             if (v.GuessValue != o.GuessValue) WriteFloat80(v.GuessValue, tail, r + 41);
             if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
@@ -653,19 +672,21 @@ public static partial class EesBinaryCodec
     /// <summary>Variables that only a Parametric table names; its columns refer to the variables of the file.</summary>
     private static List<string> TableVariables(EesDocument doc) => doc.ParametricTables.SelectMany(t => t.Columns)
         .Concat((doc.PlotStates ?? Array.Empty<EesPlotState>()).SelectMany(p => p.Data.Series).Where(s => s.Curve is { Stored: null, Source: EesPlotSource.Parametric }).SelectMany(s => new[] { s.XName, s.Name }))
+        .Concat(doc.Diagram is { IsChanged: true } diagram ? diagram.Variables : Array.Empty<string>())
         .Distinct(StringComparer.OrdinalIgnoreCase).Except(doc.Variables.Select(v => v.Name), StringComparer.OrdinalIgnoreCase).Where(n => n.Length is > 0 and <= 30).ToList();
 
     private static Func<string, ushort> IndexOfVariables(byte[] tail)
     {
         var numbers = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < BitConverter.ToUInt16(tail, TrailerVarCountOffset); i++) numbers.TryAdd(ReadShortString(tail, TrailerVarRecordsOffset + i * EesVarRecordSize, 30), (ushort)(i + 1));
-        return name => numbers.TryGetValue(name, out ushort number) ? number : throw new InvalidOperationException($"'{name}' cannot be a variable of an .EES file, so the table with this column was not saved.");
+        return name => numbers.TryGetValue(name, out ushort number) ? number : throw new InvalidOperationException($"'{name}' cannot be a variable of an .EES file, so what shows it was not saved.");
     }
 
     private static void WriteContents(EesSections sections, EesDocument doc, EesDocument before, Func<string, ushort> indexOf)
     {
         var numbers = EesTableContent.Write(sections, doc, before, indexOf);
         if (doc.PlotStates != null) EesPlotContent.Write(sections, doc.PlotStates, numbers, indexOf);
+        if (doc.Diagram is { IsChanged: true } diagram) diagram.WriteTo(sections, indexOf);
     }
 
     /// <summary>The value is in a record twice.</summary>
@@ -695,7 +716,8 @@ public static partial class EesBinaryCodec
         WriteShortString(v.Units, buf, r + 77, 44);
         WriteShortString((v.Name ?? string.Empty).ToUpperInvariant(), buf, r + 122, 30);
         // Display: automatic format with 3 figures, shown.
-        buf[r + 0x4A] = buf[r + 0x4B] = 3;
+        BitConverter.GetBytes((ushort)v.SolveBlock).CopyTo(buf, r + 72);
+        (buf[r + 0x4A], buf[r + 0x4B]) = (v.Name?.EndsWith('$') == true ? (byte)4 : v.Format.Style, v.Format.Digits);
         buf[r + 0x74] = 2; buf[r + 0x75] = 0x80;
         buf[r + 0x78] = 1;
         buf[r + 0xBD] = 8; buf[r + 0xBE] = 0x80;
@@ -781,6 +803,7 @@ public static partial class EesBinaryCodec
     private static bool ContentsDiffer(EesDocument doc, EesDocument before)
     {
         if (before.Sections is not { } was) return false;
+        if (doc.Diagram is { IsChanged: true }) return true;
         var numbers = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
         ushort Number(string name) => numbers.TryGetValue(name, out ushort n) ? n : numbers[name] = (ushort)(60000 + numbers.Count);
         var tables = new EesDocument();
@@ -1349,35 +1372,5 @@ public static partial class EesBinaryCodec
             // Older/variant trailer layouts fall back gracefully without failing file open
         }
         return pos;
-    }
-
-    private static void TryExtractDiagramStringDefaults(
-        byte[] tail,
-        List<EesVariableInfo> vars,
-        Dictionary<string, string> defaults,
-        List<string> options)
-    {
-        try
-        {
-            string latin = Encoding.Latin1.GetString(tail);
-            // Match Diagram Window control string assignments like TU$='C', PU$='kPa', F$='Water'
-            foreach (Match m in Regex.Matches(latin, @"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{0,20}\$)\s*=\s*'([A-Za-z0-9_\-\/\^\.\s,°%]{1,40})'"))
-            {
-                string varName = m.Groups[1].Value;
-                string val = m.Groups[2].Value.Trim();
-                if (!string.IsNullOrEmpty(val) && !defaults.ContainsKey(varName))
-                    defaults[varName] = val;
-            }
-
-            // The options of drop-down lists: uint16 length + 1, then a ShortString.
-            for (int i = 0; i + 3 < tail.Length; i++)
-            {
-                int len = tail[i + 2];
-                if (len is < 2 or > 40 || tail[i] != len + 1 || tail[i + 1] != 0 || i + 3 + len > tail.Length) continue;
-                string text = latin.Substring(i + 3, len);
-                if (Regex.IsMatch(text, @"^[A-Za-z][A-Za-z0-9_\-]*$") && !options.Contains(text, StringComparer.OrdinalIgnoreCase)) options.Add(text);
-            }
-        }
-        catch { }
     }
 }

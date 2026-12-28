@@ -67,12 +67,48 @@ public static class PlotMarkup
             if (c == ']' && nameSubscript) { Level(0); continue; }
             if (nameSubscript && !char.IsLetterOrDigit(c) && c is not (',' or '.' or '`')) Level(0);
             if (c == '`') c = '′';
-            if (symbol) c = SymbolKeys.IndexOf(c) is >= 0 and var k ? SymbolText[k] : OtherSymbols.GetValueOrDefault(c, c);
+            if (symbol) c = Symbol(c);
             piece.Append(c);
         }
         Flush();
         return runs;
     }
+
+    /// <summary>The texts of the lines that \m separates.</summary>
+    public static IEnumerable<string> Lines(string text) => text.Replace("\\m", "\n").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+
+    private static readonly System.Text.RegularExpressions.Regex Greek = new(@"(?<![A-Za-z])(ALPHA|BETA|GAMMA|DELTA|EPSILON|ZETA|ETA|THETA|IOTA|KAPPA|LAMBDA|MU|NU|XI|PI|RHO|SIGMA|TAU|UPSILON|PHI|CHI|PSI|OMEGA|INFINITY)(?![a-z]{2})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private const string GreekSmall = "αβγδεζηθικλμνξπρστυφχψω∞", GreekLarge = "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ∞";
+    private static readonly string[] GreekNames = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega infinity".Split(' ');
+
+    /// <summary>The name of a variable as EES shows it: m_dot with a dot, T_1 with a subscript, eta as a Greek letter.</summary>
+    public static List<TextRun> Name(string variable)
+    {
+        string name = variable;
+        foreach (var (word, mark) in new[] { ("_dot", '\u0307'), ("_bar", '\u0304'), ("_hat", '\u0302') })
+            if (name.IndexOf(word, StringComparison.OrdinalIgnoreCase) is > 0 and var at && (at + 4 == name.Length || !char.IsLetterOrDigit(name[at + 4])))
+            {
+                int start = at;
+                while (start > 0 && char.IsLetter(name[start - 1])) start--;
+                string letters = GreekLetters(name[start..at]);
+                name = name[..start] + letters + mark + name[(at + 4)..];
+            }
+        // A mark is no letter, so what follows it would not be read as the rest of a name.
+        var runs = new List<TextRun>();
+        int end = name.IndexOfAny(new[] { '_', '[' });
+        string first = end < 0 ? name : name[..end];
+        runs.Add(new TextRun(GreekLetters(first), 0, false, false, false));
+        if (end >= 0) runs.Add(new TextRun(GreekLetters(name[(end + 1)..].Replace("[", ",").Replace("]", "").Replace('_', ',')), -1, false, false, false));
+        return runs;
+    }
+
+    private static string GreekLetters(string text) => Greek.Replace(text, m =>
+        Array.IndexOf(GreekNames, m.Value.ToLowerInvariant()) is >= 0 and var i ? (m.Value.All(char.IsUpper) ? GreekLarge : GreekSmall)[i].ToString() : m.Value);
+
+    private static char Symbol(char key) => SymbolKeys.IndexOf(key) is >= 0 and var k ? SymbolText[k] : OtherSymbols.GetValueOrDefault(key, key);
+
+    /// <summary>What the Symbol font shows for these characters; pictures store them also as U+F000 and up.</summary>
+    public static string FromSymbolFont(string text) => string.Concat(text.Select(c => Symbol(c is >= '\uF000' and <= '\uF0FF' ? (char)(c - 0xF000) : c)));
 
     /// <summary>The text without styles, for terminals and window titles.</summary>
     public static string Plain(string text)

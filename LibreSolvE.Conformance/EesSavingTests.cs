@@ -283,6 +283,9 @@ public sealed class EesSavingTests : IDisposable
             Assert.True(back.EmbeddedLookupTables.TryGetTable("added", out var table) && table.Rows[0][0] == 7);
             Assert.Equal(doc.ParametricTables.Select(t => t.Name), back.ParametricTables.Select(t => t.Name));
             Assert.Equal(doc.Variables.Select(v => (v.Name, v.SolvedValue, v.GuessValue, v.LowerBound, v.Units)), back.Variables.Select(v => (v.Name, v.SolvedValue, v.GuessValue, v.LowerBound, v.Units)));
+            Assert.Null(doc.SavingNote);
+            Assert.NotEmpty(back.Sections!.DiagramTexts);
+            Assert.Equal(doc.Sections!.DiagramTexts.Select(t => t.Text), back.Sections.DiagramTexts.Select(t => t.Text));
             Assert.Equal(doc.Plots.Count, back.Plots.Count);
             Assert.Equal(doc.EquationsText.Trim(), back.EquationsText.Trim());
             for (int i = 0; i < doc.Plots.Count; i++) Assert.Equal((doc.Plots[i].Title, doc.Plots[i].Texts.Count, doc.Plots[i].Curves.Count, doc.Plots[i].Frame), (back.Plots[i].Title, back.Plots[i].Texts.Count, back.Plots[i].Curves.Count, back.Plots[i].Frame));

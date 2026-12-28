@@ -37,6 +37,20 @@ public partial class MainWindowViewModel
                 Dispatcher.UIThread.InvokeAsync(() => clipboard.SetTextAsync(value ?? "")).GetAwaiter().GetResult();
             }
         }
+
+        /// <summary>An SVG picture, which drawing and office programs paste as a drawing.</summary>
+        public override string? Picture
+        {
+            get => base.Picture;
+            set
+            {
+                base.Picture = value;
+                if (value == null) return;
+                var data = new Avalonia.Input.DataObject();
+                data.Set("image/svg+xml", Encoding.UTF8.GetBytes(value));
+                Dispatcher.UIThread.InvokeAsync(() => clipboard.SetDataObjectAsync(data)).GetAwaiter().GetResult();
+            }
+        }
     }
 
     /// <summary>Runs <paramref name="work"/> on the session of the current model in the background.</summary>
@@ -156,9 +170,9 @@ public partial class MainWindowViewModel
     private void TakeOver(ModelSession session)
     {
         bool another = session.ModelPath != Path.GetFullPath(ModelPath);
-        string saved = _savedText;
+        var saved = (_savedText, _savedDiagram);
         LoadDocument(session.Document, another || !string.IsNullOrEmpty(_filePath) ? session.ModelPath : "", solve: false);
-        if (!another) _savedText = saved;
+        if (!another) (_savedText, _savedDiagram) = saved;
         _session = session;
         if (_loadedEesDocument == null && session.Document.ParametricTables.Count > 0)
         {
