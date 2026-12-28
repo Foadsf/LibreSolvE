@@ -198,6 +198,31 @@ public class TableEditingTests
         Assert.Equal(new[] { "X[4]", "H_2" }, other.UnusedVariables(LseEngine.Run(other.EquationsText)).Select(v => v.Name));
     }
 
+    [Theory]
+    [InlineData(".lkt")]
+    [InlineData(".csv")]
+    [InlineData(".txt")]
+    public void ALookupTableIsSavedWithNamesAndUnits(string extension)
+    {
+        var tables = new LookupTableStore();
+        var grid = new LookupGrid(LookupGrid.New(tables, "Lookup 1", 2, 3));
+        grid.Alter(0, 0, 2, 1.5, SeriesKind.Increment, 1);
+        grid.InsertColumn(2, "P", "kPa");
+        grid.Enter(1, 2, "101.3");
+        string file = Path.Combine(Path.GetTempPath(), $"lse-{Guid.NewGuid():N}{extension}");
+        try
+        {
+            new ModelSession(new EesDocument(), Path.Combine(Path.GetTempPath(), "model.lse")).SaveLookup(tables.GetAllTables().Single(), file);
+            var read = LookupTableStore.LoadFile(file);
+            Assert.Equal(new[] { "Column1", "Column2", "P" }, read.Columns);
+            Assert.Equal("kPa", read.Units[2]);
+            Assert.Equal(new[] { 1.5, 2.5, 3.5 }, read.Rows.Select(r => r[0]));
+            Assert.Equal(101.3, read.Rows[1][2], 9);
+            Assert.True(double.IsNaN(read.Rows[0][2]));
+        }
+        finally { File.Delete(file); }
+    }
+
     [Fact]
     public void NamesAreFoundWithoutSolving()
         => Assert.Equal(new[] { "A[2]", "h", "n", "T" }, ModelScope.NamesIn("h = Enthalpy(Water, T=T, x=0) + pi#\nA[2] = n\nh = h {k}\n", null).Order(StringComparer.OrdinalIgnoreCase));

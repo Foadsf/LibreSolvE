@@ -497,7 +497,7 @@ public static partial class EesBinaryCodec
         if (IsBinaryEes(bytes))
             return ReadBinary(bytes);
 
-        string text = DecodeText(bytes);
+        string text = DecodeTextFile(bytes);
         if (path != null && path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
             text = Analysis.RisConverter.ConvertToEes(text);
         return new EesDocument { IsBinarySource = false, EquationsText = text };
@@ -526,7 +526,8 @@ public static partial class EesBinaryCodec
 
     private static bool IsZip(ReadOnlySpan<byte> b) => b.Length > 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
 
-    internal static string DecodeText(byte[] raw)
+    /// <summary>The content of a text file in whichever encoding it has.</summary>
+    internal static string DecodeTextFile(byte[] raw)
     {
         if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
         int bom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;

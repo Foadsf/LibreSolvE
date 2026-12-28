@@ -571,7 +571,7 @@ public sealed partial class ModelSession
         string path = ModelFiles.Resolve(file, Folder), first = Path.GetFileNameWithoutExtension(path), name = first;
         if (!File.Exists(path)) throw new FileNotFoundException($"There is no file '{path}'.", path);
         for (int i = 2; Document.ParametricTables.Any(t => t.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)); i++) name = $"{first} {i}";
-        var table = ParametricTableFile.Read(IO.EesBinaryCodec.DecodeText(File.ReadAllBytes(path)), name, Document);
+        var table = ParametricTableFile.Read(IO.EesBinaryCodec.DecodeTextFile(File.ReadAllBytes(path)), name, Document);
         Document.ParametricTables.Add(table);
         _scope = null;
         return table;
