@@ -110,7 +110,13 @@ public sealed partial class EesDocument
     public List<string> DiagramTextOptions { get; } = new();
     /// <summary>Texts in <see cref="DiagramStringDefaults"/> that were found by matching the saved solution.</summary>
     public HashSet<string> InferredDiagramTexts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Where the Parametric and Lookup tables end in <see cref="RawPostVarTrailer"/>.</summary>
+    public int EndOfTables { get; set; }
     internal bool DiagramTextsChecked { get; set; }
+
+    private List<EesPlot>? _plots;
+    /// <summary>The plot windows saved in the file, read when they are first asked for.</summary>
+    public IReadOnlyList<EesPlot> Plots => _plots ??= RawPostVarTrailer == null ? new List<EesPlot>() : EesPlotReader.Read(RawPostVarTrailer, EndOfTables);
 
     /// <summary>
     /// Lossless preservation of original binary trailer sections (pre-variable metadata,
@@ -430,7 +436,7 @@ public static partial class EesBinaryCodec
             ushort varCount = BitConverter.ToUInt16(data, trOff + TrailerVarCountOffset);
             uint recSize = BitConverter.ToUInt32(data, trOff + TrailerRecSizeOffset);
 
-            if (recSize == EesVarRecordSize && varCount > 0 &&
+            if (recSize == EesVarRecordSize &&
                 (long)TrailerVarRecordsOffset + (long)varCount * recSize <= trLen)
             {
                 // Preserve pre-variable trailer bytes (0x3A..0x6C4) and post-variable trailer bytes (Lookup/Parametric/Diagram/Plots)
@@ -483,7 +489,7 @@ public static partial class EesBinaryCodec
                     int postLen = data.Length - postStart;
                     doc.RawPostVarTrailer = new byte[postLen];
                     Buffer.BlockCopy(data, postStart, doc.RawPostVarTrailer, 0, postLen);
-                    TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
+                    doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
                     TryExtractDiagramStringDefaults(doc.RawPostVarTrailer, doc.Variables, doc.DiagramStringDefaults, doc.DiagramTextOptions);
                 }
             }
@@ -906,6 +912,8 @@ public static partial class EesBinaryCodec
         buf[trOff + 5] = (byte)(u.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) ? 0 : 1);
     }
 
+    internal static string DecodeText(ReadOnlySpan<byte> text) => DecodeCp1252(text.ToArray(), 0, text.Length).TrimEnd('\0');
+
     private static string ReadShortString(byte[] data, int offset, int maxLen)
     {
         if (offset < 0 || offset >= data.Length) return string.Empty;
@@ -987,17 +995,17 @@ public static partial class EesBinaryCodec
     /// Verified byte-for-byte on Solving_cycle.EES, PolarPlots.EES, Rankine.ees,
     /// periodic_steady_state.EES, 2-stroke engine.EES, Copper.ees, drag.ees, and Nlinrg.ees.
     /// </summary>
-    private static void TryExtractEmbeddedTables(
+    private static int TryExtractEmbeddedTables(
         byte[] tail,
         List<EesVariableInfo> vars,
         List<EesParametricTable> paramTables,
         Analysis.LookupTableStore lookupStore)
     {
-        if (tail.Length < 16) return;
+        if (tail.Length < 16) return 0;
         const int ColHeaderBytes = 0x296;
+        int pos = 0;
         try
         {
-            int pos = 0;
             uint nParam = BitConverter.ToUInt32(tail, pos);
             pos += 4;
 
@@ -1090,7 +1098,7 @@ public static partial class EesBinaryCodec
             }
             else if (nParam > 32)
             {
-                return;
+                return pos;
             }
 
             // 2. Decode all nLookup Lookup Tables following Parametric Tables (skipping any 0-padding bytes if needed)
@@ -1182,6 +1190,7 @@ public static partial class EesBinaryCodec
                         }
                         hdrSizeOff = colOff;
                     }
+                    pos = hdrSizeOff;
                 }
             }
         }
@@ -1189,6 +1198,7 @@ public static partial class EesBinaryCodec
         {
             // Older/variant trailer layouts fall back gracefully without failing file open
         }
+        return pos;
     }
 
     private static void TryExtractDiagramStringDefaults(

@@ -197,8 +197,9 @@ public static class EngineeringReportGenerator
         if (result.Plots.Count > 0)
         {
             sb.AppendLine("<h2>Plots &amp; Property Diagrams</h2>");
+            var svg = new SvgPlotRenderer();
             foreach (var plot in result.Plots)
-                sb.AppendLine($"<div class='plotbox'>{RenderInlineSvg(plot)}</div>");
+                sb.AppendLine($"<div class='plotbox'>{svg.RenderToSvg(plot, 720, 420, false)}</div>");
         }
 
         sb.AppendLine($"<h2>Source Model</h2><pre>{E(sourceCode)}</pre>");
@@ -235,48 +236,6 @@ public static class EngineeringReportGenerator
                 sb.AppendLine("\\end{tabular}");
             }
         }
-        return sb.ToString();
-    }
-
-    private static string RenderInlineSvg(PlotData plot)
-    {
-        const int W = 720, H = 360, ML = 64, MR = 24, MT = 36, MB = 48;
-        var allX = plot.Series.SelectMany(s => s.XValues).Where(double.IsFinite).ToList();
-        var allY = plot.Series.SelectMany(s => s.YValues).Where(double.IsFinite).ToList();
-        if (allX.Count == 0 || allY.Count == 0) return "<p>(Empty plot)</p>";
-
-        double minX = allX.Min(), maxX = allX.Max();
-        double minY = allY.Min(), maxY = allY.Max();
-        if (Math.Abs(maxX - minX) < 1e-12) { minX -= 1; maxX += 1; }
-        if (Math.Abs(maxY - minY) < 1e-12) { minY -= 1; maxY += 1; }
-
-        double MapX(double x) => ML + (x - minX) / (maxX - minX) * (W - ML - MR);
-        double MapY(double y) => H - MB - (y - minY) / (maxY - minY) * (H - MT - MB);
-
-        string[] colors = { "#0284c7", "#dc2626", "#059669", "#d97706", "#7c3aed" };
-        var sb = new StringBuilder();
-        sb.AppendLine($"<svg xmlns='http://www.w3.org/2000/svg' width='{W}' height='{H}' viewBox='0 0 {W} {H}'>");
-        sb.AppendLine($"<rect width='{W}' height='{H}' fill='#ffffff'/>");
-        sb.AppendLine($"<text x='{W / 2}' y='22' text-anchor='middle' font-size='14' font-weight='bold' fill='#0f172a'>{WebUtility.HtmlEncode(plot.Settings.Title)}</text>");
-        sb.AppendLine($"<rect x='{ML}' y='{MT}' width='{W - ML - MR}' height='{H - MT - MB}' fill='none' stroke='#94a3b8'/>");
-
-        for (int sIdx = 0; sIdx < plot.Series.Count; sIdx++)
-        {
-            var s = plot.Series[sIdx];
-            var pts = new StringBuilder();
-            for (int i = 0; i < Math.Min(s.XValues.Count, s.YValues.Count); i++)
-            {
-                if (!double.IsFinite(s.XValues[i]) || !double.IsFinite(s.YValues[i])) continue;
-                pts.AppendFormat(CultureInfo.InvariantCulture, "{0:F1},{1:F1} ", MapX(s.XValues[i]), MapY(s.YValues[i]));
-            }
-            string col = colors[sIdx % colors.Length];
-            sb.AppendLine($"<polyline fill='none' stroke='{col}' stroke-width='2.2' points='{pts}'/>");
-            sb.AppendLine($"<text x='{ML + 10 + sIdx * 145}' y='{MT + 16}' font-size='11' fill='{col}' font-weight='bold'>■ {WebUtility.HtmlEncode(s.Name)}</text>");
-        }
-
-        sb.AppendLine($"<text x='{ML + (W - ML - MR) / 2}' y='{H - 10}' text-anchor='middle' font-size='12' fill='#334155'>{WebUtility.HtmlEncode(plot.Settings.XLabel)} [{minX:G4} .. {maxX:G4}]</text>");
-        sb.AppendLine($"<text x='16' y='{MT + (H - MT - MB) / 2}' text-anchor='middle' font-size='12' fill='#334155' transform='rotate(-90 16 {MT + (H - MT - MB) / 2})'>{WebUtility.HtmlEncode(plot.Settings.YLabel)} [{minY:G4} .. {maxY:G4}]</text>");
-        sb.AppendLine("</svg>");
         return sb.ToString();
     }
 }

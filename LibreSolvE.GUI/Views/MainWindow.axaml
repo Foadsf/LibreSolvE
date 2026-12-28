@@ -810,7 +810,10 @@
                                                             BorderThickness="1"
                                                             CornerRadius="8"
                                                             Padding="6">
-                                                        <views:ScottPlotView PlotSource="{Binding Plot}" Height="400" />
+                                                        <Panel>
+                                                            <views:ScottPlotView PlotSource="{Binding Plot}" Height="400" IsVisible="{Binding IsInteractive}" />
+                                                            <views:PlotSceneView Plot="{Binding Drawing}" IsVisible="{Binding !IsInteractive}" HorizontalAlignment="Center" />
+                                                        </Panel>
                                                     </Border>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>

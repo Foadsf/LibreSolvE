@@ -31,6 +31,10 @@ public class ScottPlotViewModel : ViewModelBase
     private Plot _plot = new();
     public Plot Plot { get => _plot; set => SetProperty(ref _plot, value); }
 
+    /// <summary>A plot that is drawn as EES draws it, in place of <see cref="Plot"/>.</summary>
+    public LibreSolvE.Core.Plotting.PlotData? Drawing { get; init; }
+    public bool IsInteractive => Drawing == null;
+
     private string _title = "Plot";
     public string Title { get => _title; set => SetProperty(ref _title, value); }
 }
@@ -787,7 +791,7 @@ public partial class MainWindowViewModel : ViewModelBase
         if (Application.Current != null)
             Application.Current.RequestedThemeVariant = _isDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
         ThemeButtonLabel = _isDarkTheme ? "Light" : "Dark";
-        if (_lastResult != null) RebuildPlots(_lastResult, null);
+        RebuildPlots(_lastResult, _lastSweepPlot);
     }
 
     private SolverType GetSelectedSolverType() => SelectedSolver switch
@@ -1404,6 +1408,11 @@ public partial class MainWindowViewModel : ViewModelBase
         PlotViewModels.Clear();
         var palette = GetPlotPalette();
 
+        // The plot windows that were saved in the .EES file, brought up to date.
+        if (_loadedEesDocument != null)
+            foreach (var stored in _loadedEesDocument.CurrentPlots(res, sweepPlot?.Sweep))
+                PlotViewModels.Add(new ScottPlotViewModel { Drawing = stored, Title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(stored.Settings.Title) });
+
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
         {
             var sw = sweepPlot.Value.Sweep;
@@ -1472,6 +1481,11 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             foreach (var pd in res.Plots)
             {
+                if (pd.IsThreeDimensional || pd.Grid != null || pd.Settings.IsPolar)
+                {
+                    PlotViewModels.Add(new ScottPlotViewModel { Drawing = pd, Title = pd.Settings.Title });
+                    continue;
+                }
                 var plt = new Plot();
                 int idx = 0;
                 foreach (var s in pd.Series)
@@ -1759,7 +1773,12 @@ public partial class MainWindowViewModel : ViewModelBase
         string? path = file.TryGetLocalPath();
         if (string.IsNullOrEmpty(path)) return;
         var plt = PlotViewModels[0].Plot;
-        if (asSvg) plt.SaveSvg(path, 960, 540);
+        if (PlotViewModels[0].Drawing is { } drawing)
+        {
+            if (asSvg) new LibreSolvE.Core.Plotting.SvgPlotRenderer().SaveToFile(drawing, path);
+            else Views.PlotSceneView.SavePng(drawing, path);
+        }
+        else if (asSvg) plt.SaveSvg(path, 960, 540);
         else plt.SavePng(path, 1280, 720);
         StatusText = $"Exported plot: {Path.GetFileName(path)}";
     }

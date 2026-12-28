@@ -348,6 +348,7 @@ internal sealed class WorkbenchWindow : Window
         _saved = Source;
         foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
         ShowStoredTables();
+        RenderPlots(null, null);
         if (equations.Length > 0) SolveCurrent();
         else Banner("New model. F2 solves, F1 lists the keys.");
     }
@@ -762,6 +763,10 @@ internal sealed class WorkbenchWindow : Window
     private void RenderPlots(LseExecutionResult? res, ParametricTableResult? sweep)
     {
         var sb = new StringBuilder();
+        int columns = _plotView.Bounds.Width > 40 ? _plotView.Bounds.Width - 2 : 78, rows = Math.Clamp(columns * 3 / 10, 16, 40);
+        // The plot windows that were saved in the .EES file, brought up to date.
+        foreach (PlotData stored in _doc.CurrentPlots(res, sweep))
+            sb.AppendLine(PlotMarkup.Plain(stored.Settings.Title)).AppendLine(BraillePlotter.Render(stored, columns));
         if (sweep != null && sweep.Rows.Count >= 2 && sweep.Columns.Count >= 2)
         {
             string xCol = sweep.SweepVariable;
@@ -779,7 +784,7 @@ internal sealed class WorkbenchWindow : Window
                     }
                 }
             };
-            sb.AppendLine(BraillePlotter.Render(pd, 68, 14));
+            sb.AppendLine(BraillePlotter.Render(pd, columns, rows));
         }
         if (res != null && res.PdeInfo != null && res.PdeInfo.Dimensions == 1 && res.Store != null)
         {
@@ -799,12 +804,12 @@ internal sealed class WorkbenchWindow : Window
                     YValues = Enumerable.Range(1, nx).Select(i => res.Store.GetVariable($"{field}[{i}]")).ToList()
                 });
             }
-            sb.AppendLine(BraillePlotter.Render(pd, 68, 14));
+            sb.AppendLine(BraillePlotter.Render(pd, columns, rows));
         }
         if (res != null && res.Plots.Count > 0)
         {
             foreach (var p in res.Plots)
-                sb.AppendLine(BraillePlotter.Render(p, 68, 14));
+                sb.AppendLine(BraillePlotter.Render(p, columns, rows));
         }
         else if (res != null && res.IntegralTable.Count >= 2)
         {
@@ -814,11 +819,11 @@ internal sealed class WorkbenchWindow : Window
                 Settings = new PlotSettings { Title = $"{keys[1]} vs {keys[0]}", XLabel = keys[0], YLabel = keys[1] },
                 Series = { new PlotSeries { Name = keys[1], XValues = res.IntegralTable[keys[0]], YValues = res.IntegralTable[keys[1]] } }
             };
-            sb.AppendLine(BraillePlotter.Render(pd, 68, 14));
+            sb.AppendLine(BraillePlotter.Render(pd, columns, rows));
         }
 
         if (sb.Length == 0)
-            sb.AppendLine("No plots generated yet.\nAdd a comment directive like {$PLOT t, y} or solve a table with F3.");
+            sb.AppendLine("There is no plot yet.\nAdd a comment directive like {$PLOT t, y} or solve a table with F3.");
         _plotView.Text = sb.ToString();
     }
 

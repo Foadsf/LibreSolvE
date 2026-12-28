@@ -1,124 +1,106 @@
-// LibreSolvE.TUI/BraillePlotter.cs
 using System;
-using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Text;
 using LibreSolvE.Core.Plotting;
 
 namespace LibreSolvE.TUI;
 
-/// <summary>
-/// Renders high-resolution 2D engineering curves directly in the terminal using
-/// Unicode Braille sub-pixel patterns (2x4 dots per character cell) with axes,
-/// tick labels, title, and series legend.
-/// </summary>
+/// <summary>Draws a plot in text: lines in Braille patterns of 2 by 4 dots, texts as characters. It draws the same scene as the SVG file and the window.</summary>
 public static class BraillePlotter
 {
-    private static readonly int[,] DotBit =
+    private static readonly int[,] DotBit = { { 0x01, 0x08 }, { 0x02, 0x10 }, { 0x04, 0x20 }, { 0x40, 0x80 } };
+
+    // The size of a character cell in the scene. The numbers along the axes are about this large there.
+    private const double CellWidth = 7.5, CellHeight = 16;
+
+    public static string Render(PlotData plot, int columns = 90, int rows = 30)
     {
-        { 0x01, 0x08 },
-        { 0x02, 0x10 },
-        { 0x04, 0x20 },
-        { 0x40, 0x80 }
-    };
+        if (plot.Grid == null && !plot.Series.Any(s => s.XValues.Zip(s.YValues).Any(p => double.IsFinite(p.First) && double.IsFinite(p.Second))))
+            return $"{PlotMarkup.Plain(plot.Settings.Title)}: no points to draw\n";
+        columns = Math.Clamp(columns, 40, 200);
+        rows = Math.Clamp(rows, 12, 70);
+        PlotScene scene = PlotScene.Build(plot, columns * CellWidth, rows * CellHeight);
+        // A plot window from an .EES file brings its own size.
+        double toX = columns * 2 / scene.Width;
+        rows = Math.Clamp((int)Math.Round(scene.Height / scene.Width * columns * CellWidth / CellHeight), 12, 70);
+        double toY = rows * 4 / scene.Height;
+        var dots = new int[rows, columns];
+        var letters = new char[rows, columns];
 
-    public static string Render(PlotData plot, int charWidth = 74, int charHeight = 18)
-    {
-        charWidth = Math.Clamp(charWidth, 30, 140);
-        charHeight = Math.Clamp(charHeight, 8, 40);
-
-        var validSeries = plot.Series
-            .Where(s => s.XValues.Count > 0 && s.YValues.Count > 0)
-            .ToList();
-        if (validSeries.Count == 0)
-            return "(No plottable data points)";
-
-        double xMin = double.PositiveInfinity, xMax = double.NegativeInfinity;
-        double yMin = double.PositiveInfinity, yMax = double.NegativeInfinity;
-        foreach (var s in validSeries)
+        foreach (ScenePath path in scene.Items.OfType<ScenePath>())
         {
-            int n = Math.Min(s.XValues.Count, s.YValues.Count);
-            for (int i = 0; i < n; i++)
+            if (path.Stroke == null || path.Points.Count < 2 || IsPale(path.Stroke) || path.Width < 0.5) continue;
+            var (left, top, right, bottom) = path.Clipped ? scene.Axes : (0, 0, scene.Width, scene.Height);
+            double[]? dash = SvgPlotRenderer.DashOf(path.Dash, path.Width);
+            double gone = 0;
+            int count = path.Closed ? path.Points.Count + 1 : path.Points.Count;
+            for (int i = 1; i < count; i++)
             {
-                double x = s.XValues[i], y = s.YValues[i];
-                if (!double.IsFinite(x) || !double.IsFinite(y)) continue;
-                if (x < xMin) xMin = x; if (x > xMax) xMax = x;
-                if (y < yMin) yMin = y; if (y > yMax) yMax = y;
-            }
-        }
-        if (!double.IsFinite(xMin) || !double.IsFinite(yMin)) return "(Non-finite plot values)";
-        if (Math.Abs(xMax - xMin) < 1e-12) { xMin -= 1; xMax += 1; }
-        if (Math.Abs(yMax - yMin) < 1e-12) { yMin -= 1; yMax += 1; }
-
-        int pw = charWidth * 2;
-        int ph = charHeight * 4;
-        var cells = new int[charHeight, charWidth];
-
-        void SetPixel(int px, int py)
-        {
-            if (px < 0 || px >= pw || py < 0 || py >= ph) return;
-            cells[py / 4, px / 2] |= DotBit[py % 4, px % 2];
-        }
-
-        void DrawLine(int x0, int y0, int x1, int y1)
-        {
-            int dx = Math.Abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-            int dy = -Math.Abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-            int err = dx + dy;
-            while (true)
-            {
-                SetPixel(x0, y0);
-                if (x0 == x1 && y0 == y1) break;
-                int e2 = 2 * err;
-                if (e2 >= dy) { err += dy; x0 += sx; }
-                if (e2 <= dx) { err += dx; y0 += sy; }
+                ScenePoint a = path.Points[i - 1], b = path.Points[i % path.Points.Count];
+                if (!double.IsFinite(a.X + a.Y + b.X + b.Y)) continue;
+                double length = Math.Max(Math.Abs(b.X - a.X) * toX, Math.Abs(b.Y - a.Y) * toY);
+                int steps = (int)Math.Clamp(Math.Ceiling(length), 1, 4000);
+                double span = Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y));
+                for (int k = 0; k <= steps; k++)
+                {
+                    double t = (double)k / steps, x = a.X + (b.X - a.X) * t, y = a.Y + (b.Y - a.Y) * t;
+                    if (x < left - 0.01 || x > right + 0.01 || y < top - 0.01 || y > bottom + 0.01 || IsGap(dash, gone + span * t)) continue;
+                    int px = Math.Clamp((int)(x * toX), 0, columns * 2 - 1), py = Math.Clamp((int)(y * toY), 0, rows * 4 - 1);
+                    dots[py / 4, px / 2] |= DotBit[py % 4, px % 2];
+                }
+                gone += span;
             }
         }
 
-        foreach (var s in validSeries)
+        foreach (SceneText text in scene.Items.OfType<SceneText>())
         {
-            int n = Math.Min(s.XValues.Count, s.YValues.Count);
-            int? prevX = null, prevY = null;
-            for (int i = 0; i < n; i++)
+            string letter = string.Concat(text.Runs.Select(r => r.Level == 0 ? r.Text : Raised(r.Text, r.Level > 0))).Trim();
+            int start = text.Anchor switch { SceneAnchor.Middle => letter.Length / 2, SceneAnchor.End => letter.Length, _ => 0 };
+            bool upright = Math.Abs(text.Angle) > 60;
+            // The line of a text is at its foot; its middle is about a third of its size higher.
+            int column = (int)Math.Round((upright ? text.X - text.Size * 0.33 : text.X) * toX / 2 - (upright ? 0.5 : 0));
+            int row = (int)((upright ? text.Y : text.Y - text.Size * 0.33) * toY / 4);
+            if (!upright) column = Math.Clamp(column - start, 0, Math.Max(0, columns - letter.Length));
+            else row = Math.Clamp(row - (text.Angle > 0 ? letter.Length - start : start), 0, Math.Max(0, rows - letter.Length));
+            // Upright text is read from top to bottom here, since the letters cannot be turned.
+            for (int k = 0; k < letter.Length; k++)
             {
-                double x = s.XValues[i], y = s.YValues[i];
-                if (!double.IsFinite(x) || !double.IsFinite(y)) { prevX = null; continue; }
-                int px = (int)Math.Round((x - xMin) / (xMax - xMin) * (pw - 1));
-                int py = (ph - 1) - (int)Math.Round((y - yMin) / (yMax - yMin) * (ph - 1));
-                if (prevX.HasValue && prevY.HasValue) DrawLine(prevX.Value, prevY.Value, px, py);
-                else SetPixel(px, py);
-                prevX = px; prevY = py;
+                int r = upright ? row + k : row, c = upright ? column : column + k;
+                if (r >= 0 && r < rows && c >= 0 && c < columns) letters[r, c] = letter[k];
             }
         }
 
-        var sb = new StringBuilder();
-        string title = string.IsNullOrWhiteSpace(plot.Settings.Title) ? "Plot" : plot.Settings.Title;
-        sb.AppendLine($"  {title}");
-        sb.AppendLine($"  Y: {plot.Settings.YLabel}   vs   X: {plot.Settings.XLabel}   |   Series: {string.Join(", ", validSeries.Select(s => s.Name))}");
-        sb.AppendLine($"  ┌{new string('─', charWidth)}┐");
-
-        for (int r = 0; r < charHeight; r++)
+        var drawn = new StringBuilder();
+        for (int r = 0; r < rows; r++)
         {
-            string yLabel = r == 0 ? FormatTick(yMax)
-                : r == charHeight / 2 ? FormatTick(0.5 * (yMin + yMax))
-                : r == charHeight - 1 ? FormatTick(yMin)
-                : "";
-            sb.Append($"{yLabel,10} │");
-            for (int c = 0; c < charWidth; c++)
-                sb.Append((char)(0x2800 + cells[r, c]));
-            sb.AppendLine("│");
+            var line = new StringBuilder(columns);
+            for (int c = 0; c < columns; c++) line.Append(letters[r, c] != 0 ? letters[r, c] : dots[r, c] != 0 ? (char)(0x2800 + dots[r, c]) : ' ');
+            drawn.AppendLine(line.ToString().TrimEnd());
         }
-
-        sb.AppendLine($"           └{new string('─', charWidth)}┘");
-        string xLeft = FormatTick(xMin);
-        string xMid = FormatTick(0.5 * (xMin + xMax));
-        string xRight = FormatTick(xMax);
-        int gap1 = Math.Max(1, charWidth / 2 - xLeft.Length - xMid.Length / 2);
-        int gap2 = Math.Max(1, charWidth - xLeft.Length - gap1 - xMid.Length - xRight.Length);
-        sb.AppendLine($"            {xLeft}{new string(' ', gap1)}{xMid}{new string(' ', gap2)}{xRight}");
-        return sb.ToString();
+        return drawn.ToString();
     }
 
-    private static string FormatTick(double v) => v.ToString("G4", CultureInfo.InvariantCulture);
+    /// <summary>Superscripts and subscripts, as far as Unicode has them.</summary>
+    private static string Raised(string text, bool up)
+    {
+        const string plain = "0123456789+-−=()", high = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾", low = "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎";
+        return text.All(plain.Contains) ? string.Concat(text.Select(c => (up ? high : low)[plain.IndexOf(c)])) : text;
+    }
+
+    private static bool IsGap(double[]? dash, double at)
+    {
+        if (dash == null) return false;
+        at %= dash.Sum();
+        int part = 0;
+        while (part < dash.Length - 1 && at >= dash[part]) at -= dash[part++];
+        return part % 2 == 1;
+    }
+
+    /// <summary>Grid lines would hide the curves: there is only one shade.</summary>
+    private static bool IsPale(string color)
+    {
+        int c = Convert.ToInt32(color[1..], 16);
+        int red = c >> 16, green = c >> 8 & 255, blue = c & 255;
+        return Math.Min(red, Math.Min(green, blue)) > 180;
+    }
 }

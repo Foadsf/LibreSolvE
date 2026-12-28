@@ -40,6 +40,7 @@ internal static class Program
 
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
+        if (cmd == "plots") return RunPlots(args.Skip(1).ToArray());
         if (cmd == "patch-ees") return RunPatchEes(args.Skip(1).ToArray());
         if (cmd is "convert-ees" or "import-ees" or "extract-ees") return RunConvertEes(args.Skip(1).ToArray());
         if (cmd == "export-ees") return RunExportEes(args.Skip(1).ToArray());
@@ -287,14 +288,11 @@ internal static class Program
         }
 
         // Export SVG plots if requested or if plots were generated with --plot-dir
-        if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
+        if (!string.IsNullOrEmpty(plotDir))
         {
-            Directory.CreateDirectory(plotDir);
-            for (int pIdx = 0; pIdx < result.Plots.Count; pIdx++)
-            {
-                string fname = Path.Combine(plotDir, $"plot_{pIdx + 1}.svg");
-                PlotExporter.ExportToFormat(result.Plots[pIdx], fname, PlotFormat.SVG);
-            }
+            // The plot windows saved in an .EES file, with the new solution, then those that the equations ask for.
+            result.Plots.InsertRange(0, loadedDoc.CurrentPlots(result, cliSweep));
+            SavePlots(result.Plots, plotDir);
         }
 
         // Export CSV if requested
@@ -743,6 +741,33 @@ internal static class Program
         else Console.Error.WriteLine($"Warning: exported without a solution, the model does not solve: {res.FailureMessage}");
         EesBinaryCodec.WriteFile(doc, outPath);
         Console.WriteLine($"Exported native EES file '{outPath}' ({new FileInfo(outPath).Length} bytes, {doc.Variables.Count} variables).");
+        return 0;
+    }
+
+    private static void SavePlots(IReadOnlyList<PlotData> plots, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        for (int i = 0; i < plots.Count; i++)
+            PlotExporter.ExportToFormat(plots[i], Path.Combine(directory, $"plot_{i + 1}.svg"), PlotFormat.SVG);
+    }
+
+    private static int RunPlots(string[] args)
+    {
+        if (args.Length == 0 || !File.Exists(args[0]))
+        {
+            Console.Error.WriteLine("Usage: lse plots <file.ees|.eez> [-o <directory>]");
+            return 1;
+        }
+        IReadOnlyList<PlotData> plots = EesBinaryCodec.ReadFile(args[0]).CurrentPlots();
+        for (int i = 0; i < plots.Count; i++)
+            Console.WriteLine($"plot_{i + 1}: {plots[i].Settings.Title} ({plots[i].Settings.YLabel} against {plots[i].Settings.XLabel})");
+        if (plots.Count == 0) Console.WriteLine("No plots are saved in this file.");
+        int at = Array.IndexOf(args, "-o");
+        if (at >= 0 && at + 1 < args.Length && plots.Count > 0)
+        {
+            SavePlots(plots, args[at + 1]);
+            Console.WriteLine($"Saved {plots.Count} SVG plot(s) to {args[at + 1]}");
+        }
         return 0;
     }
 
@@ -1272,6 +1297,7 @@ internal static class Program
         Console.WriteLine("  lse convert-ees <file.ees> [-o <output.lse>]  Decode native binary .EES to canonical .lse");
         Console.WriteLine("  lse export-ees <file.lse> [-o <output.ees>]   Export .lse to native F-Chart binary .EES or .EEZ");
         Console.WriteLine("  lse patch-ees <file.ees> <new.lse> [-o <out>] Replace the equations, keep tables, plots & diagram");
+        Console.WriteLine("  lse plots <file.ees> [-o <dir>]               List the plots saved in an .EES file, save them as SVG");
         Console.WriteLine("  lse verify-ees <file.ees|dir> [--verbose]     Compare the solution with the one EES saved in the file");
         Console.WriteLine("  lse info [fluids|functions|constants]         List thermophysical fluids, functions & constants");
         Console.WriteLine("  lse bench [N]                                 Benchmark Tarjan SCC + Newton solver on N-node PDE");
@@ -1289,7 +1315,7 @@ internal static class Program
         Console.WriteLine("  --uncertainty \"Y:x1=u1,x2=2%\"  Propagate input uncertainties, absolute or in per cent");
         Console.WriteLine("  --maximize \"Y:x=lo..hi\"        Find maximum of Y over x in [lo, hi]");
         Console.WriteLine("  --minimize \"Y:x=lo..hi\"        Find minimum of Y over x in [lo, hi]");
-        Console.WriteLine("  --plot-dir <dir>               Export {$PLOT ...} figures as SVG");
+        Console.WriteLine("  --plot-dir <dir>               Save the plots of the file and of {$PLOT ...} as SVG");
         Console.WriteLine("  --export-csv <file.csv>        Export solution, integral, or parametric table as CSV");
         Console.WriteLine("  --json                         Machine-readable JSON output");
         Console.WriteLine("  -q, --quiet                    Suppress console output (exit code only)");
