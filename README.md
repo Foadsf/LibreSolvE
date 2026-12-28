@@ -9,13 +9,13 @@
 
 - **EES files as they are.** Opens and solves binary `.EES` and compressed `.EEZ` files with their guesses, limits, units, unit system, lookup tables, Parametric Tables and Diagram window inputs. Saving changes only what you edited: plots, tables and diagrams are written back byte for byte. `$Include` puts the equations of an `.EES`, `.EEZ`, `.LIB` or text file into a model.
 - **EES's language.** Equations in any order, `FUNCTION`, `PROCEDURE`, `SUBPROGRAM`, `MODULE`, `DUPLICATE`, arrays, strings, complex numbers, inline `[units]`, comments with `{ }`, `" "` and `//`, and the `$` directives in [`COMPATIBILITY.md`](COMPATIBILITY.md). EES's own `.LIB` and `.LKT` libraries load when `LSE_USERLIB_DIR` points at an EES `Userlib` folder.
-- **Equations.** Nonlinear systems are split into the smallest blocks that can be solved in turn, each with a sparse Newton method and fallbacks. A result that does not satisfy the equations is reported as a failure, never as a solution.
+- **Equations.** Nonlinear systems are split into the smallest blocks that can be solved in turn, each with a sparse Newton method and fallbacks. Loops of substitutions that need good guess values elsewhere are reduced to the few variables that close them. A result that does not satisfy the equations is reported as a failure, never as a solution.
 - **Differential equations.** `Integral` for coupled ODE and DAE systems, with an adaptive Runge-Kutta pair, a stiff implicit SDIRK4 method, and EES's trapezoidal method with Richardson extrapolation. Systems of nonlinear partial differential equations in one, two or three space dimensions, steady or in time, with `{$PDE ...}`.
 - **Units.** Dimensional checks of every equation with exact rational exponents, inference of missing units, optional automatic conversion (`$AutoUnits`), and Buckingham Pi analysis.
 - **Properties.** 136 real fluids and mixtures with Helmholtz equations of state (IAPWS-95 for water), 107 liquids and brines, 2041 ideal gases from the NASA Glenn database, moist air, LiBr-water and ammonia-water, and solids, all without native DLLs. Models that call their own Windows DLLs run too, on Linux with Wine.
 - **Analysis.** Parametric Tables (F3), Min/Max with golden section, quadratic, DIRECT, simplex, variable metric and genetic methods (F4), Min/Max Tables (F5), uncertainty propagation (F6) and its table (F7), curve fits, plots, and HTML and LaTeX reports. The plots stored in an `.EES` file are drawn in all three front ends; `lse plots` saves them as SVG.
 - **Macros and files.** EES macros (`.emf`) play in the apps (File > Play Macro) and with `lse macro`. `$Export`, `$Import`, `$SaveTable`, `$CopyToLookup`, `$StopCriteria` and `$RunMacroAfter` are carried out. Macros read and write `.xlsx` and `.docx` files directly, without Excel or Word.
-- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys; the command line (`lse`) writes text, JSON and CSV.
+- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys. Both open, use and edit Diagram windows (in the terminal: Ctrl+D, then F4 to move, size, add and change items). The command line (`lse`) writes text, JSON and CSV.
 
 | Key | Command | Key | Command |
 |---|---|---|---|
@@ -28,9 +28,9 @@
 
 ## How well it matches EES
 
-LibreSolvE was compared with the solutions that EES itself saved in EES's 143 example files, at a relative tolerance of 0.001 and without EES's own libraries. 79 files agree in every variable, 20 differ in at least one, 25 are not solved by a plain Solve, 15 hold no solution to compare with, and in 4 the saved values do not satisfy the file's own equations. In 21 of the 25, a Parametric Table or Min/Max supplies an input, so they are solved with F3 or F4 instead. [`COMPATIBILITY.md`](COMPATIBILITY.md) gives the reason for each group and lists what is missing.
+LibreSolvE was compared with the solutions that EES itself saved in EES's 143 example files, at a relative tolerance of 0.001 and without EES's own libraries. 81 files agree in every variable, 20 differ in at least one, 25 are not solved by a plain Solve, 13 hold no solution to compare with, and in 4 the saved values do not satisfy the file's own equations. In 21 of the 25, a Parametric Table or Min/Max supplies an input, so they are solved with F3 or F4 instead. [`COMPATIBILITY.md`](COMPATIBILITY.md) gives the reason for each group and lists what is missing.
 
-Speed has not been compared with EES. `lse bench 10000`, a coupled grid of 10,000 equations, takes about 1.4 s on a laptop.
+Speed has not been compared with EES. `lse bench 10000`, a coupled grid of 10,000 equations, takes about 1.4 s on a laptop. Half of the EES examples solve in less than 8 ms once the program runs, and the slowest takes 0.2 s.
 
 ## Portable Monolithic Executables
 

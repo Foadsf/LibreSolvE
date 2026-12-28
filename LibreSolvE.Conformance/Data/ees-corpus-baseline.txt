@@ -37,7 +37,7 @@ Mismatch	ChemEq_converge.EES
 Match	ChildDiagramWindows.EES
 NotSolved	compact_HX.EES
 Match	Complex_withSubprograms.EES
-NoReference	complexroots.EES
+Match	complexroots.EES
 Match	compressorMap.EES
 NoReference	Constant h lines.EES
 Match	contourplot.EES
@@ -127,7 +127,7 @@ NotSolved	Solving_cycle.EES
 Match	sonic_v.EES
 Match	Special Characters and Symbols.EES
 Mismatch	spring.EES
-NoReference	Steam_flow vectors.EES
+Match	Steam_flow vectors.EES
 Match	SteamCyc.ees
 Mismatch	SteamCyclePlot.EES
 Match	Substeps.ees

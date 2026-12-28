@@ -117,6 +117,13 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
 | `$CheckUnits` | Confirmed | EES v10.561 |
 
+**Read but without effect**, because they set something that LibreSolvE does not need or does otherwise: `$DefaultArraySize`,
+`$DiagramUpdate`, `$Load`, `$Private`, `$Recompile`, `$Syntax`, and `$Arrays` inside a function. `$ConvertEESREFPROPUnits` gives
+a remark, because REFPROP is not used.
+
+**Units of a model.** Units chosen in the apps are written into the last `$UnitSystem` line of the model, or into a new first line of
+a text file. Such a line counts more than the unit system stored in an `.EES` file.
+
 **Files that a model writes.** The engine (`LseEngine`) only calculates. The command line and the
 two apps carry out `$Export`, `$SaveTable` and `$RunMacroAfter` after a solve and report every file
 they write. A model can write only data files (`.csv`, `.dat`, `.tab`, `.txt`, `.log`, `.var`), and a macro
@@ -239,6 +246,8 @@ space dimensions in two ways, which share the sparse Newton solver and the stiff
   They agree to 0.04 %, which is EES's rounding of constants. The exception is ammonia-water with two phases: the
   composition of the phases differs by up to 0.006, and by more near ammonia's critical point, because the equilibrium in EES's
   procedure does not follow from its own Gibbs energy. `$Include 'nh3h2o.dlp'` gives EES's numbers.
+- `ek_LJ` and `sigma_LJ` (Lennard-Jones) and `Dipole` come from published tables. `UncertaintyOf`, `Uncert.ParDif` and
+  `Uncert.Percent` give the results of the last uncertainty propagation.
 - `NASA` and `NH3H2O` use K, bar, kJ/kmol and kJ/kg whatever `$UnitSystem` says, as in EES.
 
 ---
@@ -252,10 +261,10 @@ gets worse. A verdict is only about F2; stored Parametric Tables are compared se
 
 | Files | Result | Reason |
 |---|---|---|
-| 79 | Every variable agrees | |
+| 81 | Every variable agrees | |
 | 20 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
 | 25 | Not solved with F2 | 17 need a Parametric Table (F3), 4 need Min/Max (F4), 3 take an input from Excel, `$Input` or a table of texts, 1 needs EES's compact heat exchanger library |
-| 15 | Nothing to compare | The file holds no solution |
+| 13 | Nothing to compare | The file holds no solution |
 | 4 | Saved values are not a solution | They do not satisfy the file's own equations |
 
 The four Min/Max examples were checked against known answers: the shooting problem gives
@@ -271,7 +280,11 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 **Not supported**
 
 - `.LKT` lookup files are read and written; `.PAR`, `.LKT64` and `.PAR64` files are not.
-- Viscosity and conductivity of ammonia-water.
+- Viscosity, conductivity and surface tension of ammonia-water.
+- Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
+  and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
+  R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
+- EES's Array Editor, Computational Flow window, Purge Unused Variables and Make Distributable Program.
 - The window app does not work with screen readers on Linux, a limit of Avalonia 11.
 
 Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the others need a library
