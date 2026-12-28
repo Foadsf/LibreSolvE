@@ -119,7 +119,7 @@ public partial class StatementExecutor
         return sizes;
     }
 
-    private HashSet<string> NamesIn(ExpressionNode e) => CollectVars(e);
+    private IReadOnlySet<string> NamesIn(ExpressionNode e) => CollectVars(e);
 
     /// <summary>The body becomes part of the main equations, which have one unit system.</summary>
     private void RequireSameUnits(SubprogramDefNode sub, CallStatementNode call)

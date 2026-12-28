@@ -14,7 +14,7 @@ namespace LibreSolvE.Core.Analysis;
 // =============================================================================
 // 1. Lookup Table Store (LOOKUP, INTERPOLATE, INTERPOLATE1, INTERPOLATE2, DIFFERENTIATE)
 // =============================================================================
-public sealed class LookupTable
+public sealed partial class LookupTable
 {
     public string Name { get; }
     /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
@@ -43,7 +43,7 @@ public sealed class LookupTable
     }
 }
 
-public sealed class LookupTableStore
+public sealed partial class LookupTableStore
 {
     private readonly Dictionary<string, LookupTable> _tables = new(StringComparer.OrdinalIgnoreCase);
 
@@ -447,7 +447,7 @@ public sealed record BuckinghamDirectiveSpec(
     string RawVariablesSpec,
     List<string> RepeatingVariables);
 
-public sealed class SupersetDirectives
+public sealed partial class SupersetDirectives
 {
     public List<string> PlotCommands { get; } = new();
     public Dictionary<string, double> Guesses { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -462,10 +462,11 @@ public sealed class SupersetDirectives
     public int? RequestedMaxIterations { get; set; }
 }
 
-public static class SupersetDirectiveParser
+public static partial class SupersetDirectiveParser
 {
-    private static readonly Regex CommentDirRegex =
-        new(@"\{\s*\$(?<kind>[A-Za-z]+)\b(?<args>[^}]*)\}", RegexOptions.Compiled);
+    [GeneratedRegex(@"\{\s*\$(?<kind>[A-Za-z]+)\b(?<args>[^}]*)\}")]
+    private static partial Regex CommentDirRegexPattern();
+    private static readonly Regex CommentDirRegex = CommentDirRegexPattern();
 
     public static SupersetDirectives Extract(string sourceText)
     {
@@ -568,7 +569,7 @@ public static class SupersetDirectiveParser
 // =============================================================================
 // 3. Formatted Equations Renderer (Unicode Math & LaTeX - matches/surpasses EES)
 // =============================================================================
-public static class FormattedEquationRenderer
+public static partial class FormattedEquationRenderer
 {
     private static readonly Dictionary<string, string> GreekLower = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -774,7 +775,7 @@ public static class FormattedEquationRenderer
 // =============================================================================
 // 4. Canonical engineeringsuite (.ris) -> EES (.lse) Converter
 // =============================================================================
-public static class RisConverter
+public static partial class RisConverter
 {
     public static string ConvertToEes(string risContent)
     {
@@ -870,7 +871,7 @@ public static class RisConverter
 // =============================================================================
 // 5. Parametric Table, Uncertainty Propagation & Optimization Runners
 // =============================================================================
-public sealed class ParametricTableResult
+public sealed partial class ParametricTableResult
 {
     public string SweepVariable { get; set; } = "";
     public List<string> Columns { get; } = new();
@@ -912,7 +913,7 @@ public sealed record InputUncertainty(string Variable, double Value, bool IsRela
     }).ToList();
 }
 
-public sealed class UncertaintyResult
+public sealed partial class UncertaintyResult
 {
     public string TargetVariable { get; set; } = "";
     public double NominalValue { get; set; }
@@ -920,7 +921,7 @@ public sealed class UncertaintyResult
     public List<UncertaintyContribution> Contributions { get; } = new();
 }
 
-public sealed class OptimizationResult
+public sealed partial class OptimizationResult
 {
     /// <summary>Why no optimum was found.</summary>
     public string? FailureMessage { get; set; }

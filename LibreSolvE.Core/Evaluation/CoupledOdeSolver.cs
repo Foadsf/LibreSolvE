@@ -33,21 +33,29 @@ public sealed class CoupledOdeSolver
     private readonly SolverSettings _solverSettings;
     private readonly List<IntegralStateSpec> _states;
     private readonly List<EquationNode> _helperEquations;
-    private readonly Func<ExpressionNode, HashSet<string>> _collectVars;
+    private readonly Func<ExpressionNode, IReadOnlySet<string>> _collectVars;
 
     // Precompiled fast evaluation plan (built once per Solve)
     private List<HelperStep> _explicitPlan = new();
 
     /// <summary>One algebraic variable: either given by an expression, or the only unknown of an equation that is linear in it.</summary>
-    private sealed record HelperStep(string Var, ExpressionNode? Rhs, EquationNode Equation);
+    private sealed record HelperStep(string Var, ExpressionNode? Rhs, EquationNode Equation, VariableSlot Slot, CompiledExpression Left, CompiledExpression Right);
+
+    private HelperStep Step(string variable, EquationNode equation, bool given)
+        => new(variable, given ? equation.RightHandSide : null, equation, _store.Slot(variable), _evaluator.Compile(equation.LeftHandSide), _evaluator.Compile(equation.RightHandSide));
+
+    private VariableSlot _time = null!;
+    private VariableSlot[] _stateSlots = Array.Empty<VariableSlot>();
+    private CompiledExpression[] _integrands = Array.Empty<CompiledExpression>();
+    private (VariableSlot Slot, List<double> Values)[] _record = Array.Empty<(VariableSlot, List<double>)>();
 
     private double ValueOf(HelperStep step)
     {
-        if (step.Rhs != null) return _evaluator.Evaluate(step.Rhs);
+        if (step.Rhs != null) return step.Right.Value();
         double ResidualAt(double x)
         {
-            _store.SetSolvedVariable(step.Var, x);
-            return _evaluator.Evaluate(step.Equation.LeftHandSide) - _evaluator.Evaluate(step.Equation.RightHandSide);
+            _store.SetSolved(step.Slot, x);
+            return step.Left.Value() - step.Right.Value();
         }
         double r0 = ResidualAt(0), slope = ResidualAt(1) - r0;
         // Two more digits when the unit step is small or large against the solution.
@@ -101,7 +109,7 @@ public sealed class CoupledOdeSolver
         SolverSettings solverSettings,
         List<IntegralStateSpec> states,
         List<EquationNode> helperEquations,
-        Func<ExpressionNode, HashSet<string>> collectVars,
+        Func<ExpressionNode, IReadOnlySet<string>> collectVars,
         IReadOnlySet<string>? constants = null)
     {
         _constants = constants ?? new HashSet<string>();
@@ -152,9 +160,10 @@ public sealed class CoupledOdeSolver
         foreach (var st in _states) allTracked.Add(st.DependentVar);
         foreach (var v in allTracked)
             if (!Trajectory.ContainsKey(v)) Trajectory[v] = new List<double>();
+        _record = Trajectory.Where(c => !c.Key.Equals(indVar, StringComparison.OrdinalIgnoreCase)).Select(c => (_store.Slot(c.Key), c.Value)).ToArray();
 
         // Record initial point at t0
-        RecordPoint(indVar, t0, y, allTracked, EvaluateDerivatives(indVar, t0, y));
+        RecordPoint(indVar, t0, y, EvaluateDerivatives(indVar, t0, y));
 
         double span = t1 - t0;
         if (Math.Abs(span) < 1e-15)
@@ -191,7 +200,7 @@ public sealed class CoupledOdeSolver
                 foreach (var column in Trajectory.Values) column.Clear();
                 _implicitSettings = null;
                 AlgebraicFailure = null;
-                RecordPoint(indVar, t0, start, allTracked, EvaluateDerivatives(indVar, t0, start));
+                RecordPoint(indVar, t0, start, EvaluateDerivatives(indVar, t0, start));
                 y = IntegrateSdirk4(indVar, t0, t1, start, fixedDt, allTracked);
             }
         }
@@ -213,6 +222,9 @@ public sealed class CoupledOdeSolver
     private void BuildEvaluationPlan(string indVar)
     {
         int n = _states.Count;
+        _time = _store.Slot(indVar);
+        _stateSlots = _states.Select(s => _store.Slot(s.DependentVar)).ToArray();
+        _integrands = _states.Select(s => _evaluator.Compile(s.Integrand)).ToArray();
         var stateVarIndex = new Dictionary<string, int>(n, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < n; i++) stateVarIndex[_states[i].DependentVar] = i;
 
@@ -246,7 +258,7 @@ public sealed class CoupledOdeSolver
                     var rhsVars = _collectVars(eq.RightHandSide);
                     if (!rhsVars.Any(v => helperUnknowns.Contains(v) && !resolved.Contains(v)))
                     {
-                        _explicitPlan.Add(new HelperStep(lv.Name, eq.RightHandSide, eq));
+                        _explicitPlan.Add(Step(lv.Name, eq, given: true));
                         resolved.Add(lv.Name);
                         remainingEqs.RemoveAt(i);
                         progress = true;
@@ -257,7 +269,7 @@ public sealed class CoupledOdeSolver
                     .Where(v => helperUnknowns.Contains(v) && !resolved.Contains(v)).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
                 if (open.Count == 1 && IsLinearIn(eq.LeftHandSide, open[0]) && IsLinearIn(eq.RightHandSide, open[0]))
                 {
-                    _explicitPlan.Add(new HelperStep(open[0], null, eq));
+                    _explicitPlan.Add(Step(open[0], eq, given: false));
                     resolved.Add(open[0]);
                     remainingEqs.RemoveAt(i);
                     progress = true;
@@ -383,7 +395,7 @@ public sealed class CoupledOdeSolver
                 y[i] = y[i] + (4.0 / 3.0) * dHalf - (1.0 / 3.0) * dFull;
             }
             t += dt;
-            RecordPoint(indVar, t, y, tracked, EvaluateDerivatives(indVar, t, y));
+            RecordPoint(indVar, t, y, EvaluateDerivatives(indVar, t, y));
 
             if (maxRelErr < IncreaseThreshold)
                 h = Math.Min(maxStep, h * 5.0);
@@ -424,14 +436,15 @@ public sealed class CoupledOdeSolver
         double needed = Math.Abs((t1 - t0) / dt);
         if (needed > MaxFixedSteps)
             throw new InvalidOperationException($"The integration over {indVar} from {t0:G6} to {t1:G6} with a step of {Math.Abs(dt):G4} needs {needed:G3} steps, more than the {MaxFixedSteps:N0} allowed. Use a larger step, or leave the step out to have it chosen.");
+        var k1 = EvaluateDerivatives(indVar, t, y);
         while (dir * (t1 - t) > 1e-12 * Math.Abs(t1 - t0))
         {
             if (dir * (t + dt - t1) > 0) dt = t1 - t;
-            y = StepRk4(indVar, t, y, dt, out double stiffness);
+            y = StepRk4(indVar, t, y, k1, dt, out double stiffness);
             t += dt;
             stiffSteps = stiffness > 2.785 ? stiffSteps + 1 : 0;      // the real stability limit of RK4
             if (stiffSteps >= 5 || y.Any(v => !double.IsFinite(v))) { unstable = true; return y; }
-            RecordPoint(indVar, t, y, allTracked, EvaluateDerivatives(indVar, t, y));
+            RecordPoint(indVar, t, y, k1 = EvaluateDerivatives(indVar, t, y));
         }
         return y;
     }
@@ -481,7 +494,7 @@ public sealed class CoupledOdeSolver
                 steps++;
                 consecutiveRejects = 0;
                 stiffSteps = _explicitStiffness > 3.25 ? stiffSteps + 1 : 0;
-                RecordPoint(indVar, t, y, allTracked, EvaluateDerivatives(indVar, t, y));
+                RecordPoint(indVar, t, y, k7);     // evaluated last, so the store holds this point
                 if (allowStiffHandoff && stiffSteps >= 15) return (y, t, true);
 
                 if (VaryStepSize)
@@ -545,6 +558,9 @@ public sealed class CoupledOdeSolver
         var size = y.Select(Math.Abs).ToArray();
         double[] reach = Reach(size, f, h);
         List<SparseLinearSolver.SparseEntry>? jacobian = null;
+        SparseLinearSolver.Factorization? matrix = null;
+        double factoredFor = 0;
+        int[]? ordering = null;
         bool fresh = false;
         var k = new double[5][];
 
@@ -552,10 +568,14 @@ public sealed class CoupledOdeSolver
         {
             if (++steps > maxSteps) throw new InvalidOperationException($"The integration over {indVar} stopped at {t:G6}: more than {maxSteps} steps are needed.");
             double step = Math.Min(h, Math.Abs(t1 - t)), dt = step * dir;
-            if (jacobian == null) { jacobian = Jacobian(indVar, t, y, f, reach); fresh = true; }
-            var matrix = NewtonMatrix(n, jacobian, SdirkGamma * dt);
+            if (jacobian == null) { jacobian = Jacobian(indVar, t, y, f, reach); fresh = true; matrix = null; }
+            if (matrix == null || factoredFor != SdirkGamma * dt)
+            {
+                factoredFor = SdirkGamma * dt;
+                matrix = SparseLinearSolver.Factor(n, NewtonMatrix(n, jacobian, factoredFor), ref ordering);
+            }
 
-            bool converged = true;
+            bool converged = matrix != null;
             double worst = 0;
             double[] stage = y;
             for (int s = 0; s < 5 && converged; s++)
@@ -566,7 +586,7 @@ public sealed class CoupledOdeSolver
                 var guess = s == 0 ? f : k[s - 1];
                 stage = new double[n];
                 for (int i = 0; i < n; i++) stage[i] = known[i] + SdirkGamma * dt * guess[i];
-                (converged, double rate) = NewtonStage(indVar, t + SdirkC[s] * dt, stage, known, SdirkGamma * dt, matrix, reach, tol);
+                (converged, double rate) = NewtonStage(indVar, t + SdirkC[s] * dt, stage, known, SdirkGamma * dt, matrix!, reach, tol);
                 worst = Math.Max(worst, rate);
                 if (!converged) break;
                 k[s] = new double[n];
@@ -579,7 +599,7 @@ public sealed class CoupledOdeSolver
                 var e = new double[n];
                 for (int s = 0; s < 5; s++)
                     for (int i = 0; i < n; i++) e[i] += dt * SdirkError[s] * k[s][i];
-                e = SparseLinearSolver.Solve(n, matrix, e) ?? e;        // keeps the estimate bounded for very stiff parts
+                e = matrix!.Solve(e) ?? e;        // keeps the estimate bounded for very stiff parts
                 for (int i = 0; i < n; i++)
                 {
                     double d = e[i] / (tol * Math.Max(reach[i], Math.Abs(stage[i])));
@@ -603,7 +623,7 @@ public sealed class CoupledOdeSolver
             y = stage;      // stiffly accurate: the last stage is the new point
             f = EvaluateDerivatives(indVar, t, y);
             if (f.Any(v => !double.IsFinite(v))) f = k[4];
-            RecordPoint(indVar, t, y, tracked, f);
+            RecordPoint(indVar, t, y, f);
             for (int i = 0; i < n; i++) size[i] = Math.Max(size[i], Math.Abs(y[i]));
             reach = Reach(size, f, step);
             fresh = false;
@@ -616,7 +636,7 @@ public sealed class CoupledOdeSolver
 
     /// <summary>Simplified Newton iteration for stage = known + beta f(t, stage). Returns the convergence rate.</summary>
     private (bool Converged, double Rate) NewtonStage(string indVar, double t, double[] stage, double[] known, double beta,
-        List<SparseLinearSolver.SparseEntry> matrix, double[] reach, double tol)
+        SparseLinearSolver.Factorization matrix, double[] reach, double tol)
     {
         int n = stage.Length;
         double last = double.PositiveInfinity, rate = 0;
@@ -629,7 +649,7 @@ public sealed class CoupledOdeSolver
                 g[i] = known[i] + beta * f[i] - stage[i];
                 if (!double.IsFinite(g[i])) return (false, 1);
             }
-            var d = SparseLinearSolver.Solve(n, matrix, g);
+            var d = matrix.Solve(g);
             if (d == null) return (false, 1);
             double norm = 0;
             for (int i = 0; i < n; i++)
@@ -688,7 +708,7 @@ public sealed class CoupledOdeSolver
         int n = y.Length;
         var entries = new List<SparseLinearSolver.SparseEntry>(n * 7);
         EvaluateDerivatives(indVar, t, y);
-        double[] saved = _explicitPlan.Select(h => _store.GetVariable(h.Var)).ToArray();
+        double[] saved = _explicitPlan.Select(h => h.Slot.Value).ToArray();
         for (int j = 0; j < n; j++)
         {
             double eps = 1e-7 * Math.Max(Math.Abs(y[j]), reach[j]);
@@ -702,23 +722,22 @@ public sealed class CoupledOdeSolver
                     if (fp[i] != f0[i] && double.IsFinite(fp[i])) entries.Add(new(i, j, (fp[i] - f0[i]) / eps));
                 continue;
             }
-            _store.SetSolvedVariable(_states[j].DependentVar, y[j] + eps);
-            foreach (int h in _stateToAffectedHelpers[j]) _store.SetSolvedVariable(_explicitPlan[h].Var, ValueOf(_explicitPlan[h]));
+            _store.SetSolved(_stateSlots[j], y[j] + eps);
+            foreach (int h in _stateToAffectedHelpers[j]) _store.SetSolved(_explicitPlan[h].Slot, ValueOf(_explicitPlan[h]));
             foreach (int i in _stateToAffectedDerivs[j])
             {
-                double df = _evaluator.Evaluate(_states[i].Integrand) - f0[i];
+                double df = _integrands[i].Value() - f0[i];
                 if (df != 0 && double.IsFinite(df)) entries.Add(new(i, j, df / eps));
             }
-            _store.SetSolvedVariable(_states[j].DependentVar, y[j]);
-            foreach (int h in _stateToAffectedHelpers[j]) _store.SetSolvedVariable(_explicitPlan[h].Var, saved[h]);
+            _store.SetSolved(_stateSlots[j], y[j]);
+            foreach (int h in _stateToAffectedHelpers[j]) _store.SetSolved(_explicitPlan[h].Slot, saved[h]);
         }
         return entries;
     }
 
-    private double[] StepRk4(string indVar, double t, double[] y, double dt, out double stiffness)
+    private double[] StepRk4(string indVar, double t, double[] y, double[] k1, double dt, out double stiffness)
     {
         int n = y.Length;
-        var k1 = EvaluateDerivatives(indVar, t, y);
         var y2 = new double[n];
         for (int i = 0; i < n; i++) y2[i] = y[i] + 0.5 * dt * k1[i];
         var k2 = EvaluateDerivatives(indVar, t + 0.5 * dt, y2);
@@ -787,14 +806,14 @@ public sealed class CoupledOdeSolver
 
     private double[] EvaluateDerivatives(string indVar, double t, double[] y)
     {
-        _store.SetSolvedVariable(indVar, t);
-        for (int i = 0; i < _states.Count; i++)
-            _store.SetSolvedVariable(_states[i].DependentVar, y[i]);
+        _evaluator.Cancellation.ThrowIfCancellationRequested();
+        _store.SetSolved(_time, t);
+        for (int i = 0; i < _stateSlots.Length; i++) _store.SetSolved(_stateSlots[i], y[i]);
 
         // Precompiled O(N) explicit topological evaluation
         for (int i = 0; i < _explicitPlan.Count; i++)
         {
-            _store.SetSolvedVariable(_explicitPlan[i].Var, ValueOf(_explicitPlan[i]));
+            _store.SetSolved(_explicitPlan[i].Slot, ValueOf(_explicitPlan[i]));
         }
 
         // Implicit DAE algebraic helpers (if any)
@@ -816,20 +835,16 @@ public sealed class CoupledOdeSolver
 
         var dy = new double[_states.Count];
         for (int i = 0; i < _states.Count; i++)
-            dy[i] = _evaluator.Evaluate(_states[i].Integrand);
+            dy[i] = _integrands[i].Value();
         return dy;
     }
 
-    private void RecordPoint(string indVar, double t, double[] y, HashSet<string> allTracked, double[] f)
+    private void RecordPoint(string indVar, double t, double[] y, double[] f)
     {
         TimeHistory.Add(t);
         _points.Add(((double[])y.Clone(), f));
         Trajectory[indVar].Add(t);
-        foreach (var v in allTracked)
-        {
-            if (string.Equals(v, indVar, StringComparison.OrdinalIgnoreCase)) continue;
-            Trajectory[v].Add(_store.HasVariable(v) ? _store.GetVariable(v) : double.NaN);
-        }
+        foreach (var (slot, values) in _record) values.Add(slot.HasValue ? slot.Value : double.NaN);
     }
 
     private void CommitFinalState(string indVar, double t1, double[] y)

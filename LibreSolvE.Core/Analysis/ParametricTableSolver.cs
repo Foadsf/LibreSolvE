@@ -9,13 +9,16 @@ using LibreSolvE.Core.IO;
 
 namespace LibreSolvE.Core.Analysis;
 
-public static class ParametricTableSolver
+public static partial class ParametricTableSolver
 {
     // These make a run depend on the runs before it, so the table must be solved from top to bottom.
-    private static readonly Regex ReferencesOtherRuns = new(@"\b(TableValue|TableRun#|SumParametric|IntegralValue|AvgParametric|StdDevParametric|MinParametric|MaxParametric)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"\b(TableValue|TableRun#|SumParametric|IntegralValue|AvgParametric|StdDevParametric|MinParametric|MaxParametric)", RegexOptions.IgnoreCase)]
+    private static partial Regex ReferencesOtherRunsPattern();
+    private static readonly Regex ReferencesOtherRuns = ReferencesOtherRunsPattern();
 
-    private static readonly Regex TableIntegral = new(@"\bIntegral\s*\([^,()]*(\([^()]*\)[^,()]*)*,[^,()]*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"\bIntegral\s*\([^,()]*(\([^()]*\)[^,()]*)*,[^,()]*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex TableIntegralPattern();
+    private static readonly Regex TableIntegral = TableIntegralPattern();
 
     /// <summary>
     /// Solves one run per table row with the typed cells as inputs. Computed cells are cleared first, so nothing

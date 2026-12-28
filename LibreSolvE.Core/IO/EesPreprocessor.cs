@@ -14,7 +14,7 @@ using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.IO;
 
-public sealed class EesPreprocessContext
+public sealed partial class EesPreprocessContext
 {
     public bool InParametricTable { get; set; }
     public bool InMinMax { get; set; }
@@ -28,7 +28,7 @@ public sealed class EesPreprocessContext
     public Dictionary<string, string> StringVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
-public sealed class EesPreprocessResult
+public sealed partial class EesPreprocessResult
 {
     public string ExpandedSource { get; set; } = string.Empty;
     public string? DoLastSource { get; set; }
@@ -40,30 +40,51 @@ public sealed class EesPreprocessResult
     public bool WarningsEnabled { get; set; } = true;
 }
 
-public static class EesPreprocessor
+public static partial class EesPreprocessor
 {
-    private static readonly Regex IncludeRegex =
-        new(@"^\s*\$Include\b\s*(?:'(?<file>[^']+)'|(?<file>[^'""{\s](?:[^'""{]*[^'""{\s])?))?(?<rest>.*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex OnlyCommentsRegex = new(@"^\s*(?:;|""[^""]*""|\{[^}]*\}|\s)*(?://.*)?$", RegexOptions.Compiled);
-    private static readonly Regex StringAssignRegex =
-        new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*(?:""[^""]*""|\{[^}]*\})?\s*$", RegexOptions.Compiled);
-    private static readonly Regex EndWithTrailerRegex = new(@"^(\s*END)\s+(?!IF\b|CASE\b)[^""{}]*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"^\s*\$Include\b\s*(?:'(?<file>[^']+)'|(?<file>[^'""{\s](?:[^'""{]*[^'""{\s])?))?(?<rest>.*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex IncludeRegexPattern();
+    private static readonly Regex IncludeRegex = IncludeRegexPattern();
+    [GeneratedRegex(@"^\s*(?:;|""[^""]*""|\{[^}]*\}|\s)*(?://.*)?$")]
+    private static partial Regex OnlyCommentsRegexPattern();
+    private static readonly Regex OnlyCommentsRegex = OnlyCommentsRegexPattern();
+    [GeneratedRegex(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*=\s*'([^']*)'\s*;?\s*(?:""[^""]*""|\{[^}]*\})?\s*$")]
+    private static partial Regex StringAssignRegexPattern();
+    private static readonly Regex StringAssignRegex = StringAssignRegexPattern();
+    [GeneratedRegex(@"^(\s*END)\s+(?!IF\b|CASE\b)[^""{}]*$", RegexOptions.IgnoreCase)]
+    private static partial Regex EndWithTrailerRegexPattern();
+    private static readonly Regex EndWithTrailerRegex = EndWithTrailerRegexPattern();
     /// <summary>AND and END used as variable names, as in EES's view factor library ("AND=a/b"): they stand where an operand is expected.</summary>
-    private static readonly Regex KeywordAsNameRegex = new(@"('[^']*'|""[^""]*"")|^(\s*)(AND|END)(?=\s*:?=)|(?<=[=+\-*/^(,<>]\s*)(AND|END)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex HeaderRegex = new(@"^\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s+[A-Z]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex DoubledCommaRegex = new(@",(?:\s*,)+", RegexOptions.Compiled);
-    private static readonly Regex GluedHeaderRegex = new(@"^(\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM))(?=[A-Z][A-Z0-9_$]*\s*\([^=]*$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ErrorMessageRegex = new(@"^(.*\bCALL\s+(?:ERROR|WARNING)\s*\(\s*')(.*)('\s*[,)].*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex SingleLineIfRegex =
-        new(@"^(\s*IF\b.+\bTHEN\s+)(.+?)(\s*(?:""[^""]*""|\{[^}]*\})?\s*)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex InputDirectiveRegex =
-        new(@"^\s*\$Input\s+([A-Za-z][A-Za-z0-9_]*\$?)(?:\\(.*))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex ImportClipboardRegex =
-        new(@"^\s*\$Import\s+(?:/[A-Za-z]\s+)*'clipboard'\s+(.+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex UnitSystemCheckRegex =
-        new(@"UnitSystem\s*\(\s*'([^']+)'\s*\)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex StringCompareRegex =
-        new(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*(=|<>)\s*'([^']*)'\s*$", RegexOptions.Compiled);
+    [GeneratedRegex(@"('[^']*'|""[^""]*"")|^(\s*)(AND|END)(?=\s*:?=)|(?<=[=+\-*/^(,<>]\s*)(AND|END)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex KeywordAsNameRegexPattern();
+    private static readonly Regex KeywordAsNameRegex = KeywordAsNameRegexPattern();
+    [GeneratedRegex(@"^\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s+[A-Z]", RegexOptions.IgnoreCase)]
+    private static partial Regex HeaderRegexPattern();
+    private static readonly Regex HeaderRegex = HeaderRegexPattern();
+    [GeneratedRegex(@",(?:\s*,)+")]
+    private static partial Regex DoubledCommaRegexPattern();
+    private static readonly Regex DoubledCommaRegex = DoubledCommaRegexPattern();
+    [GeneratedRegex(@"^(\s*(?:FUNCTION|PROCEDURE|SUBPROGRAM))(?=[A-Z][A-Z0-9_$]*\s*\([^=]*$)", RegexOptions.IgnoreCase)]
+    private static partial Regex GluedHeaderRegexPattern();
+    private static readonly Regex GluedHeaderRegex = GluedHeaderRegexPattern();
+    [GeneratedRegex(@"^(.*\bCALL\s+(?:ERROR|WARNING)\s*\(\s*')(.*)('\s*[,)].*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ErrorMessageRegexPattern();
+    private static readonly Regex ErrorMessageRegex = ErrorMessageRegexPattern();
+    [GeneratedRegex(@"^(\s*IF\b.+\bTHEN\s+)(.+?)(\s*(?:""[^""]*""|\{[^}]*\})?\s*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex SingleLineIfRegexPattern();
+    private static readonly Regex SingleLineIfRegex = SingleLineIfRegexPattern();
+    [GeneratedRegex(@"^\s*\$Input\s+([A-Za-z][A-Za-z0-9_]*\$?)(?:\\(.*))?$", RegexOptions.IgnoreCase)]
+    private static partial Regex InputDirectiveRegexPattern();
+    private static readonly Regex InputDirectiveRegex = InputDirectiveRegexPattern();
+    [GeneratedRegex(@"^\s*\$Import\s+(?:/[A-Za-z]\s+)*'clipboard'\s+(.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex ImportClipboardRegexPattern();
+    private static readonly Regex ImportClipboardRegex = ImportClipboardRegexPattern();
+    [GeneratedRegex(@"UnitSystem\s*\(\s*'([^']+)'\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex UnitSystemCheckRegexPattern();
+    private static readonly Regex UnitSystemCheckRegex = UnitSystemCheckRegexPattern();
+    [GeneratedRegex(@"^\s*([A-Za-z][A-Za-z0-9_]*\$)\s*(=|<>)\s*'([^']*)'\s*$")]
+    private static partial Regex StringCompareRegexPattern();
+    private static readonly Regex StringCompareRegex = StringCompareRegexPattern();
 
     public static EesPreprocessResult Process(string sourceText, EesPreprocessContext? ctx = null)
     {

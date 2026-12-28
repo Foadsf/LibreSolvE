@@ -24,12 +24,14 @@ namespace LibreSolvE.Core.Evaluation;
 /// spanning multiple lines is not supported by the underlying comment lexer
 /// either, so this does not need to handle a case the grammar itself can't).
 /// </summary>
-public static class PlotDirectiveParser
+public static partial class PlotDirectiveParser
 {
-    private static readonly Regex BraceDirective =
-        new(@"\{\s*\$PLOT\b(?<args>.*?)\}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex QuoteDirective =
-        new(@"""\s*\$PLOT\b(?<args>.*?)""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\{\s*\$PLOT\b(?<args>.*?)\}", RegexOptions.IgnoreCase)]
+    private static partial Regex BraceDirectivePattern();
+    private static readonly Regex BraceDirective = BraceDirectivePattern();
+    [GeneratedRegex(@"""\s*\$PLOT\b(?<args>.*?)""", RegexOptions.IgnoreCase)]
+    private static partial Regex QuoteDirectivePattern();
+    private static readonly Regex QuoteDirective = QuoteDirectivePattern();
 
     /// <summary>
     /// Returns each extracted command reassembled with a leading "PLOT" so it

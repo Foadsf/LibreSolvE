@@ -28,10 +28,11 @@ public sealed record PropertyPlotDirectiveSpec(
 ///   {$PROPPLOT h-s Water states=[1, 2, 3, 4]}
 ///   {$PROPPLOT Psychrometric AirH2O states=[in, out]}
 /// </summary>
-public static class ThermodynamicPlotGenerator
+public static partial class ThermodynamicPlotGenerator
 {
-    private static readonly Regex PropPlotRx =
-        new(@"\{\s*\$PROPPLOT\s+(?<args>[^}]+)\}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"\{\s*\$PROPPLOT\s+(?<args>[^}]+)\}", RegexOptions.IgnoreCase)]
+    private static partial Regex PropPlotRxPattern();
+    private static readonly Regex PropPlotRx = PropPlotRxPattern();
 
     public static List<PropertyPlotDirectiveSpec> ExtractDirectives(string sourceText)
     {

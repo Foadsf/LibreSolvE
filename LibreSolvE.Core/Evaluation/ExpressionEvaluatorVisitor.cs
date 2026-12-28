@@ -72,6 +72,26 @@ public partial class ExpressionEvaluatorVisitor
 
     public System.Threading.CancellationToken Cancellation { get; set; }
 
+    private double ReadVariable(string name)
+    {
+        if (!_variableStore.IsExplicitlySet(name) && !_variableStore.IsSolvedSet(name)) _evaluationUsedNonExplicitVariable = true;
+        return _variableStore.GetVariable(name);
+    }
+
+    private readonly Dictionary<ArrayAccessNode, Dictionary<(int, int), VariableSlot>> _elements = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>Where the array element is kept that the indices point at now.</summary>
+    private VariableSlot SlotOf(ArrayAccessNode node)
+    {
+        if (!_forBody || node.Indices.Count > 2) return _variableStore.Slot(ResolveArrayName(node));
+        var at = ((int)Math.Round(ValueOf(node.Indices[0])), node.Indices.Count == 2 ? (int)Math.Round(ValueOf(node.Indices[1])) : int.MinValue);
+        if (!_elements.TryGetValue(node, out var known)) _elements[node] = known = new();
+        if (!known.TryGetValue(at, out var slot)) known[at] = slot = _variableStore.Slot(ResolveArrayName(node));
+        return slot;
+    }
+
+    private static DivideByZeroException DivisionByZero(BinaryOperationNode node) => new($"Division by zero evaluating {node.Left} / {node.Right}.");
+
     public double Evaluate(ExpressionNode node)
     {
         switch (node)
@@ -80,16 +100,12 @@ public partial class ExpressionEvaluatorVisitor
                 return num.Value;
 
             case VariableNode varNode:
-                if (!_variableStore.IsExplicitlySet(varNode.Name) && !_variableStore.IsSolvedSet(varNode.Name))
-                    _evaluationUsedNonExplicitVariable = true;
-                return _variableStore.GetVariable(varNode.Name);
+                return ReadVariable(varNode.Name);
 
             case ArrayAccessNode arrNode:
             {
-                string elemName = ResolveArrayName(arrNode);
-                if (!_variableStore.IsExplicitlySet(elemName) && !_variableStore.IsSolvedSet(elemName))
-                    _evaluationUsedNonExplicitVariable = true;
-                return _variableStore.GetVariable(elemName);
+                var element = SlotOf(arrNode);
+                return element.IsKnown ? element.Value : ReadVariable(element.Name);
             }
 
             case UnaryOperationNode unOp:
@@ -228,8 +244,8 @@ public partial class ExpressionEvaluatorVisitor
                         _ => false
                     };
                 }
-                double l = Evaluate(cmp.Left);
-                double r = Evaluate(cmp.Right);
+                double l = ValueOf(cmp.Left);
+                double r = ValueOf(cmp.Right);
                 double tol = 1e-12 * Math.Max(1.0, Math.Max(Math.Abs(l), Math.Abs(r)));
                 return cmp.Operator switch
                 {
@@ -272,7 +288,7 @@ public partial class ExpressionEvaluatorVisitor
             BinaryOperator.Subtract => leftVal - rightVal,
             BinaryOperator.Multiply => leftVal * rightVal,
             BinaryOperator.Divide => rightVal == 0.0
-                ? throw new DivideByZeroException($"Division by zero evaluating {binOp.Left} / {binOp.Right}.")
+                ? throw DivisionByZero(binOp)
                 : leftVal / rightVal,
             BinaryOperator.Power => Math.Pow(leftVal, rightVal),
             _ => throw new NotImplementedException($"Operator '{binOp.Operator}' not implemented for numeric evaluation.")
@@ -583,8 +599,8 @@ public partial class ExpressionEvaluatorVisitor
         if (fnUpper == "INTERPOLATE2DM" && funcCall.Arguments.Count >= 3)
         {
             string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
-            double colKeyVal = Evaluate(funcCall.Arguments[1]);
-            double rowKeyVal = Evaluate(funcCall.Arguments[2]);
+            double colKeyVal = ValueOf(funcCall.Arguments[1]);
+            double rowKeyVal = ValueOf(funcCall.Arguments[2]);
             return LookupTables.Interpolate2DM(tbl, colKeyVal, rowKeyVal);
         }
         if (fnUpper == "INTERPOLATE2D" && funcCall.Arguments.Count >= 6)
@@ -596,41 +612,41 @@ public partial class ExpressionEvaluatorVisitor
             string c2 = ExtractIdentifierOrString(funcCall.Arguments[3]);
             if (funcCall.Arguments[4] is NamedArgNode na1 && funcCall.Arguments[5] is NamedArgNode na2)
             {
-                double v1 = Evaluate(na1.Value);
-                double v2 = Evaluate(na2.Value);
+                double v1 = ValueOf(na1.Value);
+                double v2 = ValueOf(na2.Value);
                 bool inOrder = NamedColumn(na1.Name, c1, c2) == c1;
                 double xVal = inOrder ? v1 : v2;
                 double yVal = inOrder ? v2 : v1;
-                return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal, funcCall.Arguments.Count > 6 ? (int)Evaluate(funcCall.Arguments[6]) : 16);
+                return LookupTables.Interpolate2D(tbl, zCol, c1, c2, xVal, yVal, funcCall.Arguments.Count > 6 ? (int)ValueOf(funcCall.Arguments[6]) : 16);
             }
-            return LookupTables.Interpolate2D(tbl, zCol, c1, c2, Evaluate(funcCall.Arguments[4]), Evaluate(funcCall.Arguments[5]));
+            return LookupTables.Interpolate2D(tbl, zCol, c1, c2, ValueOf(funcCall.Arguments[4]), ValueOf(funcCall.Arguments[5]));
         }
         if (fnUpper == "LOOKUPCELLEMPTY")
         {
             if (funcCall.Arguments.Count != 3) throw new ArgumentException("LookupCellEmpty needs a table, a row and a column.");
             // Despite its name, EES defines it as 0 for an empty cell and 1 for a cell with a value.
-            return LookupTables.CellHasValue(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2])) ? 1 : 0;
+            return LookupTables.CellHasValue(ExtractIdentifierOrString(funcCall.Arguments[0]), ValueOf(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2])) ? 1 : 0;
         }
         if (fnUpper == "LOOKUPROW" && funcCall.Arguments.Count >= 3)
         {
             string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
             string col = ExtractColumnRef(funcCall.Arguments[1]);
-            double val = Evaluate(funcCall.Arguments[2]);
+            double val = ValueOf(funcCall.Arguments[2]);
             return LookupTables.FindRowByValue(tbl, col, val);
         }
         if (fnUpper == "TABLEVALUE")
         {
             if (funcCall.Arguments.Count == 2)
-                return LookupTables.Lookup("Table 1", Evaluate(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]));
+                return LookupTables.Lookup("Table 1", ValueOf(funcCall.Arguments[0]), ExtractColumnRef(funcCall.Arguments[1]));
             if (funcCall.Arguments.Count == 3)
-                return LookupTables.Lookup(ExtractIdentifierOrString(funcCall.Arguments[0]), Evaluate(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2]));
+                return LookupTables.Lookup(ExtractIdentifierOrString(funcCall.Arguments[0]), ValueOf(funcCall.Arguments[1]), ExtractColumnRef(funcCall.Arguments[2]));
         }
         if (fnUpper == "LOOKUP")
         {
             if (funcCall.Arguments.Count is not (2 or 3)) throw new ArgumentException("Lookup needs a table, a row and a column.");
             string tbl = funcCall.Arguments.Count == 3 ? ExtractIdentifierOrString(funcCall.Arguments[0]) : "Lookup 1";
-            double row = Evaluate(funcCall.Arguments[^2]);
-            return IsStringExpr(funcCall.Arguments[^1]) ? LookupTables.Lookup(tbl, row, ExtractColumnRef(funcCall.Arguments[^1])) : LookupTables.Lookup(tbl, row, Evaluate(funcCall.Arguments[^1]));
+            double row = ValueOf(funcCall.Arguments[^2]);
+            return IsStringExpr(funcCall.Arguments[^1]) ? LookupTables.Lookup(tbl, row, ExtractColumnRef(funcCall.Arguments[^1])) : LookupTables.Lookup(tbl, row, ValueOf(funcCall.Arguments[^1]));
         }
         if (fnUpper is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "DIFFERENTIATE")
         {
@@ -641,13 +657,13 @@ public partial class ExpressionEvaluatorVisitor
                 string tbl = ExtractIdentifierOrString(funcCall.Arguments[0]);
                 string colA = ExtractIdentifierOrString(funcCall.Arguments[1]);
                 string colB = ExtractIdentifierOrString(funcCall.Arguments[2]);
-                double xVal = Evaluate(na4.Value);
+                double xVal = ValueOf(na4.Value);
                 // Canonical EES: Interpolate('Tbl', 'Col1', 'Col2', Col1=val [, StartRow, EndRow])
                 // The named argument specifies the independent X column; the OTHER column is the dependent Y column!
                 string xCol = NamedColumn(na4.Name, colA, colB);
                 string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
-                int? rStart = funcCall.Arguments.Count >= 5 ? (int)Math.Round(Evaluate(funcCall.Arguments[4])) : null;
-                int? rEnd = funcCall.Arguments.Count >= 6 ? (int)Math.Round(Evaluate(funcCall.Arguments[5])) : null;
+                int? rStart = funcCall.Arguments.Count >= 5 ? (int)Math.Round(ValueOf(funcCall.Arguments[4])) : null;
+                int? rEnd = funcCall.Arguments.Count >= 6 ? (int)Math.Round(ValueOf(funcCall.Arguments[5])) : null;
                 return deriv
                     ? LookupTables.Differentiate(tbl, yCol, xCol, xVal, rStart, rEnd)
                     : LookupTables.Interpolate(tbl, yCol, xCol, xVal, order, rStart, rEnd);
@@ -656,7 +672,7 @@ public partial class ExpressionEvaluatorVisitor
             {
                 string colA = ExtractIdentifierOrString(funcCall.Arguments[0]);
                 string colB = ExtractIdentifierOrString(funcCall.Arguments[1]);
-                double xVal = Evaluate(na3.Value);
+                double xVal = ValueOf(na3.Value);
                 string xCol = NamedColumn(na3.Name, colA, colB);
                 string yCol = string.Equals(xCol, colA, StringComparison.OrdinalIgnoreCase) ? colB : colA;
                 return deriv
@@ -676,7 +692,7 @@ public partial class ExpressionEvaluatorVisitor
     }
 
     private string ExtractColumnRef(ExpressionNode arg)
-        => IsStringExpr(arg) ? EvaluateString(arg) : ((int)Math.Round(Evaluate(arg))).ToString(CultureInfo.InvariantCulture);
+        => IsStringExpr(arg) ? EvaluateString(arg) : ((int)Math.Round(ValueOf(arg))).ToString(CultureInfo.InvariantCulture);
 
     private string ExtractIdentifierOrString(ExpressionNode arg)
     {
@@ -723,30 +739,14 @@ public partial class ExpressionEvaluatorVisitor
 
     // --- Procedural execution for user FUNCTION and PROCEDURE bodies ---
 
-    private void ImportCommonVariables(List<StatementNode> body, VariableStore localStore, List<string> commonNames)
+    private void ImportCommonVariables(IReadOnlyList<string> names, VariableStore localStore)
     {
-        foreach (var st in body)
-        {
-            if (st is DirectiveNode dn && dn.Text.TrimStart().StartsWith("$Common", StringComparison.OrdinalIgnoreCase))
+        foreach (string v in names)
+            if (v.EndsWith('$'))
             {
-                string rest = dn.Text.TrimStart()[7..].Trim();
-                foreach (var raw in rest.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string v = raw.Trim();
-                    if (string.IsNullOrEmpty(v)) continue;
-                    commonNames.Add(v);
-                    if (v.EndsWith('$'))
-                    {
-                        if (_variableStore.HasStringVariable(v))
-                            localStore.SetStringVariable(v, _variableStore.GetStringVariable(v));
-                    }
-                    else if (_variableStore.TryGetVariable(v, out double val))
-                    {
-                        localStore.SetVariable(v, val);
-                    }
-                }
+                if (_variableStore.HasStringVariable(v)) localStore.SetStringVariable(v, _variableStore.GetStringVariable(v));
             }
-        }
+            else if (_variableStore.TryGetVariable(v, out double value)) localStore.SetVariable(v, value);
     }
 
     private void BindFormalArgument(VariableStore localStore, string paramName, ExpressionNode argExpr)
@@ -779,7 +779,7 @@ public partial class ExpressionEvaluatorVisitor
         }
         else
         {
-            localStore.SetVariable(paramName, Evaluate(argExpr));
+            localStore.SetVariable(paramName, argExpr is NumberNode number ? number.Value : ValueOf(argExpr));
         }
     }
 
@@ -796,16 +796,7 @@ public partial class ExpressionEvaluatorVisitor
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
-        var localStore = _variableStore.NewScope();
-        var commonNames = new List<string>();
-        ImportCommonVariables(fn.Body, localStore, commonNames);
-
-        for (int i = 0; i < fn.Parameters.Count; i++)
-            BindFormalArgument(localStore, fn.Parameters[i], argExprs[i]);
-
-        var localEval = CreateChildEvaluator(localStore);
-        localEval.RunBody(fn.Body);
-        return localStore;
+        return RunBody(fn.Body, fn.Parameters, argExprs, reuse: true);
     }
 
     private VariableStore ExecuteUserProcedureToStore(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
@@ -815,16 +806,7 @@ public partial class ExpressionEvaluatorVisitor
 
         // $MaxCalls=N: after N evaluations the results are frozen. The outputs of one call are read one by one, so equal
         // arguments count once; this also makes them come from the same draw of Random().
-        int maxCalls = 0;
-        foreach (var st in proc.Body)
-        {
-            if (st is DirectiveNode dn)
-            {
-                var m = System.Text.RegularExpressions.Regex.Match(dn.Text, @"^\$maxCalls\s*=?\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (m.Success && int.TryParse(m.Groups[1].Value, out int mc) && mc > 0)
-                    maxCalls = mc;
-            }
-        }
+        int maxCalls = AboutBody(proc.Body).MaxCalls;
         string callKey = "";
         if (maxCalls > 0)
         {
@@ -833,16 +815,7 @@ public partial class ExpressionEvaluatorVisitor
                 return entry.CachedStore;
         }
 
-        var localStore = _variableStore.NewScope();
-        var commonNames = new List<string>();
-        ImportCommonVariables(proc.Body, localStore, commonNames);
-
-        for (int i = 0; i < proc.Inputs.Count; i++)
-            BindFormalArgument(localStore, proc.Inputs[i], inputExprs[i]);
-
-        var localEval = CreateChildEvaluator(localStore);
-        localEval.RunBody(proc.Body);
-
+        var localStore = RunBody(proc.Body, proc.Inputs, inputExprs, reuse: maxCalls == 0);
         if (maxCalls > 0)
         {
             int prev = _procMaxCallsCache.TryGetValue(proc.Name, out var e) ? e.Calls : 0;
@@ -862,7 +835,7 @@ public partial class ExpressionEvaluatorVisitor
     {
         _procedureResultsDependOnInputsOnly ??= !UserProcedures.Values.Select(p => p.Body).Concat(UserFunctions.Values.Select(f => f.Body)).Any(HasSideEffects);
         if (_procedureResultsDependOnInputsOnly == false || PropertyNotes.Collecting || inputs.Any(a => a is ArrayRangeNode)) return ExecuteUserProcedure(proc, inputs);
-        string key = string.Join("|", inputs.Select((a, i) => i < proc.Inputs.Count && proc.Inputs[i].EndsWith('$') ? EvaluateString(a) : BitConverter.DoubleToInt64Bits(Evaluate(a)).ToString("X")));
+        string key = string.Join("|", inputs.Select((a, i) => i < proc.Inputs.Count && proc.Inputs[i].EndsWith('$') ? EvaluateString(a) : BitConverter.DoubleToInt64Bits(ValueOf(a)).ToString("X")));
         if (_callResults.TryGetValue((proc, key), out var known)) return known;
         if (_callResults.Count >= 256) _callResults.Clear();
         return _callResults[(proc, key)] = ExecuteUserProcedure(proc, inputs);
@@ -906,15 +879,7 @@ public partial class ExpressionEvaluatorVisitor
         if (inputVals.Length != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputVals.Length}.");
 
-        var localStore = _variableStore.NewScope();
-        var commonNames = new List<string>();
-        ImportCommonVariables(proc.Body, localStore, commonNames);
-
-        for (int i = 0; i < proc.Inputs.Count; i++)
-            localStore.SetVariable(proc.Inputs[i], inputVals[i]);
-
-        var localEval = CreateChildEvaluator(localStore);
-        localEval.RunBody(proc.Body);
+        var localStore = RunBody(proc.Body, proc.Inputs, inputVals.Select(v => (ExpressionNode)new NumberNode(v)).ToList(), reuse: true);
 
         var outputs = new double[proc.Outputs.Count];
         for (int i = 0; i < proc.Outputs.Count; i++)
@@ -934,22 +899,88 @@ public partial class ExpressionEvaluatorVisitor
             LookupTables = LookupTables,
             BaseDirectory = BaseDirectory,
             UserFunctions = UserFunctions,
-            UserProcedures = UserProcedures
+            UserProcedures = UserProcedures,
+            _frames = _frames,
+            _bodies = _bodies
         };
         return child;
     }
 
-    /// <summary>Runs a FUNCTION or PROCEDURE body. A $UnitSystem in it applies to that body only; without one the caller's units apply.</summary>
-    private void RunBody(List<StatementNode> body)
+    /// <summary>What the directives in a body say; read once.</summary>
+    private sealed record BodyInfo(List<string> UnitDirectives, List<string> CommonNames, int MaxCalls);
+
+    /// <summary>The variables of a FUNCTION or PROCEDURE and the evaluator for its body, kept for the next call.</summary>
+    private sealed record Frame(VariableStore Store, ExpressionEvaluatorVisitor Evaluator);
+
+    private Dictionary<List<StatementNode>, BodyInfo> _bodies = new(ReferenceEqualityComparer.Instance);
+    private Dictionary<List<StatementNode>, Stack<Frame>> _frames = new(ReferenceEqualityComparer.Instance);
+    private bool _forBody;
+
+    private BodyInfo AboutBody(List<StatementNode> body)
     {
-        var directives = body.OfType<DirectiveNode>().Where(d => d.Text.TrimStart().StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase)).ToList();
-        if (directives.Count == 0) { ExecuteProceduralBlock(body); return; }
-        var callers = _functionRegistry.UnitSystem;
-        var own = callers.Copy();
-        foreach (var d in directives) own.ApplyDirective(d.Text.Trim());
-        _functionRegistry.UnitSystem = _variableStore.UnitSystem = own;
-        try { ExecuteProceduralBlock(body); }
-        finally { _functionRegistry.UnitSystem = callers; }
+        if (_bodies.TryGetValue(body, out var info)) return info;
+        var directives = body.OfType<DirectiveNode>().Select(d => d.Text.Trim()).ToList();
+        int maxCalls = 0;
+        foreach (string text in directives)
+            if (System.Text.RegularExpressions.Regex.Match(text, @"^\$maxCalls\s*=?\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m
+                && int.TryParse(m.Groups[1].Value, out int limit) && limit > 0) maxCalls = limit;
+        return _bodies[body] = new BodyInfo(directives.Where(d => d.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase)).ToList(),
+            directives.Where(d => d.StartsWith("$Common", StringComparison.OrdinalIgnoreCase))
+                .SelectMany(d => d[7..].Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList(), maxCalls);
+    }
+
+    /// <summary>
+    /// Runs a FUNCTION or PROCEDURE body and returns its variables, which are valid until the next call. A $UnitSystem in the body applies
+    /// to that body only; without one the caller's units apply.
+    /// </summary>
+    private VariableStore RunBody(List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> arguments, bool reuse)
+    {
+        var info = AboutBody(body);
+        if (!_frames.TryGetValue(body, out var idle)) _frames[body] = idle = new Stack<Frame>();
+        if (!reuse || !idle.TryPop(out var frame))
+        {
+            var store = _variableStore.NewScope();
+            frame = new Frame(store, CreateChildEvaluator(store));
+            frame.Evaluator._forBody = true;
+        }
+        try
+        {
+            frame.Store.Clear();
+            frame.Store.UnitSystem = _variableStore.UnitSystem;
+            frame.Evaluator.Cancellation = Cancellation;
+            frame.Evaluator.LookupTables = LookupTables;
+            frame.Evaluator._procMaxCallsCache.Clear();
+            frame.Evaluator._callResults.Clear();
+
+            ImportCommonVariables(info.CommonNames, frame.Store);
+            for (int i = 0; i < parameters.Count; i++) BindFormalArgument(frame.Store, parameters[i], arguments[i]);
+
+            if (info.UnitDirectives.Count == 0) { frame.Evaluator.ExecuteProceduralBlock(body); return frame.Store; }
+            var callers = _functionRegistry.UnitSystem;
+            var own = callers.Copy();
+            foreach (string directive in info.UnitDirectives) own.ApplyDirective(directive);
+            _functionRegistry.UnitSystem = frame.Store.UnitSystem = own;
+            try { frame.Evaluator.ExecuteProceduralBlock(body); }
+            finally { _functionRegistry.UnitSystem = callers; }
+            return frame.Store;
+        }
+        finally { if (reuse) idle.Push(frame); }
+    }
+
+    /// <summary>The value of an expression; compiled when it is in a body, where it will be asked for again.</summary>
+    private double ValueOf(ExpressionNode node)
+        => _forBody ? Compile(node).Value() : _compiled.TryGetValue(node, out var compiled) ? compiled.Value() : Evaluate(node);
+
+    private readonly Dictionary<List<StatementNode>, (StatementNode[] Statements, Dictionary<int, int> Labels)> _blocks = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The statements of a block without their labels, and where each label points.</summary>
+    private (StatementNode[] Statements, Dictionary<int, int> Labels) BlockOf(List<StatementNode> statements)
+    {
+        if (_blocks.TryGetValue(statements, out var block)) return block;
+        var labels = new Dictionary<int, int>();
+        for (int i = 0; i < statements.Count; i++)
+            if (statements[i] is LabeledStatementNode label) labels[label.Label] = i;
+        return _blocks[statements] = (statements.Select(s => s is LabeledStatementNode label ? label.Statement : s).ToArray(), labels);
     }
 
     private void ExecuteProceduralBlock(List<StatementNode> statements)
@@ -966,22 +997,7 @@ public partial class ExpressionEvaluatorVisitor
     /// </summary>
     private int? ExecuteBlock(List<StatementNode> statements)
     {
-        // Flatten labeled statements and build label jump table
-        var flat = new List<StatementNode>();
-        var labels = new Dictionary<int, int>();
-        foreach (var stmt in statements)
-        {
-            if (stmt is LabeledStatementNode lbl)
-            {
-                labels[lbl.Label] = flat.Count;
-                flat.Add(lbl.Statement);
-            }
-            else
-            {
-                flat.Add(stmt);
-            }
-        }
-
+        var (flat, labels) = BlockOf(statements);
         int pc = 0;
         int guard = 0;
         int? leave = null;
@@ -997,7 +1013,7 @@ public partial class ExpressionEvaluatorVisitor
         }
         const int MaxSteps = 100_000;
 
-        while (pc < flat.Count)
+        while (pc < flat.Length)
         {
             Cancellation.ThrowIfCancellationRequested();
             if (++guard > MaxSteps)
@@ -1010,22 +1026,21 @@ public partial class ExpressionEvaluatorVisitor
                 {
                     if (assign.Target is ArrayRangeNode range && assign.RightHandSide is ArrayLiteralNode lit)
                     {
-                        int startIdx = (int)Math.Round(Evaluate(range.Start));
-                        var prefVals = range.PrefixIndices.Select(p => (int)Math.Round(Evaluate(p))).ToList();
-                        var suffVals = range.SuffixIndices.Select(sf => (int)Math.Round(Evaluate(sf))).ToList();
+                        int startIdx = (int)Math.Round(ValueOf(range.Start));
+                        var prefVals = range.PrefixIndices.Select(p => (int)Math.Round(ValueOf(p))).ToList();
+                        var suffVals = range.SuffixIndices.Select(sf => (int)Math.Round(ValueOf(sf))).ToList();
                         for (int idx = 0; idx < lit.Elements.Count; idx++)
-                            _variableStore.SetVariable(range.FormatElementName(prefVals, startIdx + idx, suffVals), Evaluate(lit.Elements[idx]));
+                            _variableStore.SetVariable(range.FormatElementName(prefVals, startIdx + idx, suffVals), ValueOf(lit.Elements[idx]));
                     }
                     else if (assign.Target is VariableNode v && (v.Name.EndsWith('$') || v.Name.Contains("$[")))
                         _variableStore.SetStringVariable(v.Name, EvaluateString(assign.RightHandSide));
                     else if (assign.Target is ArrayAccessNode arr)
                     {
-                        string an = ResolveArrayName(arr);
-                        if (an.Contains("$[")) _variableStore.SetStringVariable(an, EvaluateString(assign.RightHandSide));
-                        else _variableStore.SetVariable(an, Evaluate(assign.RightHandSide));
+                        if (arr.BaseName.EndsWith('$')) _variableStore.SetStringVariable(ResolveArrayName(arr), EvaluateString(assign.RightHandSide));
+                        else { var element = SlotOf(arr); _variableStore.SetGiven(element, ValueOf(assign.RightHandSide)); }
                     }
                     else
-                        _variableStore.SetVariable(assign.Variable.Name, Evaluate(assign.RightHandSide));
+                        _variableStore.SetVariable(assign.Variable.Name, ValueOf(assign.RightHandSide));
                     pc++;
                     break;
                 }
@@ -1038,13 +1053,12 @@ public partial class ExpressionEvaluatorVisitor
                         if (pv.Name.EndsWith('$') || pv.Name.Contains("$["))
                             _variableStore.SetStringVariable(pv.Name, EvaluateString(procEq.RightHandSide));
                         else
-                            _variableStore.SetVariable(pv.Name, Evaluate(procEq.RightHandSide));
+                            _variableStore.SetVariable(pv.Name, ValueOf(procEq.RightHandSide));
                     }
                     else if (procEq.LeftHandSide is ArrayAccessNode pa)
                     {
-                        string an = ResolveArrayName(pa);
-                        if (an.Contains("$[")) _variableStore.SetStringVariable(an, EvaluateString(procEq.RightHandSide));
-                        else _variableStore.SetVariable(an, Evaluate(procEq.RightHandSide));
+                        if (pa.BaseName.EndsWith('$')) _variableStore.SetStringVariable(ResolveArrayName(pa), EvaluateString(procEq.RightHandSide));
+                        else { var element = SlotOf(pa); _variableStore.SetGiven(element, ValueOf(procEq.RightHandSide)); }
                     }
                     pc++;
                     break;
@@ -1055,7 +1069,7 @@ public partial class ExpressionEvaluatorVisitor
                     bool isStr = caseStmt.Selector is StringLiteralNode ||
                                  (caseStmt.Selector is VariableNode cv && cv.Name.EndsWith('$'));
                     string selStr = isStr ? EvaluateString(caseStmt.Selector) : string.Empty;
-                    double selNum = isStr ? 0.0 : Evaluate(caseStmt.Selector);
+                    double selNum = isStr ? 0.0 : ValueOf(caseStmt.Selector);
 
                     List<StatementNode>? matchedBody = null;
                     foreach (var br in caseStmt.Branches)
@@ -1067,7 +1081,7 @@ public partial class ExpressionEvaluatorVisitor
                         }
                         bool hit = isStr
                             ? string.Equals(selStr, EvaluateString(br.MatchValue), StringComparison.OrdinalIgnoreCase)
-                            : Math.Abs(selNum - Evaluate(br.MatchValue)) <= 1e-12 * Math.Max(1.0, Math.Abs(selNum));
+                            : Math.Abs(selNum - ValueOf(br.MatchValue)) <= 1e-12 * Math.Max(1.0, Math.Abs(selNum));
                         if (hit)
                         {
                             matchedBody = br.Body;
@@ -1083,15 +1097,15 @@ public partial class ExpressionEvaluatorVisitor
                     if (la.TargetCall.Arguments.Count >= 3)
                     {
                         string tbl = ExtractIdentifierOrString(la.TargetCall.Arguments[0]);
-                        double row = Evaluate(la.TargetCall.Arguments[1]);
+                        double row = ValueOf(la.TargetCall.Arguments[1]);
                         string col = ExtractColumnRef(la.TargetCall.Arguments[2]);
-                        LookupTables.SetCell(tbl, row, col, Evaluate(la.Value));
+                        LookupTables.SetCell(tbl, row, col, ValueOf(la.Value));
                     }
                     else if (la.TargetCall.Arguments.Count == 2)
                     {
-                        double row = Evaluate(la.TargetCall.Arguments[0]);
+                        double row = ValueOf(la.TargetCall.Arguments[0]);
                         string col = ExtractColumnRef(la.TargetCall.Arguments[1]);
-                        LookupTables.SetCell("Lookup 1", row, col, Evaluate(la.Value));
+                        LookupTables.SetCell("Lookup 1", row, col, ValueOf(la.Value));
                     }
                     pc++;
                     break;
@@ -1124,8 +1138,8 @@ public partial class ExpressionEvaluatorVisitor
 
                 case DuplicateNode dup:
                 {
-                    int start = (int)Math.Round(Evaluate(dup.Start));
-                    int end = (int)Math.Round(Evaluate(dup.End)), here = pc;
+                    int start = (int)Math.Round(ValueOf(dup.Start));
+                    int end = (int)Math.Round(ValueOf(dup.End)), here = pc;
                     for (int i = start; i <= end; i++)
                     {
                         _variableStore.SetVariable(dup.IndexVar, i);

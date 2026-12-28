@@ -79,7 +79,7 @@ public sealed class TarjanBlockSolver
     public SolveReport Solve(
         IReadOnlyList<EquationNode> equations,
         IReadOnlyList<string> unknowns,
-        Func<ExpressionNode, HashSet<string>> collectVars)
+        Func<ExpressionNode, IReadOnlySet<string>> collectVars)
     {
         var sw = Stopwatch.StartNew();
         var report = new SolveReport
@@ -292,21 +292,20 @@ public sealed class TarjanBlockSolver
         int blockIdx,
         EquationNode eq,
         string varName,
-        Func<ExpressionNode, HashSet<string>> collectVars)
+        Func<ExpressionNode, IReadOnlySet<string>> collectVars)
     {
-        var sw = Stopwatch.StartNew();
-
         // Fast path 1: explicit `x = rhs` where x does not appear in rhs
         if (eq.LeftHandSide is VariableNode lv &&
             string.Equals(lv.Name, varName, StringComparison.OrdinalIgnoreCase) &&
             !collectVars(eq.RightHandSide).Contains(varName))
         {
-            double val = _evaluator.Evaluate(eq.RightHandSide);
+            double val = Eval(eq.RightHandSide);
             if (double.IsFinite(val))
             {
-                _store.SetSolvedVariable(varName, ClampToBounds(varName, val));
-                double res = Math.Abs(EvalResidual(eq));
-                return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, sw.Elapsed.TotalMilliseconds, res < 1e-6);
+                double x = ClampToBounds(varName, val);
+                _store.SetSolvedVariable(varName, x);
+                double res = Math.Abs(x - val);
+                return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, 0, res < 1e-6);
             }
         }
 
@@ -315,14 +314,17 @@ public sealed class TarjanBlockSolver
             string.Equals(rv.Name, varName, StringComparison.OrdinalIgnoreCase) &&
             !collectVars(eq.LeftHandSide).Contains(varName))
         {
-            double val = _evaluator.Evaluate(eq.LeftHandSide);
+            double val = Eval(eq.LeftHandSide);
             if (double.IsFinite(val))
             {
-                _store.SetSolvedVariable(varName, ClampToBounds(varName, val));
-                double res = Math.Abs(EvalResidual(eq));
-                return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, sw.Elapsed.TotalMilliseconds, res < 1e-6);
+                double x = ClampToBounds(varName, val);
+                _store.SetSolvedVariable(varName, x);
+                double res = Math.Abs(x - val);
+                return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, 0, res < 1e-6);
             }
         }
+
+        var sw = Stopwatch.StartNew();
 
         // Implicit 1D solve: Damped Newton + multi-start + multi-scale bracketed Brent fallback (jumps across rational poles)
         double guess = GetInitialGuess(varName);
@@ -438,7 +440,7 @@ public sealed class TarjanBlockSolver
         int blockIdx,
         IReadOnlyList<EquationNode> blockEqs,
         IReadOnlyList<string> blockVars,
-        Func<ExpressionNode, HashSet<string>> collectVars,
+        Func<ExpressionNode, IReadOnlySet<string>> collectVars,
         bool forceFallbackMode = false,
         bool giveUpWhenStalled = false)
     {
@@ -459,7 +461,7 @@ public sealed class TarjanBlockSolver
         long nnz = 0;
         for (int i = 0; i < m; i++)
         {
-            var varsInEq = collectVars(blockEqs[i].LeftHandSide);
+            var varsInEq = new HashSet<string>(collectVars(blockEqs[i].LeftHandSide), StringComparer.OrdinalIgnoreCase);
             varsInEq.UnionWith(collectVars(blockEqs[i].RightHandSide));
             foreach (var v in varsInEq)
             {
@@ -1156,6 +1158,8 @@ public sealed class TarjanBlockSolver
         catch (Exception caught) when (caught is not OperationCanceledException) { return double.NaN; }
     }
 
+    private double Eval(ExpressionNode e) => _evaluator.Compile(e).Value();
+
     private double EvalResidual(EquationNode eq)
     {
         try
@@ -1166,21 +1170,21 @@ public sealed class TarjanBlockSolver
             // (VerifyResiduals still checks the exact original |LHS - RHS| to reject any spurious den=0 root.)
             if (eq.RightHandSide is BinaryOperationNode rDiv && rDiv.Operator == BinaryOperator.Divide)
             {
-                double l = _evaluator.Evaluate(eq.LeftHandSide);
-                double num = _evaluator.Evaluate(rDiv.Left);
-                double den = _evaluator.Evaluate(rDiv.Right);
+                double l = Eval(eq.LeftHandSide);
+                double num = Eval(rDiv.Left);
+                double den = Eval(rDiv.Right);
                 if (double.IsFinite(l) && double.IsFinite(num) && double.IsFinite(den))
                     return l * den - num;
             }
             if (eq.LeftHandSide is BinaryOperationNode lDiv && lDiv.Operator == BinaryOperator.Divide)
             {
-                double num = _evaluator.Evaluate(lDiv.Left);
-                double den = _evaluator.Evaluate(lDiv.Right);
-                double r = _evaluator.Evaluate(eq.RightHandSide);
+                double num = Eval(lDiv.Left);
+                double den = Eval(lDiv.Right);
+                double r = Eval(eq.RightHandSide);
                 if (double.IsFinite(num) && double.IsFinite(den) && double.IsFinite(r))
                     return num - r * den;
             }
-            return _evaluator.Evaluate(eq.LeftHandSide) - _evaluator.Evaluate(eq.RightHandSide);
+            return Eval(eq.LeftHandSide) - Eval(eq.RightHandSide);
         }
         catch (Exception caught) when (caught is not OperationCanceledException)
         {
@@ -1197,8 +1201,8 @@ public sealed class TarjanBlockSolver
 
         foreach (var eq in equations)
         {
-            double lhs = _evaluator.Evaluate(eq.LeftHandSide);
-            double rhs = _evaluator.Evaluate(eq.RightHandSide);
+            double lhs = Eval(eq.LeftHandSide);
+            double rhs = Eval(eq.RightHandSide);
             double res = Math.Abs(lhs - rhs);
             double scale = Math.Max(1.0, Math.Max(Math.Abs(lhs), Math.Abs(rhs)));
             report.Residuals.Add(new EquationResidual(eq, res));

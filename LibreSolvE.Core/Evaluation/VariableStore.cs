@@ -14,6 +14,16 @@ public sealed record BuiltInConstantInfo(
     double EngValue,
     string EngUnit);
 
+/// <summary>Where the value of one variable is kept. It stays the same object as long as its store exists.</summary>
+public sealed class VariableSlot(string name)
+{
+    public string Name { get; } = name;
+    public double Value { get; internal set; }
+    internal bool HasValue, Explicit, Solved;
+    /// <summary>True for a value that was given or solved, false for a guess.</summary>
+    public bool IsKnown => HasValue && (Explicit || Solved);
+}
+
 public class VariableStore
 {
     public UnitSystemConfig UnitSystem { get; set; } = new();
@@ -110,33 +120,50 @@ public class VariableStore
         return v;
     }
 
-    private readonly Dictionary<string, double> _variables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, VariableSlot> _slots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, VariableSlot> _variables = new(StringComparer.OrdinalIgnoreCase);     // the slots with a value, in order of appearance
     private readonly Dictionary<string, string> _stringVariables = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _explicitVariables = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _solvedVariables = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, double> _guessValues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _units = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool IsBuiltInConstant(string name) => BuiltInConstants.ContainsKey(name);
 
-    public void SetVariable(string name, double value)
+    public VariableSlot Slot(string name)
     {
-        _variables[name] = value;
-        _explicitVariables.Add(name);
-        _solvedVariables.Remove(name);
+        if (!_slots.TryGetValue(name, out var slot)) _slots[name] = slot = new VariableSlot(name);
+        return slot;
     }
 
-    public void SetSolvedVariable(string name, double value)
+    private void Put(VariableSlot slot, double value)
     {
-        _variables[name] = value;
-        _explicitVariables.Remove(name);
-        _solvedVariables.Add(name);
+        slot.Value = value;
+        if (slot.HasValue) return;
+        slot.HasValue = true;
+        _variables[slot.Name] = slot;
+    }
+
+    public void SetVariable(string name, double value) => SetGiven(Slot(name), value);
+
+    public void SetGiven(VariableSlot slot, double value)
+    {
+        Put(slot, value);
+        slot.Explicit = true;
+        slot.Solved = false;
+    }
+
+    public void SetSolvedVariable(string name, double value) => SetSolved(Slot(name), value);
+
+    public void SetSolved(VariableSlot slot, double value)
+    {
+        Put(slot, value);
+        slot.Explicit = false;
+        slot.Solved = true;
     }
 
     public void SetStringVariable(string name, string value)
     {
         _stringVariables[name] = value;
-        _explicitVariables.Add(name);
+        Slot(name).Explicit = true;
     }
 
     public bool HasStringVariable(string name) => _stringVariables.ContainsKey(name);
@@ -146,11 +173,11 @@ public class VariableStore
 
     public IReadOnlyDictionary<string, string> GetAllStringVariables() => _stringVariables;
 
-    public bool IsSolvedSet(string name) => _solvedVariables.Contains(name);
+    public bool IsSolvedSet(string name) => _slots.TryGetValue(name, out var slot) && slot.Solved;
 
     public bool TryGetVariable(string name, out double value)
     {
-        if (_variables.TryGetValue(name, out value)) return true;
+        if (_variables.TryGetValue(name, out var slot)) { value = slot.Value; return true; }
         if (Constants.TryGetValue(name, out value)) return true;
         if (BuiltInConstants.TryGetValue(name, out var c)) { value = ResolveConstantValue(c); return true; }
         value = 0.0;
@@ -159,29 +186,39 @@ public class VariableStore
 
     public double GetVariable(string name)
     {
-        if (_variables.TryGetValue(name, out double value)) return value;
-        if (Constants.TryGetValue(name, out value)) return value;
+        if (_variables.TryGetValue(name, out var slot)) return slot.Value;
+        if (Constants.TryGetValue(name, out double value)) return value;
         if (BuiltInConstants.TryGetValue(name, out var c)) return ResolveConstantValue(c);
         if (_guessValues.TryGetValue(name, out double guessValue))
         {
-            _variables[name] = guessValue;
+            Put(Slot(name), guessValue);
             return guessValue;
         }
-        _variables[name] = 1.0;
+        Put(Slot(name), 1.0);
         return 1.0;
     }
 
-    public bool IsExplicitlySet(string name) => _explicitVariables.Contains(name) || Constants.ContainsKey(name) || BuiltInConstants.ContainsKey(name);
-    public bool IsUserExplicitlySet(string name) => _explicitVariables.Contains(name);
+    public bool IsExplicitlySet(string name) => IsUserExplicitlySet(name) || Constants.ContainsKey(name) || BuiltInConstants.ContainsKey(name);
+    public bool IsUserExplicitlySet(string name) => _slots.TryGetValue(name, out var slot) && slot.Explicit;
     public bool HasVariable(string name) => _variables.ContainsKey(name);
     public IEnumerable<string> GetAllVariableNames() => _variables.Keys;
-    public IEnumerable<string> GetImplicitVariableNames() => _variables.Keys.Where(name => !_explicitVariables.Contains(name));
+    public IEnumerable<string> GetImplicitVariableNames() => _variables.Values.Where(slot => !slot.Explicit).Select(slot => slot.Name);
 
     public void RemoveVariable(string name)
     {
         _variables.Remove(name);
-        _explicitVariables.Remove(name);
-        _solvedVariables.Remove(name);
+        if (_slots.TryGetValue(name, out var slot)) slot.HasValue = slot.Explicit = slot.Solved = false;
+    }
+
+    /// <summary>Forgets all values, for the next call of the same function. The slots stay valid.</summary>
+    internal void Clear()
+    {
+        foreach (var slot in _variables.Values) slot.HasValue = slot.Explicit = slot.Solved = false;
+        foreach (string name in _stringVariables.Keys) Slot(name).Explicit = false;
+        _variables.Clear();
+        _stringVariables.Clear();
+        _guessValues.Clear();
+        _units.Clear();
     }
 
     public void SetGuessValue(string name, double value) => _guessValues[name] = value;
@@ -202,10 +239,13 @@ public class VariableStore
     public VariableStore Clone()
     {
         var copy = NewScope();
-        foreach (var kvp in _variables) copy._variables[kvp.Key] = kvp.Value;
+        foreach (var slot in _variables.Values) copy.Put(copy.Slot(slot.Name), slot.Value);
+        foreach (var slot in _slots.Values)
+        {
+            var twin = copy.Slot(slot.Name);
+            (twin.Explicit, twin.Solved) = (slot.Explicit, slot.Solved);
+        }
         foreach (var kvp in _stringVariables) copy._stringVariables[kvp.Key] = kvp.Value;
-        foreach (var v in _explicitVariables) copy._explicitVariables.Add(v);
-        foreach (var v in _solvedVariables) copy._solvedVariables.Add(v);
         foreach (var kvp in _guessValues) copy._guessValues[kvp.Key] = kvp.Value;
         foreach (var kvp in _units) copy._units[kvp.Key] = kvp.Value;
         return copy;
@@ -221,10 +261,10 @@ public class VariableStore
         }
         foreach (var varName in _variables.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
         {
-            double value = _variables[varName];
+            double value = _variables[varName].Value;
             string unitStr = GetUnit(varName);
             string unitDisplay = string.IsNullOrEmpty(unitStr) ? "" : $" [{unitStr}]";
-            string source = _explicitVariables.Contains(varName) ? "Explicit"
+            string source = IsUserExplicitlySet(varName) ? "Explicit"
                 : IsSolvedSet(varName) ? "Solved"
                 : HasGuessValue(varName) ? "Guess"
                 : "Default";

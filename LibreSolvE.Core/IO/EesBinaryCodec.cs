@@ -34,7 +34,7 @@ using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.IO;
 
-public sealed class EesVariableInfo
+public sealed partial class EesVariableInfo
 {
     public string Name { get; set; } = string.Empty;
     public double? SolvedValue { get; set; }
@@ -60,7 +60,7 @@ public sealed class EesVariableInfo
 }
 
 /// <summary>A Parametric Table stored in a native .EES file. EES marks every cell as typed (an input) or computed.</summary>
-public sealed class EesParametricTable
+public sealed partial class EesParametricTable
 {
     public string Name { get; init; } = string.Empty;
     public List<string> Columns { get; } = new();
@@ -84,7 +84,7 @@ public enum EesContainerKind
     CompressedEez
 }
 
-public sealed class EesDocument
+public sealed partial class EesDocument
 {
     public string VersionTag { get; set; } = "X10.561";
     public bool IsBinarySource { get; set; }
@@ -238,10 +238,11 @@ public sealed class EesDocument
     }
 }
 
-public static class EesBinaryCodec
+public static partial class EesBinaryCodec
 {
-    private static readonly Regex TrailingEesMetaRegex =
-        new(@"(?:\{\$(?:NC|WD|ID|PX|ST|FO|DI|TB)\$[^}]*\}\s*)+$", RegexOptions.Compiled);
+    [GeneratedRegex(@"(?:\{\$(?:NC|WD|ID|PX|ST|FO|DI|TB)\$[^}]*\}\s*)+$")]
+    private static partial Regex TrailingEesMetaRegexPattern();
+    private static readonly Regex TrailingEesMetaRegex = TrailingEesMetaRegexPattern();
 
     private const int HeaderSize = 20;
     private const int TrailerVarCountOffset = 0x6C4;

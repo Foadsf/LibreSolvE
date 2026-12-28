@@ -34,7 +34,7 @@ public sealed record InitialConditionSpec(
     string FieldName,
     ExpressionNode ValueExpr);
 
-public sealed class PdeProblemSpec
+public sealed partial class PdeProblemSpec
 {
     public List<SpatialAxisSpec> Axes { get; } = new();
     public TimeAxisSpec? Time { get; set; }
@@ -44,7 +44,7 @@ public sealed class PdeProblemSpec
     public bool HasPdeDirectives => Axes.Count > 0;
 }
 
-public sealed class PdeDiscretizationInfo
+public sealed partial class PdeDiscretizationInfo
 {
     public int Dimensions { get; init; }
     public bool IsTransient { get; init; }
@@ -83,10 +83,11 @@ public sealed class PdeDiscretizationInfo
 /// Lowers directly into pure EES AST equations (indexed arrays + Integral()) so the exact same
 /// TarjanBlockSolver (SparseNewton-RCM), CoupledOdeSolver (sparse SDIRK4), UnitChecker, CLI, TUI, and GUI execute it.
 /// </summary>
-public static class PdeDiscretizer
+public static partial class PdeDiscretizer
 {
-    private static readonly Regex CommentDirRx =
-        new(@"\{\s*\$(?<kind>PDE|BC|IC)\b(?<args>[^}]*)\}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"\{\s*\$(?<kind>PDE|BC|IC)\b(?<args>[^}]*)\}", RegexOptions.IgnoreCase)]
+    private static partial Regex CommentDirRxPattern();
+    private static readonly Regex CommentDirRx = CommentDirRxPattern();
 
     private static readonly HashSet<string> PdeOperatorNames =
         new(StringComparer.OrdinalIgnoreCase) { "PD", "PD_UPWIND", "LAP", "DIV", "DIV_GRAD" };

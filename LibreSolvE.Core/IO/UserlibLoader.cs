@@ -16,14 +16,20 @@ namespace LibreSolvE.Core.IO;
 /// the program. As in EES, a library function takes precedence over a built-in one of the same name, and a definition in the model
 /// over both. Only what a model refers to is read and parsed.
 /// </summary>
-public static class UserlibLoader
+public static partial class UserlibLoader
 {
     /// <summary>How to make EES's libraries available; the end of a sentence in error messages.</summary>
     public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB file, or put it in a Userlib folder next to the model.";
 
-    private static readonly Regex DefinitionRegex = new(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.Compiled);
-    private static readonly Regex CallRegex = new(@"([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex CommentRegex = new(@"\{[^{}]*\}|""[^""]*""", RegexOptions.Compiled);
+    [GeneratedRegex(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex DefinitionRegexPattern();
+    private static readonly Regex DefinitionRegex = DefinitionRegexPattern();
+    [GeneratedRegex(@"([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase)]
+    private static partial Regex CallRegexPattern();
+    private static readonly Regex CallRegex = CallRegexPattern();
+    [GeneratedRegex(@"\{[^{}]*\}|""[^""]*""")]
+    private static partial Regex CommentRegexPattern();
+    private static readonly Regex CommentRegex = CommentRegexPattern();
 
     private sealed record Library(string Path, string Source, HashSet<string> Public, HashSet<string> Calls)
     {

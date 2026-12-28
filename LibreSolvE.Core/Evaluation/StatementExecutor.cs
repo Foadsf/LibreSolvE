@@ -401,7 +401,7 @@ public partial class StatementExecutor
         {
             if (eq.LeftHandSide is VariableNode lv && IsStringVarName(lv.Name)) continue;
             if (ContainsCall(eq.LeftHandSide, "INTEGRAL", "RANDOM", "RANDG") || ContainsCall(eq.RightHandSide, "INTEGRAL", "RANDOM", "RANDG")) continue;
-            var vars = CollectVars(eq.LeftHandSide);
+            var vars = CopyVars(eq.LeftHandSide);
             vars.UnionWith(CollectVars(eq.RightHandSide));
             if (vars.Any(v => !IsStringVarName(v) && !values.ContainsKey(v) && !_variableStore.Constants.ContainsKey(v) && !VariableStore.IsBuiltInConstant(v))) continue;
             try { sides.Add((eq, evaluator.Evaluate(eq.LeftHandSide), evaluator.Evaluate(eq.RightHandSide))); }
@@ -979,7 +979,7 @@ public partial class StatementExecutor
 
     private HashSet<string> OpenVariables(EquationNode eq)
     {
-        var vars = CollectVars(eq.LeftHandSide);
+        var vars = CopyVars(eq.LeftHandSide);
         vars.UnionWith(CollectVars(eq.RightHandSide));
         vars.RemoveWhere(IsKnown);
         return vars;
@@ -1313,7 +1313,7 @@ public partial class StatementExecutor
             {
                 if (helperIdx.Contains(i)) continue;
                 var eq = _algebraicEquations[i];
-                var eqVars = CollectVars(eq.LeftHandSide);
+                var eqVars = CopyVars(eq.LeftHandSide);
                 eqVars.UnionWith(CollectVars(eq.RightHandSide));
                 // Include equation if its LHS variable is needed, OR it is an implicit DAE equation (non-VariableNode LHS)
                 // referencing any needed ODE variable (e.g. gas spring.EES: P*V/T = P_o*V_o/T_o, -R*ln(V/V_o) = c_v*ln(T/T_o)),
@@ -1548,14 +1548,14 @@ public partial class StatementExecutor
         {
             var (depVar, call, offset, line) = _integralSpecs[i];
             if (call.Arguments.Count < 4 || call.Arguments[1] is not VariableNode variable) continue;
-            var open = CollectVars(call.Arguments[2]);
+            var open = CopyVars(call.Arguments[2]);
             open.UnionWith(CollectVars(call.Arguments[3]));
             if (offset != null) open.UnionWith(CollectVars(offset));
             open.RemoveWhere(v => IsKnown(v) || IsStringVarName(v));
             bool resultKnown = _variableStore.IsUserExplicitlySet(depVar);
             if (open.Count == 0 && !resultKnown) continue;
 
-            var reached = CollectVars(call.Arguments[0]);
+            var reached = CopyVars(call.Arguments[0]);
             for (bool grew = true; grew;)
             {
                 grew = false;
@@ -1859,9 +1859,15 @@ public partial class StatementExecutor
 
     // Directives are re-applied on every run of a table, sweep or optimization, so each is parsed once.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VarInfoDirective> ParsedVarInfo = new();
-    private static readonly Regex VarInfoRange = new(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$", RegexOptions.Compiled);
-    private static readonly Regex VarInfoNumber = new(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex VarInfoUnits = new(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$")]
+    private static partial Regex VarInfoRangePattern();
+    private static readonly Regex VarInfoRange = VarInfoRangePattern();
+    [GeneratedRegex(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase)]
+    private static partial Regex VarInfoNumberPattern();
+    private static readonly Regex VarInfoNumber = VarInfoNumberPattern();
+    [GeneratedRegex(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase)]
+    private static partial Regex VarInfoUnitsPattern();
+    private static readonly Regex VarInfoUnits = VarInfoUnitsPattern();
 
     /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'</summary>
     private static VarInfoDirective ParseVarInfo(DirectiveNode directive)
@@ -1955,12 +1961,23 @@ public partial class StatementExecutor
         }
     }
 
-    private HashSet<string> CollectVars(ExpressionNode node)
+    private readonly Dictionary<ExpressionNode, HashSet<string>> _varsIn = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The numeric variables in an expression. The set is shared: copy it before changing it.</summary>
+    private IReadOnlySet<string> CollectVars(ExpressionNode node)
     {
+        if (_varsIn.TryGetValue(node, out var known)) return known;
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _collectedRange = false;
         CollectVarsInto(node, set);
+        // The elements of a range can only be listed once its limits are known.
+        if (!_collectedRange) _varsIn[node] = set;
         return set;
     }
+
+    private bool _collectedRange;
+
+    private HashSet<string> CopyVars(ExpressionNode node) => new(CollectVars(node), StringComparer.OrdinalIgnoreCase);
 
     private void CollectVarsInto(AstNode node, HashSet<string> set)
     {
@@ -1974,6 +1991,7 @@ public partial class StatementExecutor
                 foreach (var idx in a.Indices) CollectVarsInto(idx, set);
                 break;
             case ArrayRangeNode r:
+                _collectedRange = true;
                 CollectVarsInto(r.Start, set);
                 CollectVarsInto(r.End, set);
                 foreach (var p in r.PrefixIndices) CollectVarsInto(p, set);
@@ -1991,6 +2009,7 @@ public partial class StatementExecutor
                     }
                 }
                 catch (Exception caught) when (caught is not OperationCanceledException) { }
+                _collectedRange = true;
                 break;
             case UnaryOperationNode u:
                 CollectVarsInto(u.Operand, set);
