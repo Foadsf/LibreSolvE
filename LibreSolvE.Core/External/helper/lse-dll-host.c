@@ -12,7 +12,6 @@
 #include <windows.h>
 #include <string.h>
 #include <stdint.h>
-#include <setjmp.h>
 #include <float.h>
 #include <io.h>
 #include <fcntl.h>
@@ -77,11 +76,11 @@ static void fail(const char *why) { replyUsed = 0; putInt(1); putText(why); }
 /* ------------------------------------------------------------------ calling */
 
 /* An error inside a routine, such as a division by zero, ends the call and not this program. */
-static jmp_buf back;
+static intptr_t back[5]; /* for the setjmp of the compiler: longjmp of Windows walks back over the stack, which a faulty routine may have spoilt */
 static volatile int calling;
 static DWORD error;
 
-static void escape(void) { longjmp(back, 1); }
+static void escape(void) { __builtin_longjmp((void **)back, 1); }
 
 static LONG WINAPI onError(EXCEPTION_POINTERS *e)
 {
@@ -204,7 +203,7 @@ static void load(void)
         FARPROC volatile f = find(dll, lists[i]);
         memset(text, 0, sizeof text);
         if (f) {
-            if (setjmp(back) == 0) {
+            if (__builtin_setjmp((void **)back) == 0) {
                 calling = 1;
 #ifdef _WIN64
                 ((void (*)(char *, size_t))f)(text, 255);
@@ -239,7 +238,7 @@ static void callOne(void)
     for (int i = 0; i < nOut; i++) { out[i].value = 0; out[i].next = i + 1 < nOut ? &out[i + 1] : NULL; }
     memset(outputs, 0, sizeof outputs);
     SetCurrentDirectoryW(folders[dll]); /* some look for their data there */
-    if (setjmp(back) != 0) { _fpreset(); fail(nameOf(error)); return; }
+    if (__builtin_setjmp((void **)back) != 0) { _fpreset(); fail(nameOf(error)); return; }
     calling = 1;
     invoke(f, kind, &mode, nIn, nOut);
     calling = 0;
