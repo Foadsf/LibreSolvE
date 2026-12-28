@@ -42,7 +42,7 @@ public static class ThermophysicalProperties
         "Enthalpy_formation", "Enthalpy_JANAF", "Entropy_JANAF",
         "HigherHeatingValue", "HHV", "LowerHeatingValue", "LHV",
         // Solids
-        "Debye_T", "Dipole", "IntK", "Electrical_Resistivity", "HenryConstant_Water", "LinearExpCoef", "TotalThermalExp", "YoungsModulus", "PoissonsRatio", "UltimateStress", "YieldStress", "ElectricalResistivity",
+        "Debye_T", "Dipole", "ek_LJ", "sigma_LJ", "IntK", "Electrical_Resistivity", "HenryConstant_Water", "LinearExpCoef", "TotalThermalExp", "YoungsModulus", "PoissonsRatio", "UltimateStress", "YieldStress", "ElectricalResistivity",
         // Psychrometrics
         "HumRat", "RelHum", "DewPoint", "WetBulb"
     };
@@ -288,7 +288,13 @@ public static class ThermophysicalProperties
         }
 
         if (prop == "HENRYCONSTANT_WATER") return FromPa(HenryConstant(fluid, RequiredTemperature("Henry's law", namedInputs, units)), units);
-        if (prop is "DIPOLE" or "DEBYE_T" or "INTK")
+        if (prop == "DIPOLE" && MolecularData.Dipole(fluid) is { } debye) return debye;
+        if (prop is "EK_LJ" or "SIGMA_LJ" && MolecularData.LennardJones(fluid) is { } molecule)
+        {
+            if (molecule.Estimated) PropertyNotes.Add($"{fluidName}: the Lennard-Jones parameters are estimated from the critical point.");
+            return prop == "EK_LJ" ? units.IsSI ? molecule.Energy : 1.8 * molecule.Energy : units.IsSI ? molecule.Sigma : molecule.Sigma / 0.3048;
+        }
+        if (prop is "DIPOLE" or "DEBYE_T" or "INTK" or "EK_LJ" or "SIGMA_LJ")
             throw new NotSupportedException($"LSE has no {propertyName} data for {fluidName}. EES keeps it in the tables of its Incompressible library; {UserlibLoader.Hint}");
         double mm = GetMolarMass(fluid);
 

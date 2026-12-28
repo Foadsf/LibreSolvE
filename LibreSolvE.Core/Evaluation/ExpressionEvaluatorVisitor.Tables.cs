@@ -63,6 +63,8 @@ public partial class ExpressionEvaluatorVisitor
         static int LastSeparator(string file) => file.LastIndexOfAny(new[] { '\\', '/' });
     }
 
+    private string NameOf(ExpressionNode argument) => argument switch { VariableNode v => v.Name, ArrayAccessNode a => ResolveArrayName(a), _ => throw new ArgumentException($"'{argument}' is not the name of a variable.") };
+
     private string? FileAt(string name)
     {
         string file = Path.DirectorySeparatorChar == '/' ? name.Replace('\\', '/') : name;
@@ -102,7 +104,24 @@ public partial class ExpressionEvaluatorVisitor
                 string first = ExtractIdentifierOrString(args[1]), second = ExtractIdentifierOrString(args[2]), x = NamedColumn(at.Name, first, second);
                 return LookupTables.Differentiate(Table(), x == first ? second : first, x, Evaluate(at.Value), Row(4), Row(5), name[^1] - '0');
             }
-            case "UNCERT.PARDIF" or "UNCERT.PERCENT" or "UNCERTAINTYOF": throw new NotSupportedException($"{name} is not available. The results of an uncertainty analysis are shown with that analysis.");
+            case "UNCERTAINTYOF":
+            {
+                Need(1, 1);
+                string of = NameOf(args[0]);
+                if (_functionRegistry.Uncertainties is not { } known) return 0;
+                return known.FirstOrDefault(u => u.TargetVariable.Equals(of, StringComparison.OrdinalIgnoreCase))?.TotalUncertainty
+                    ?? known.SelectMany(u => u.Contributions).FirstOrDefault(c => c.InputVariable.Equals(of, StringComparison.OrdinalIgnoreCase))?.Uncertainty ?? 0;
+            }
+            case "UNCERT.PARDIF" or "UNCERT.PERCENT":
+            {
+                Need(2, 2);
+                string of = NameOf(args[0]), to = NameOf(args[1]);
+                if (_functionRegistry.Uncertainties is not { } known) throw new InvalidOperationException($"{name} has a value only in Uncertainty Propagation (F6). Put the equation between $IF Uncertainty and $ENDIF.");
+                if (known.Count == 0) return 0; // the analysis is not finished
+                var share = known.FirstOrDefault(u => u.TargetVariable.Equals(of, StringComparison.OrdinalIgnoreCase))?.Contributions.FirstOrDefault(c => c.InputVariable.Equals(to, StringComparison.OrdinalIgnoreCase))
+                    ?? throw new InvalidOperationException($"{name}({of}, {to}): the uncertainty analysis has no calculated variable {of} with the uncertain input {to}.");
+                return name == "UNCERT.PARDIF" ? share.Sensitivity : share.PercentContribution;
+            }
             default:
             {
                 // SumLookup('Table', 'Column' [, first row, last row]) and the same for Parametric Tables

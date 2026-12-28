@@ -390,7 +390,9 @@ public sealed partial class ModelSession
     public IReadOnlyList<UncertaintyResult> Propagate(IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs)
     {
         var (source, options) = LseEngine.PrepareDocument(Document, ModelPath, RunOptions());
-        return Uncertainties = LseEngine.RunUncertaintyAnalysis(source, targets, inputs, options);
+        var (results, solution) = LseEngine.PropagateUncertainty(source, targets, inputs, options);
+        Finish(solution);
+        return Uncertainties = results;
     }
 
     public ParametricTableResult PropagateTable(EesParametricTable table, IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs, int first, int last) =>

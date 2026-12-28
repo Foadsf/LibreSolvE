@@ -362,6 +362,9 @@ public static partial class EesPreprocessor
                     }
                 }
 
+                // A time of day in hours: start = 9:30:10
+                if (emitLine.Contains(':')) emitLine = TimeRegex.Replace(emitLine, m => m.Groups[1].Value + (int.Parse(m.Groups[2].Value) + int.Parse(m.Groups[3].Value) / 60.0 + (m.Groups[4].Success ? int.Parse(m.Groups[4].Value) / 3600.0 : 0)).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+
                 // The polar form of a complex number: 1.663<45deg, V<(-99deg), 3.6 < 0.98rad, and an angle with its unit in cis(56.31deg)
                 if (result.ComplexModeRequested && !Regex.IsMatch(trimmed, @"^(IF|ELSEIF|UNTIL)\b|\bIF\s*\(", RegexOptions.IgnoreCase))
                 {
@@ -381,6 +384,10 @@ public static partial class EesPreprocessor
             result.MacroAfterSource = string.Join("\n", macroLines);
         return result;
     }
+
+    [GeneratedRegex(@"(^\s*[A-Za-z][\w#]*(?:\[[^\]]*\])?\s*:?=\s*)([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?(?=\s*(?:$|;|""|\{|//|\[))")]
+    private static partial Regex TimeRegexPattern();
+    private static readonly Regex TimeRegex = TimeRegexPattern();
 
     private const string AngleNumber = @"[+\-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?";
     [GeneratedRegex(@"((?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?(?:\s*\[[^\]]*\])?|[A-Za-z][\w#]*(?:\[[^\]]*\])?)\s*<\s*(?![=>])(?:\(\s*(?=" + AngleNumber + @"\s*(?:deg|rad)?\s*\)))?(" + AngleNumber + @"|[A-Za-z][\w#]*)\s*?(deg\b|rad\b)?(?:(?<=\(\s*" + AngleNumber + @"\s*(?:deg|rad)?\s*)\s*\))?", RegexOptions.IgnoreCase)]

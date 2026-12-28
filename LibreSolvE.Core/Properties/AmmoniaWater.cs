@@ -264,7 +264,13 @@ public static class AmmoniaWater
         }
         if (hasP && hasX) return FromTPX(Bisect(tt => Property(FromTPX(tt, P, x)) - target, TMin, TMax, "P, x and energy or volume"), P, x);
         if (hasT && hasX) return FromTPX(T, SolveLogPressure(pp => Property(FromTPX(T, pp, x)) - target, PMin, PMax, "T, x and energy or volume"), x);
-        return FromTPX(T, P, Bisect(xx => Property(FromTPX(T, P, xx)) - target, 0, 1, "T, P and energy or volume"));
+        // The enthalpy of mixing makes h, s and u fall and rise again with the composition: the first that fits, going up from pure water.
+        for (int i = 0; i < 50; i++)
+        {
+            double a = i / 50.0, b = (i + 1) / 50.0;
+            if ((Property(FromTPX(T, P, a)) - target) * (Property(FromTPX(T, P, b)) - target) <= 0) return FromTPX(T, P, Bisect(xx => Property(FromTPX(T, P, xx)) - target, a, b, "T, P and energy or volume"));
+        }
+        throw new ArgumentException("NH3H2O: no state with the given T, P and energy or volume in the range of the property data.");
     }
 
     private static double Value(AmmoniaWaterState st, int key)

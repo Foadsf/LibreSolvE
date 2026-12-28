@@ -577,6 +577,10 @@ public static partial class LseEngine
         IReadOnlyDictionary<string, string>? stringOverrides = null,
         bool inTableRun = false,
         IReadOnlyList<StatementExecutor.TableIntegral>? previousTableIntegrals = null)
+        => RunPrepared(model, overrides, settingsOverride, stringOverrides, inTableRun, previousTableIntegrals, null);
+
+    internal static LseExecutionResult RunPrepared(PreparedLseModel model, IReadOnlyDictionary<string, double>? overrides, SolverSettings? settingsOverride, IReadOnlyDictionary<string, string>? stringOverrides,
+        bool inTableRun, IReadOnlyList<StatementExecutor.TableIntegral>? previousTableIntegrals, IReadOnlyList<UncertaintyResult>? uncertainties)
     {
         var sw = Stopwatch.StartNew();
         var result = new LseExecutionResult { ParseSucceeded = true, Ast = model.ExecAst, AutoUnitsApplied = model.AutoUnits, DataDirectives = model.DataDirectives, MacroAfter = model.MacroAfter, MacroAfterEveryRun = model.MacroAfterEveryRun };
@@ -584,7 +588,7 @@ public static partial class LseEngine
         {
             var settings = settingsOverride ?? model.BaseSettings.Clone();
             var store = new VariableStore();
-            var registry = new FunctionRegistry();
+            var registry = new FunctionRegistry { Uncertainties = uncertainties };
             if (model.InitialUnitSystem != null)
             {
                 registry.UnitSystem.IsSI = model.InitialUnitSystem.IsSI;

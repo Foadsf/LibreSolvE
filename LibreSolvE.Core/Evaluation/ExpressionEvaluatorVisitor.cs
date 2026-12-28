@@ -40,8 +40,8 @@ public partial class ExpressionEvaluatorVisitor
     internal Dictionary<string, SubprogramDefNode> Subprograms { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<CallStatementNode, Tuple<int, UnitCheckReport>> _subprogramUnitChecks = new(ReferenceEqualityComparer.Instance);
     private int _depth;
-    public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (ProcedureDefNode Proc, int OutputIndex)> SyntheticProcCalls { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, (ProcedureDefNode Proc, string OutBaseName, int ArrayIndex)> SyntheticArrayProcCalls { get; private init; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int Calls, string Arguments, VariableStore CachedStore)> _procMaxCallsCache = new(StringComparer.OrdinalIgnoreCase);
     public LookupTableStore LookupTables { get; set; } = new();
     public string? BaseDirectory { get; set; }
@@ -962,6 +962,8 @@ public partial class ExpressionEvaluatorVisitor
             UserFunctions = UserFunctions,
             Externals = Externals,
             UserProcedures = UserProcedures,
+            SyntheticProcCalls = SyntheticProcCalls,
+            SyntheticArrayProcCalls = SyntheticArrayProcCalls,
             Subprograms = Subprograms,
             _subprogramUnitChecks = _subprogramUnitChecks,
             _depth = _depth,
@@ -1278,7 +1280,7 @@ public partial class ExpressionEvaluatorVisitor
             throw new EesUserAbortException(UserMessage(call.Inputs, "Calculations halted by CALL ERROR."));
         if (string.Equals(call.TargetName, "WARNING", StringComparison.OrdinalIgnoreCase))
         {
-            PropertyNotes.Add("Warning from the model: " + UserMessage(call.Inputs, "a parameter is out of range."));     // shown when it still holds at the solution
+            PropertyNotes.Add("Warning from the model: " + UserMessage(call.Inputs, "A parameter is out of range."));     // shown when it still holds at the solution
             return;
         }
 

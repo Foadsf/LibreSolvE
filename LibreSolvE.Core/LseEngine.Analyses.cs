@@ -124,13 +124,27 @@ public static partial class LseEngine
     /// with central differences over 1 % of each uncertainty.
     /// </summary>
     public static IReadOnlyList<UncertaintyResult> RunUncertaintyAnalysis(string sourceText, IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs, LseRunOptions? baseOptions = null)
+        => PropagateUncertainty(sourceText, targets, inputs, baseOptions).Results;
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\bUncertaintyOf\s*\(\s*([A-Za-z][\w#]*(?:\[[^\]]*\])?)\s*\)|\bUncert\.(?:ParDif|Percent)\s*\(", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex UncertaintyFunction();
+
+    /// <summary>The uncertainties, and the solution, in which UncertaintyOf, Uncert.ParDif and Uncert.Percent have their values.</summary>
+    internal static (IReadOnlyList<UncertaintyResult> Results, LseExecutionResult Solution) PropagateUncertainty(string sourceText, IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs, LseRunOptions? baseOptions)
     {
+        var pending = Array.Empty<UncertaintyResult>();
+        int asked = targets.Count;
         if (targets.Count == 0 || inputs.Count == 0) throw new ArgumentException("Uncertainty propagation needs at least one calculated variable and one uncertain input.");
         var names = inputs.Select(i => i.Variable).ToList();
-        var nominal = RunPrepared(PrepareFreeing(sourceText, Array.Empty<string>(), baseOptions, c => c.InUncertainty = true), With(baseOptions));
+        var nominal = RunPrepared(PrepareFreeing(sourceText, Array.Empty<string>(), baseOptions, c => c.InUncertainty = true), With(baseOptions), null, null, false, null, pending);
         if (!nominal.Succeeded) throw new InvalidOperationException($"The model does not solve at its nominal inputs: {nominal.FailureMessage}");
         foreach (string name in names.Concat(targets))
             if (!nominal.Store!.HasVariable(name)) throw new InvalidOperationException($"The equations have no variable {name}.");
+
+        // UncertaintyOf(X) in the equations: X is analysed too, also when nobody asked for it.
+        var functions = UncertaintyFunction().Matches(sourceText);
+        targets = targets.Concat(functions.Select(m => m.Groups[1].Value.Replace(" ", "")).Where(n => n.Length > 0 && nominal.Store!.HasVariable(n)))
+            .Where((n, i) => i < asked || !names.Contains(n, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
         var model = PrepareFreeing(sourceText, names, baseOptions, c => c.InUncertainty = true);
         var at = names.Select(nominal.Store!.GetVariable).ToArray();
@@ -148,13 +162,13 @@ public static partial class LseEngine
             var settings = model.BaseSettings.Clone();
             settings.Tolerance = Math.Min(settings.Tolerance, 1e-10);
             foreach (string v in nominal.Store!.GetAllVariableNames()) settings.SetGuessValue(v, nominal.Store.GetVariable(v));
-            runs[k] = RunPrepared(model, With(baseOptions, values), settings);
+            runs[k] = RunPrepared(model, With(baseOptions, values), settings, null, false, null, pending);
         });
         for (int k = 0; k < runs.Length; k++)
             if (runs[k] is { Succeeded: false } failed)
                 throw new InvalidOperationException($"The model does not solve with {names[k / 2]} = {(at[k / 2] + steps[k]).ToString("G8", CultureInfo.InvariantCulture)}, so its influence is unknown: {failed.FailureMessage}");
 
-        return targets.Select(target =>
+        var results = targets.Select(target =>
         {
             var slopes = names.Select((_, i) => size[i] == 0 ? 0 : (runs[2 * i]!.Store!.GetVariable(target) - runs[2 * i + 1]!.Store!.GetVariable(target)) / (steps[2 * i] - steps[2 * i + 1])).ToArray();
             double total = slopes.Select((slope, i) => slope * size[i] * (slope * size[i])).Sum();
@@ -163,6 +177,12 @@ public static partial class LseEngine
                 result.Contributions.Add(new UncertaintyContribution(names[i], at[i], size[i], slopes[i], total > 0 ? 100 * slopes[i] * size[i] * (slopes[i] * size[i]) / total : 0));
             return result;
         }).ToList();
+        if (functions.Count > 0)
+        {
+            nominal = RunPrepared(PrepareFreeing(sourceText, Array.Empty<string>(), baseOptions, c => c.InUncertainty = true), With(baseOptions), null, null, false, null, results);
+            if (!nominal.Succeeded) throw new InvalidOperationException($"The equations that use the uncertainties have no solution: {nominal.FailureMessage}");
+        }
+        return (results.Take(asked).ToList(), nominal);
     }
 
     public static OptimizationResult RunOptimization(string sourceText, OptimizationSpec spec, LseRunOptions? baseOptions = null)
@@ -193,7 +213,11 @@ public static partial class LseEngine
     /// <summary>EES's Uncertainty Propagation Table: the uncertainty of each target, in a column U_name, for every run of a Parametric Table.</summary>
     public static ParametricTableResult RunUncertaintyTable(EesDocument doc, string path, EesParametricTable table, IReadOnlyList<string> targets, IReadOnlyList<InputUncertainty> inputs, LseRunOptions? options = null)
         => PerRun(doc, path, table, targets.SelectMany(t => new[] { t, "U_" + t }), options, (source, opts) =>
-            RunUncertaintyAnalysis(source, targets, inputs, opts).SelectMany(u => new KeyValuePair<string, double>[] { new(u.TargetVariable, u.NominalValue), new("U_" + u.TargetVariable, u.TotalUncertainty) }));
+        {
+            var (results, solution) = PropagateUncertainty(source, targets, inputs, opts);
+            return table.ComputedColumns.Where(c => solution.Store!.HasVariable(c)).Select(c => new KeyValuePair<string, double>(c, solution.Store!.GetVariable(c)))
+                .Concat(results.SelectMany(u => new KeyValuePair<string, double>[] { new(u.TargetVariable, u.NominalValue), new("U_" + u.TargetVariable, u.TotalUncertainty) }));
+        });
 
     private static ParametricTableResult PerRun(EesDocument doc, string path, EesParametricTable table, IEnumerable<string> outputs, LseRunOptions? options, Func<string, LseRunOptions, IEnumerable<KeyValuePair<string, double>>> analyse)
     {

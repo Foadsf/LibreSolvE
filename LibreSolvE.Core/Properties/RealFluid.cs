@@ -39,6 +39,8 @@ internal sealed class RealFluid
     public double R { get; }                      // J/mol-K
     public double Tc { get; }
     public double Pc { get; }
+    /// <summary>The Lennard-Jones length (m) and energy over Boltzmann's constant (K) of the viscosity correlation, where it has them.</summary>
+    internal (double Sigma, double Energy)? LennardJones { get; }
     public double RhoC { get; }                   // mol/m³
     public double TTriple { get; }
     public double TMax { get; }
@@ -81,6 +83,8 @@ internal sealed class RealFluid
             _sigmaTc = st.GetProperty("Tc").GetDouble();
             _sigma = st.GetProperty("a").EnumerateArray().Zip(st.GetProperty("n").EnumerateArray(), (a, n) => (a.GetDouble(), n.GetDouble())).ToArray();
         }
+        var viscosity = e.GetProperty("viscosity");
+        if (viscosity.TryGetProperty("sigma_eta", out var sigma) && viscosity.TryGetProperty("epsilon_over_k", out var epsilon) && sigma.GetDouble() > 0) LennardJones = (sigma.GetDouble(), epsilon.GetDouble());
         Transport = new FluidTransport(this, e.GetProperty("viscosity"), e.GetProperty("conductivity"), e.TryGetProperty("composition", out var parts) ? parts : null);
         _pTriple = new(() => Saturate(TTriple).PVapor);
         _pLowest = new(() => Saturate(TMin).PVapor);

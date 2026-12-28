@@ -19,6 +19,8 @@ public class FunctionRegistry
         new(StringComparer.OrdinalIgnoreCase);
 
     public UnitSystemConfig UnitSystem { get; set; } = new();
+    /// <summary>The results of Uncertainty Propagation for UncertaintyOf and Uncert.ParDif; empty while it is calculating, null in other calculations.</summary>
+    internal IReadOnlyList<Analysis.UncertaintyResult>? Uncertainties { get; set; }
 
     private readonly Random _rng = new(42);
 

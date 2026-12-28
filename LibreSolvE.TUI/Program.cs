@@ -850,8 +850,11 @@ internal sealed partial class WorkbenchWindow : Window
                 WithSession("Uncertainty Table", session => session.PropagateTable(table, targets, inputs, 1, int.MaxValue), result => ShowTable("Uncertainty", result));
             else
                 WithSession("Uncertainty Propagation", session => session.Propagate(targets, inputs), results =>
+                {
+                    if (_session?.Solution is { } solved) ShowResult(solved);
                     Message("Uncertainty Propagation", string.Join("\n\n", results.Select(u => $"{u.TargetVariable} = {TextGrid.Number(u.NominalValue)} ± {u.TotalUncertainty:G4}\n" +
-                        string.Join("\n", u.Contributions.Select(c => $"{c.InputVariable} = {TextGrid.Number(c.NominalValue)} ± {c.Uncertainty:G4}   derivative {c.Sensitivity:G4}   {c.PercentContribution:F1} %"))))));
+                        string.Join("\n", u.Contributions.Select(c => $"{c.InputVariable} = {TextGrid.Number(c.NominalValue)} ± {c.Uncertainty:G4}   derivative {c.Sensitivity:G4}   {c.PercentContribution:F1} %")))));
+                });
         });
         if (inTable) OnTable(Run);
         else Run(null);

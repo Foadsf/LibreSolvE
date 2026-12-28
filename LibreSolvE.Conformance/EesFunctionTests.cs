@@ -7,6 +7,46 @@ namespace LibreSolvE.Conformance;
 /// <summary>One call of each mathematical, text and table function in EES's help, with the value its definition gives.</summary>
 public class EesFunctionTests
 {
+    [Fact]
+    public void Uncertainties_can_be_used_in_equations()
+    {
+        const string model = "x=3\nz=2\ny=x^2*z\nU=UncertaintyOf(y)\nUx=UncertaintyOf(x)\nq=y+1\nUq=UncertaintyOf(q)\n$IF Uncertainty\nPD=Uncert.ParDif(y,x)\nPC=Uncert.Percent(y,x)\n$ENDIF";
+        var session = new LibreSolvE.Core.Session.ModelSession(LibreSolvE.Core.IO.EesBinaryCodec.ReadBytes(System.Text.Encoding.UTF8.GetBytes(model)), "model.ees");
+        Assert.Equal(0, session.Solve().Store!.GetVariable("U"));
+        var results = session.Propagate(new[] { "y" }, LibreSolvE.Core.Analysis.InputUncertainty.ParseList("x=0.1, z=0.2"));
+        Assert.Single(results);
+        var s = session.Solution!.Store!;
+        double u = Math.Sqrt(1.2 * 1.2 + 1.8 * 1.8);
+        Assert.Equal(u, s.GetVariable("U"), 1e-6);
+        Assert.Equal(u, s.GetVariable("Uq"), 1e-6);
+        Assert.Equal(0.1, s.GetVariable("Ux"), 1e-12);
+        Assert.Equal(12, s.GetVariable("PD"), 1e-6);
+        Assert.Equal(100 * 1.44 / (u * u), s.GetVariable("PC"), 1e-5);
+        Assert.Contains("only in Uncertainty Propagation", LseEngine.Run("x=1\ny=x\nz=Uncert.ParDif(y,x)").FailureMessage);
+    }
+
+    [Theory]
+    [InlineData("procedure p(x:y)\nif x>5 then call warning('just so')\ny=x\nend\ncall p(6:y)", "just so")]
+    [InlineData("function f(x)\nif x>5 then call warning('big XXXF1 value',x)\nf=x\nend\ny=f(6)", "big 6.0 value")]
+    [InlineData("$UnitSystem SI C kPa kJ mass\nprocedure p(x:y)\ny=viscosity(R113,T=x,x=0)\nend\ncall p(20:y)", "estimate")]
+    public void What_a_procedure_warns_of_is_shown(string model, string note)
+        => Assert.Contains(LseEngine.Run(model).Notes, n => n.Contains(note));
+
+    [Fact]
+    public void Times_molecular_data_and_ammonia_water_composition()
+    {
+        var r = LseEngine.Run("$UnitSystem SI C kPa kJ mass\nt1=9:30:15\nt2=time('9:30:15 AM')\na=sigma_lj(CH4)*1e10\nb=ek_lj(CH4)\nd=dipole(R32)\ne=dipole(Nitrogen)\nh=enthalpy(NH3H2O,T=50,P=1000,x=0.7)\nx=massfraction(NH3H2O,T=50,P=1000,h=h)");
+        Assert.True(r.Succeeded, r.FailureMessage);
+        var s = r.Store!;
+        Assert.Equal(9 + 30 / 60.0 + 15 / 3600.0, s.GetVariable("t1"), 1e-9);
+        Assert.Equal(s.GetVariable("t2"), s.GetVariable("t1"), 1e-6);
+        Assert.InRange(s.GetVariable("a"), 3.6, 3.9);      // Hirschfelder et al.: 3.8 and 149 K
+        Assert.InRange(s.GetVariable("b"), 140, 180);
+        Assert.Equal(1.97, s.GetVariable("d"));
+        Assert.Equal(0, s.GetVariable("e"));
+        Assert.Equal(0.7, s.GetVariable("x"), 1e-8);
+    }
+
     private static LookupTableStore Tables()
     {
         var store = new LookupTableStore();

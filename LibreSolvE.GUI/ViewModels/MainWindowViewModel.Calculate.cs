@@ -258,6 +258,7 @@ public partial class MainWindowViewModel
                         sb.AppendLine($"  {c.InputVariable,-16} {TextGrid.Number(c.NominalValue),12} {c.Uncertainty,10:G4} {c.Sensitivity,12:G5} {c.PercentContribution,6:F1} %");
                     sb.AppendLine();
                 }
+                if (_session?.Solution is { } solved) ShowSolution(solved, BuildActiveSolverSettings());
                 AnalysisOutputText = sb.ToString();
                 KpiSummary = StatusText = string.Join("; ", results.Select(u => $"{u.TargetVariable} = {TextGrid.Number(u.NominalValue)} ± {u.TotalUncertainty:G4}"));
             });
