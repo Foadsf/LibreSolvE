@@ -171,6 +171,6 @@ comment_line     = '//' , { ? any char except line end ? } ;
      PD(u, t)                  - time derivative (lowers to an Integral, method of lines)
      PD_UPWIND(u, vel, x)      - smooth flux-split upwind advection derivative
      DIV(D, u, x)              - conservative FVM d/dx(D * du/dx)
-     DIV_GRAD(D, u)            - conservative div(D * grad(u)) in 1D/2D
-     LAP(u)                    - Laplacian nabla^2(u) in 1D/2D
+     DIV_GRAD(D, u)            - conservative div(D * grad(u)) in 1D, 2D or 3D
+     LAP(u)                    - Laplacian nabla^2(u) in 1D, 2D or 3D
 *)
