@@ -60,7 +60,7 @@ public sealed class SolveReport
 ///                        Armijo line search + Levenberg-Marquardt damping fallback)
 ///                        respecting variable guess values and lower/upper bounds.
 /// </summary>
-public sealed class TarjanBlockSolver
+public sealed partial class TarjanBlockSolver
 {
     private readonly VariableStore _store;
     private readonly ExpressionEvaluatorVisitor _evaluator;
@@ -492,6 +492,8 @@ public sealed class TarjanBlockSolver
             x[j] = ClampToBounds(blockVars[j], g);
         }
         StartFromPossibleStates(blockEqs, varIndex, x);
+        Vector<double> start = x.Clone(), bestX = start;
+        BlockDiagnostic? TryTorn() => forceFallbackMode ? null : SolveTorn(blockIdx, blockEqs, blockVars, start, collectVars, sw) ?? SolveTorn(blockIdx, blockEqs, blockVars, bestX, collectVars, sw);
 
         // If user explicitly requested Nelder-Mead, honor it (for small blocks)
         if (_settings.SolverType == SolverType.NelderMead && n <= 30)
@@ -501,7 +503,7 @@ public sealed class TarjanBlockSolver
 
         // Hybrid Sparse/Dense Damped Newton-Raphson + Broyden Rank-1 + Levenberg-Marquardt regularization
         double lambdaLM = forceFallbackMode ? 1e-3 : 1e-6;
-        Vector<double> bestX = x.Clone();
+        bestX = x.Clone();
         double bestInfNorm = double.PositiveInfinity;
         int iterUsed = 0;
         string methodLabel = useSparse ? "SparseNewton-RCM" : (forceFallbackMode ? "Newton-LM-Retry" : "Newton-LM");
@@ -527,6 +529,9 @@ public sealed class TarjanBlockSolver
                 bestInfNorm = infNorm;
                 bestX = x.Clone();
             }
+
+            // Newton's method that is near a solution has it by now. Far from one, a few unknowns are easier than many.
+            if (iter == 10 && TryTorn() is { } quicker) return quicker;
 
             // Less than a tenth gained in 30 iterations: a local minimum or a kink. Another start is a better use of the time.
             if (giveUpWhenStalled && iter > 0 && iter % StallWindow == 0)
@@ -715,6 +720,8 @@ public sealed class TarjanBlockSolver
             return new BlockDiagnostic(blockIdx, n, blockVars, blockEqs.Select(e => e.Line).ToList(),
                 methodLabel, iterUsed, bestInfNorm, sw.Elapsed.TotalMilliseconds, true, condLog10, illCond, forceFallbackMode);
         }
+
+        if (iterUsed <= 10 && TryTorn() is { } torn) return torn;
 
         if (n > 30)
         {

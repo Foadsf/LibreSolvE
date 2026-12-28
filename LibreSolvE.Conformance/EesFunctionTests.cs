@@ -8,6 +8,32 @@ namespace LibreSolvE.Conformance;
 public class EesFunctionTests
 {
     [Fact]
+    public void A_procedure_sees_what_another_wrote_to_a_table_and_the_common_variables()
+    {
+        // Results of a CALL are kept for its other outputs. They must not outlive the table cell or $Common variable they came from.
+        var r = LseEngine.Run("procedure write(k:w)\nLookup('T',1,'A')=k\nw=k\nend\nprocedure read(x,w:a,b)\n$Common c\na=x*Lookup('T',1,'A')+c\nb=2*a\nend\nk^3+k=30\ncall write(k:w)\nc=k+1\ncall read(2,w:a,b)\ncall read(2,w:a2,b2)");
+        Assert.True(r.Succeeded, r.FailureMessage);
+        var s = r.Store!;
+        Assert.Equal(3, s.GetVariable("k"), 1e-8);
+        Assert.Equal(10, s.GetVariable("a"), 1e-7);
+        Assert.Equal(20, s.GetVariable("b"), 1e-7);
+        Assert.Equal(20, s.GetVariable("b2"), 1e-7);
+    }
+
+    [Theory]
+    [InlineData("function g(x)\n$Common c\ng=x+c\nend\nfunction f(x)\nf=2*g(x)\nend\ny=f(1)\nc^3+c=30", 8)]                          // nested: c still comes from the main program
+    [InlineData("procedure p(x:y)\n$Common c, none\ny=x+c\nend\ncall p(1:y)\nc^3+c=30", 4)]                                          // 'none' is not in the main program
+    [InlineData("procedure p(x:y)\n$Common c\ny=x+c\nend\ncall p(1:y)\nc=y/2+1", 4)]                                                 // in both directions: solved together
+    [InlineData("function f(x)\n$Common B[1..2]\nf=x+B[1]+B[2]\nend\ny=f(1)\nB[1]=B[2]-1\nB[2]^3+B[2]=30", 6)]
+    [InlineData("subprogram s(x:z)\nz^3+z=x\nend\nfunction g(x)\n$Common c\ng=x*c\nend\nprocedure p(x:y)\ncall s(x:z)\ny=g(z)\nend\ncall p(30:y)\nc+ln(c)=2", 4.671436796992834)]
+    public void A_call_waits_for_its_common_variables(string model, double y)
+    {
+        var r = LseEngine.Run(model);
+        Assert.True(r.Succeeded, r.FailureMessage);
+        Assert.Equal(y, r.Store!.GetVariable("y"), 1e-6);
+    }
+
+    [Fact]
     public void The_variables_of_an_unsolved_model_are_known()
         => Assert.Equal(new[] { "cp", "m", "Q" }, LseEngine.Run("cp=4.18\nQ=m*cp*10").VariableNames);
 

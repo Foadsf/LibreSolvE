@@ -798,9 +798,59 @@ public partial class ExpressionEvaluatorVisitor
         foreach (string v in names)
             if (v.EndsWith('$'))
             {
-                if (_variableStore.HasStringVariable(v)) localStore.SetStringVariable(v, _variableStore.GetStringVariable(v));
+                if (Shared(v).HasStringVariable(v)) localStore.SetStringVariable(v, Shared(v).GetStringVariable(v));
             }
-            else if (_variableStore.TryGetVariable(v, out double value)) localStore.SetVariable(v, value);
+            else if (Shared(v).TryGetVariable(v, out double value)) localStore.SetVariable(v, value);
+    }
+
+    /// <summary>The variables of the main program while a body runs; null in the main program itself.</summary>
+    private VariableStore? _main;
+
+    /// <summary>Where a $Common variable has its value: in the main program, however deep the call.</summary>
+    private VariableStore Shared(string name) => _main != null && (name.EndsWith('$') ? _main.HasStringVariable(name) : _main.TryGetVariable(name, out _)) ? _main : _variableStore;
+
+    private Dictionary<string, IReadOnlyCollection<string>> _commonOf = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The $Common variables that a FUNCTION or PROCEDURE reads, itself or through what it calls.</summary>
+    internal IReadOnlyCollection<string> CommonOf(string routine)
+    {
+        if (_commonOf.TryGetValue(routine, out var known)) return known;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Enter(string name)
+        {
+            if (!seen.Add(name)) return;
+            foreach (var body in new[] { UserFunctions.GetValueOrDefault(name)?.Body, UserProcedures.GetValueOrDefault(name)?.Body, Subprograms.GetValueOrDefault(name)?.Body })
+                if (body != null)
+                {
+                    names.UnionWith(AboutBody(body).CommonNames);
+                    foreach (var s in body) In(s);
+                }
+        }
+        void In(AstNode? node)
+        {
+            switch (node)
+            {
+                case FunctionCallNode f: Enter(f.FunctionName); foreach (var a in f.Arguments) In(a); break;
+                case CallStatementNode c: Enter(c.TargetName); foreach (var a in c.Inputs) In(a); break;
+                case BinaryOperationNode b: In(b.Left); In(b.Right); break;
+                case UnaryOperationNode u: In(u.Operand); break;
+                case NamedArgNode n: In(n.Value); break;
+                case ComparisonNode c: In(c.Left); In(c.Right); break;
+                case LogicalBinaryNode l: In(l.Left); In(l.Right); break;
+                case LogicalNotNode n: In(n.Operand); break;
+                case EquationNode e: In(e.LeftHandSide); In(e.RightHandSide); break;
+                case AssignmentNode a: In(a.RightHandSide); break;
+                case LookupAssignNode l: In(l.TargetCall); In(l.Value); break;
+                case LabeledStatementNode l: In(l.Statement); break;
+                case IfStatementNode i: In(i.Condition); foreach (var s in i.ThenBody.Concat(i.ElseBody)) In(s); break;
+                case RepeatUntilNode r: In(r.Condition); foreach (var s in r.Body) In(s); break;
+                case DuplicateNode d: foreach (var s in d.Body) In(s); break;
+                case CaseStatementNode c: In(c.Selector); foreach (var s in c.Branches.SelectMany(b => b.Body)) In(s); break;
+            }
+        }
+        Enter(routine);
+        return _commonOf[routine] = names;
     }
 
     private void BindFormalArgument(VariableStore localStore, string paramName, ExpressionNode argExpr)
@@ -886,7 +936,8 @@ public partial class ExpressionEvaluatorVisitor
     }
 
     private readonly Dictionary<(ProcedureDefNode, string), double[]> _callResults = new();
-    private bool? _procedureResultsDependOnInputsOnly;
+    private HashSet<string>? _writers;
+    private string[] _common = Array.Empty<string>();
 
     /// <summary>
     /// The outputs of a CALL are separate equations. This keeps the outputs of recent calls, so that reading six of them, or changing a
@@ -894,24 +945,44 @@ public partial class ExpressionEvaluatorVisitor
     /// </summary>
     private double[] CallOnce(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputs)
     {
-        _procedureResultsDependOnInputsOnly ??= !UserProcedures.Values.Select(p => p.Body).Concat(UserFunctions.Values.Select(f => f.Body)).Any(HasSideEffects);
-        if (_procedureResultsDependOnInputsOnly == false || PropertyNotes.Collecting || inputs.Any(a => a is ArrayRangeNode)) return ExecuteUserProcedure(proc, inputs);
+        if (_writers == null) LearnWhatBodiesUse();
+        if (PropertyNotes.Collecting || _writers!.Contains(proc.Name) || inputs.Any(a => a is ArrayRangeNode)) return ExecuteUserProcedure(proc, inputs);
         string key = string.Join("|", inputs.Select((a, i) => i < proc.Inputs.Count && proc.Inputs[i].EndsWith('$') ? EvaluateString(a) : BitConverter.DoubleToInt64Bits(ValueOf(a)).ToString("X")));
+        // What a body can read besides its inputs: $Common variables, and the cells of tables.
+        key += $"|{LookupTables.Changes}";
+        foreach (string name in _common)
+            key += name.EndsWith('$') ? "|" + (Shared(name).HasStringVariable(name) ? Shared(name).GetStringVariable(name) : "") : Shared(name).TryGetVariable(name, out double shared) ? "|" + BitConverter.DoubleToInt64Bits(shared).ToString("X") : "|";
         if (_callResults.TryGetValue((proc, key), out var known)) return known;
         if (_callResults.Count >= 256) _callResults.Clear();
         return _callResults[(proc, key)] = ExecuteUserProcedure(proc, inputs);
     }
 
-    /// <summary>True for a body that reads $Common variables or writes to a table.</summary>
-    private static bool HasSideEffects(List<StatementNode> body) => body.Any(s => s switch
+    /// <summary>Finds the procedures that write to a table, themselves or through another one, and all $Common variables.</summary>
+    private void LearnWhatBodiesUse()
     {
-        DirectiveNode d => d.Text.TrimStart().StartsWith("$Common", StringComparison.OrdinalIgnoreCase),
+        var bodies = UserProcedures.Values.Select(p => (p.Name, p.Body)).Concat(Subprograms.Values.Select(s => (s.Name, s.Body))).ToList();
+        _common = bodies.Select(b => b.Body).Concat(UserFunctions.Values.Select(f => f.Body)).SelectMany(b => AboutBody(b).CommonNames).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var writers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int before = -1; before != writers.Count;)
+        {
+            before = writers.Count;
+            foreach (var (name, body) in bodies)
+                if (Writes(body, writers)) writers.Add(name);
+        }
+        // A function can be called from any expression, so when one writes, every procedure may.
+        if (UserFunctions.Values.Any(f => Writes(f.Body, writers))) writers.UnionWith(bodies.Select(b => b.Name));
+        _writers = writers;
+    }
+
+    private static bool Writes(List<StatementNode> body, HashSet<string> writers) => body.Any(s => s switch
+    {
         LookupAssignNode => true,
-        IfStatementNode i => HasSideEffects(i.ThenBody) || HasSideEffects(i.ElseBody),
-        RepeatUntilNode r => HasSideEffects(r.Body),
-        DuplicateNode d => HasSideEffects(d.Body),
-        CaseStatementNode c => c.Branches.Any(b => HasSideEffects(b.Body)),
-        LabeledStatementNode l => HasSideEffects(new List<StatementNode> { l.Statement }),
+        CallStatementNode c => writers.Contains(c.TargetName),
+        IfStatementNode i => Writes(i.ThenBody, writers) || Writes(i.ElseBody, writers),
+        RepeatUntilNode r => Writes(r.Body, writers),
+        DuplicateNode d => Writes(d.Body, writers),
+        CaseStatementNode c => c.Branches.Any(b => Writes(b.Body, writers)),
+        LabeledStatementNode l => Writes(new List<StatementNode> { l.Statement }, writers),
         _ => false
     });
 
@@ -968,7 +1039,8 @@ public partial class ExpressionEvaluatorVisitor
             _subprogramUnitChecks = _subprogramUnitChecks,
             _depth = _depth,
             _frames = _frames,
-            _bodies = _bodies
+            _bodies = _bodies,
+            _commonOf = _commonOf
         };
         return child;
     }
@@ -978,7 +1050,7 @@ public partial class ExpressionEvaluatorVisitor
         => new(store, _functionRegistry, executor, _warningsAsErrors)
         {
             Cancellation = Cancellation, LookupTables = LookupTables, BaseDirectory = BaseDirectory, UserFunctions = UserFunctions, Externals = Externals,
-            UserProcedures = UserProcedures, Subprograms = Subprograms, _subprogramUnitChecks = _subprogramUnitChecks, _depth = _depth + 1
+            UserProcedures = UserProcedures, Subprograms = Subprograms, _subprogramUnitChecks = _subprogramUnitChecks, _depth = _depth + 1, _main = _main ?? _variableStore, _bodies = _bodies, _commonOf = _commonOf
         };
 
     /// <summary>What the directives in a body say; read once.</summary>
@@ -1001,7 +1073,24 @@ public partial class ExpressionEvaluatorVisitor
                 && int.TryParse(m.Groups[1].Value, out int limit) && limit > 0) maxCalls = limit;
         return _bodies[body] = new BodyInfo(directives.Where(d => d.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase)).ToList(),
             directives.Where(d => d.StartsWith("$Common", StringComparison.OrdinalIgnoreCase))
-                .SelectMany(d => d[7..].Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList(), maxCalls);
+                .SelectMany(d => CommonName().Matches(d[7..])).SelectMany(CommonNamesOf).ToList(), maxCalls);
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"([A-Za-z_][^\s,\[\]{}""]*)(?:\[([^\]]*)\])?")]
+    private static partial System.Text.RegularExpressions.Regex CommonName();
+
+    /// <summary>X, X[2], or every element of X[1..5] and M[1..2,1..3].</summary>
+    private static IEnumerable<string> CommonNamesOf(System.Text.RegularExpressions.Match name)
+    {
+        if (!name.Groups[2].Success) return new[] { name.Value };
+        IEnumerable<string> elements = new[] { "" };
+        foreach (string index in name.Groups[2].Value.Split(',', StringSplitOptions.TrimEntries))
+        {
+            var ends = index.Split("..", StringSplitOptions.TrimEntries);
+            var here = ends.Length == 2 && int.TryParse(ends[0], out int from) && int.TryParse(ends[1], out int to) && to >= from ? Enumerable.Range(from, to - from + 1).Select(i => i.ToString()).ToArray() : new[] { index };
+            elements = elements.SelectMany(e => here.Select(i => e.Length == 0 ? i : e + "," + i)).ToList();
+        }
+        return elements.Select(e => $"{name.Groups[1].Value}[{e}]");
     }
 
     /// <summary>
@@ -1024,6 +1113,7 @@ public partial class ExpressionEvaluatorVisitor
             frame.Store.UnitSystem = _variableStore.UnitSystem;
             frame.Evaluator.Cancellation = Cancellation;
             frame.Evaluator.LookupTables = LookupTables;
+            frame.Evaluator._main = _main ?? _variableStore;
             frame.Evaluator._procMaxCallsCache.Clear();
             frame.Evaluator._callResults.Clear();
 

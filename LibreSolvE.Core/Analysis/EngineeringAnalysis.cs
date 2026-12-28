@@ -71,6 +71,9 @@ public sealed partial class LookupTableStore
     public bool HasTables => _tables.Count > 0;
     public IReadOnlyCollection<LookupTable> GetAllTables() => _tables.Values;
 
+    /// <summary>Counts the cells that got another value, so that what was calculated from the tables can be told to be out of date.</summary>
+    internal int Changes { get; private set; }
+
     public void SetCell(string tableName, double row1Based, string colRef, double value)
     {
         if (!TryGetTable(tableName, out var tbl))
@@ -78,6 +81,7 @@ public sealed partial class LookupTableStore
             tbl = new LookupTable(tableName);
             _tables[tableName] = tbl;
         }
+        var size = (tbl.Rows.Count, tbl.Columns.Count);
         int colIdx;
         if (int.TryParse(colRef, out int oneBased) && oneBased >= 1)
         {
@@ -103,6 +107,7 @@ public sealed partial class LookupTableStore
             Array.Copy(tbl.Rows[rowIdx], resized, tbl.Rows[rowIdx].Length);
             tbl.Rows[rowIdx] = resized;
         }
+        if (size != (tbl.Rows.Count, tbl.Columns.Count) || !tbl.Rows[rowIdx][colIdx].Equals(value)) Changes++;
         tbl.Rows[rowIdx][colIdx] = value;
     }
 

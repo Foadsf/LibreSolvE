@@ -210,6 +210,7 @@ public partial class StatementExecutor
             else if (stmt is PlotCommandNode p) _plotCommands.Add(p);
         }
         ProcessDirectives();
+        FindCommon(null);
 
         // 3. Seed simple constant assignments BEFORE expanding DUPLICATE bounds (e.g., `M = 21; duplicate j = 1, M`)
         SeedConstantScalars(fileNode.Statements);
@@ -241,6 +242,8 @@ public partial class StatementExecutor
             flatStatements = _complex.Split(flatStatements);
             StartComplex();
         }
+
+        FindCommon(flatStatements);
 
         // 6. Categorize flattened statements into string assigns, CALLs, Integral ODEs, and algebraic equations
         foreach (var stmt in flatStatements)
@@ -2023,6 +2026,29 @@ public partial class StatementExecutor
 
     private bool _collectedRange;
 
+    /// <summary>For each routine, the variables of the main program that reach it through $Common: a call has to wait for them.</summary>
+    private readonly Dictionary<string, IReadOnlyCollection<string>> _common = new(StringComparer.OrdinalIgnoreCase);
+
+    private void FindCommon(List<StatementNode>? statements)
+    {
+        if (statements != null && _common.Count == 0) return;
+        _common.Clear();
+        _varsIn.Clear();
+        var routines = _evaluator.UserFunctions.Keys.Concat(_evaluator.UserProcedures.Keys).Select(n => (Name: n, Common: _evaluator.CommonOf(n))).Where(r => r.Common.Count > 0).ToList();
+        if (statements == null)
+        {
+            // The loops are not expanded yet: all names may exist.
+            foreach (var (name, common) in routines) _common[name] = common.Where(n => !n.EndsWith('$')).ToList();
+            return;
+        }
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in statements)
+            foreach (var part in s switch { EquationNode e => new[] { e.LeftHandSide, e.RightHandSide }, CallStatementNode c => c.Inputs.Concat(c.Outputs), _ => Enumerable.Empty<ExpressionNode>() }) CollectVarsInto(part, known);
+        // $Common can name a variable that the main program does not have.
+        foreach (var (name, common) in routines)
+            if (common.Where(known.Contains).ToList() is { Count: > 0 } used) _common[name] = used;
+    }
+
     private HashSet<string> CopyVars(ExpressionNode node) => new(CollectVars(node), StringComparer.OrdinalIgnoreCase);
 
     private void CollectVarsInto(AstNode node, HashSet<string> set)
@@ -2067,6 +2093,8 @@ public partial class StatementExecutor
                 CollectVarsInto(na.Value, set);
                 break;
             case FunctionCallNode fn:
+                if (_common.Count > 0 && _common.TryGetValue(_evaluator.SyntheticProcCalls.TryGetValue(fn.FunctionName, out var one) ? one.Proc.Name : _evaluator.SyntheticArrayProcCalls.TryGetValue(fn.FunctionName, out var many) ? many.Proc.Name : fn.FunctionName, out var shared))
+                    set.UnionWith(shared);
                 string up = fn.FunctionName.ToUpperInvariant();
                 if (up is "CONVERT" or "UNITSYSTEM" or "ISIDEALGAS") break;
                 if (up == "INTEGRALVALUE" && fn.Arguments.Count == 2) { CollectVarsInto(fn.Arguments[0], set); break; }

@@ -146,6 +146,9 @@ public sealed class PreparedLseModel
 /// </summary>
 public static partial class LseEngine
 {
+    // .NET keeps 15 patterns by default and would build most of ours anew for every solve.
+    static LseEngine() => Regex.CacheSize = Math.Max(Regex.CacheSize, 512);
+
     public static EesFileNode ParseToAst(string sourceText)
     {
         var inputStream = new AntlrInputStream(sourceText);
