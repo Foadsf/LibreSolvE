@@ -600,11 +600,11 @@ public sealed partial class MacroRunner
     {
         double? Number(string key) => c.Take(key) is { } word ? Scope.Number(word) : null;
         double? guess = Number("Guess"), lower = Number("Lower"), upper = Number("Upper");
-        string? units = c.Take("Units") is { } u ? Scope.Text(u) : null;
+        string? units = c.Take("Units") is { } u ? Scope.Text(u) : null, display = c.Take("Display");
         string name = c.Need(0, "the name of a variable");
         var names = !byLetter ? new List<string> { Scope.Element(name) }
             : _session.Document.Variables.Select(v => v.Name).Concat(_session.Solution?.Store?.GetAllVariableNames() ?? Array.Empty<string>()).Where(v => v.StartsWith(name, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        foreach (string variable in names) _session.SetVariableInfo(variable, guess, lower, upper, units);
+        foreach (string variable in names) _session.SetVariableInfo(variable, guess, lower, upper, units, display);
     }
 
     private void AlterValues(CommandText c)

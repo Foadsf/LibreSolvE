@@ -340,13 +340,14 @@ public sealed partial class EesDocument
                 sb.AppendLine($"{{$BOUNDS {string.Join(", ", bounds)}}}");
 
             // Emit variable units from Variable Info table if not already declared via $VarInfo
+            var told = eq.Contains("$VarInfo", StringComparison.OrdinalIgnoreCase) ? eq.Split('\n').Select(VariableDirective.Parse).OfType<VariableDirective>().ToList() : new();
             foreach (var v in Variables)
             {
                 if (!string.IsNullOrWhiteSpace(v.Name) && !string.IsNullOrWhiteSpace(v.Units) && v.Units != "-")
                 {
                     string safeUnit = NormalizeEesUnitText(v.Units);
                     if (!string.IsNullOrWhiteSpace(safeUnit) &&
-                        !Regex.IsMatch(eq, $@"(?mi)^\s*\$VarInfo\s+{Regex.Escape(v.Name)}\b"))
+                        VariableDirective.For(v.Name, told)?.Units == null)
                     {
                         sb.AppendLine($"$VarInfo {v.Name} units='{safeUnit}'");
                     }

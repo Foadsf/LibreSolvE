@@ -96,7 +96,7 @@ Match	moody.ees
 Match	Moveable_Figures.EES
 StaleReference	MultiSolve.EES
 NotSolved	Nlinrg.ees
-Mismatch	nozzle.EES
+Match	nozzle.EES
 NotSolved	periodic_steady_state.EES
 NoReference	Plot_ColorOptions.EES
 Match	Plot_in_Diagram.EES

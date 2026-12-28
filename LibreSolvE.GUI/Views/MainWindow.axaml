@@ -25,7 +25,11 @@
             <Setter Property="Foreground" Value="{DynamicResource AccentSecondary}" />
         </Style>
         <Style Selector="TextBlock.status.failed">
-            <Setter Property="Foreground" Value="#B91C1C" />
+            <Setter Property="Foreground" Value="{DynamicResource ErrInk}" />
+        </Style>
+        <Style Selector="TextBox.told">
+            <Setter Property="FontStyle" Value="Italic" />
+            <Setter Property="Opacity" Value="0.65" />
         </Style>
     </Window.Styles>
 
@@ -693,7 +697,7 @@
                                                         <Border BorderBrush="{DynamicResource BorderHairline}"
                                                                 BorderThickness="0,0,0,1"
                                                                 Padding="8,6">
-                                                            <Grid>
+                                                            <Grid RowDefinitions="Auto,Auto">
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="1.2*" />
                                                                     <ColumnDefinition Width="0.9*" />
@@ -702,8 +706,11 @@
                                                                 </Grid.ColumnDefinitions>
                                                                 <TextBlock Grid.Column="0" Text="{Binding Name}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12.5" FontWeight="Medium" Foreground="{DynamicResource TextPrimary}" TextTrimming="CharacterEllipsis" />
                                                                 <TextBlock Grid.Column="1" Text="{Binding FormattedSymbol}" FontSize="12.5" Foreground="{DynamicResource TextSecondary}" TextTrimming="CharacterEllipsis" />
-                                                                <TextBlock Grid.Column="2" Text="{Binding ValueFormatted}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentSecondary}" />
+                                                                <Border Grid.Column="2" BorderThickness="{Binding Box}" BorderBrush="{DynamicResource AccentSecondary}" HorizontalAlignment="Left" Padding="3,0" Margin="-3,0,0,0">
+                                                                    <TextBlock Text="{Binding ValueFormatted}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12.5" FontWeight="{Binding Weight}" FontStyle="{Binding Style}" Foreground="{DynamicResource AccentSecondary}" />
+                                                                </Border>
                                                                 <TextBlock Grid.Column="3" Text="{Binding Units}" FontSize="12" Foreground="{DynamicResource AccentSoftText}" />
+                                                                <TextBlock Grid.Row="1" Grid.ColumnSpan="4" Text="{Binding More}" IsVisible="{Binding HasMore}" FontSize="11.5" Margin="0,2,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" />
                                                             </Grid>
                                                         </Border>
                                                     </DataTemplate>
@@ -745,10 +752,10 @@
                                                                 <ColumnDefinition Width="0.9*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
-                                                            <TextBox Grid.Column="1" Text="{Binding GuessText}" FontSize="11.5" Padding="5,3" Margin="2,0" />
-                                                            <TextBox Grid.Column="2" Text="{Binding LowerText}" FontSize="11.5" Padding="5,3" Margin="2,0" />
-                                                            <TextBox Grid.Column="3" Text="{Binding UpperText}" FontSize="11.5" Padding="5,3" Margin="2,0" />
-                                                            <TextBox Grid.Column="4" Text="{Binding Units}" FontSize="11.5" Padding="5,3" Margin="2,0" />
+                                                            <TextBox Grid.Column="1" Text="{Binding GuessShown}" Classes.told="{Binding GuessIsTold}" IsReadOnly="{Binding GuessIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
+                                                            <TextBox Grid.Column="2" Text="{Binding LowerShown}" Classes.told="{Binding LowerIsTold}" IsReadOnly="{Binding LowerIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
+                                                            <TextBox Grid.Column="3" Text="{Binding UpperShown}" Classes.told="{Binding UpperIsTold}" IsReadOnly="{Binding UpperIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
+                                                            <TextBox Grid.Column="4" Text="{Binding Units}" Classes.told="{Binding UnitsAreTold}" IsReadOnly="{Binding UnitsAreTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
                                                             <TextBlock Grid.Column="5" Text="{Binding ValueFormatted}" VerticalAlignment="Center" Margin="6,0,0,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource AccentSecondary}" />
                                                         </Grid>
                                                     </DataTemplate>

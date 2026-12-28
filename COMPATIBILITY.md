@@ -107,7 +107,7 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Warnings` | Confirmed | `EES-manual.pdf` Ch. 3 |
 | `$If` / `$IfNot` / `$Else` / `$EndIf` | Confirmed | Modern F-Chart EES (`UnitSystem(...)`, `ParametricTable`, `MinMax`, `Uncertainty`) |
 | `$AutoSetUnits` / `$CheckUnits` | Confirmed | Modern F-Chart EES |
-| `$VarInfo` | Confirmed | Modern EES (`mep460.pdf` / F-Chart Professional, incl. array ranges `T[1..N]`) |
+| `$VarInfo` | Confirmed: all keywords, `T[]` and `T[1..5]`, `Guess=300 [K]`, expressions such as `Upper=a+10`, units from a text variable. `Display=D` shows the plain number | EES v10.561 (help, whose three examples are tests) |
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
 | `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
@@ -261,8 +261,8 @@ gets worse. A verdict is only about F2; stored Parametric Tables are compared se
 
 | Files | Result | Reason |
 |---|---|---|
-| 81 | Every variable agrees | |
-| 20 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
+| 82 | Every variable agrees | |
+| 19 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `adiabatic_combustion.EES`, which shows what a poor guess does in EES |
 | 25 | Not solved with F2 | 17 need a Parametric Table (F3), 4 need Min/Max (F4), 3 take an input from Excel, `$Input` or a table of texts, 1 needs EES's compact heat exchanger library |
 | 13 | Nothing to compare | The file holds no solution |
 | 4 | Saved values are not a solution | They do not satisfy the file's own equations |
@@ -271,8 +271,10 @@ The four Min/Max examples were checked against known answers: the shooting probl
 y'(0) = 11.95236 (exact), the rotating disk 0.5102 and -0.6159 (White), and the regression
 equals linear least squares.
 
-Of the worked examples in EES's function help, 50 agree, 19 differ and 28 give no value;
-with EES's libraries it is 66, 14 and 17. All 50 of EES's `.LIB` files parse.
+Of the worked examples in EES's function help, 51 agree, 18 differ and 28 give no value;
+with EES's libraries it is 68, 13 and 16. Some of the rest are slips in the help itself. The real differences are the enthalpy
+of ethylene glycol brine (EES adds a heat of mixing: 97.1 against 73.6 kJ/kg at 20 % and 25 °C), Henry's constant (1.5 %),
+and the viscosity and conductivity of air and steam (up to 2 %). All 50 of EES's `.LIB` files parse.
 
 **Limits.** An integration stops with an error, not with a partial result, after 2,000,000
 fixed steps. A result whose equations are not satisfied is reported as not solved.
@@ -284,14 +286,17 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
-- EES's Array Editor, Computational Flow window, Purge Unused Variables and Make Distributable Program.
+- EES's Make Distributable Program, Debug window and Report window.
+- A text file (`.lse`) holds the equations only. The apps ask before they save a model with tables or a Diagram window as text.
+- Purge Unused Variables leaves an empty record in the `.EES` file where it removes one between others, because tables and
+  plots refer to variables by position.
 - The window app does not work with screen readers on Linux, a limit of Avalonia 11.
 
 Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the others need a library
-(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,289 of the
+(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,618 of the
 27,333 computed cells equal the stored ones. The others are mostly in tables that EES filled in several loops over
 the engine and compressor cycles, use random numbers (`Beer.EES`, `curvefit.ees`), were stored with other
-equations (`DFQ_1.ees`, `DualAxes.EES`), or lie on another solution branch (`nozzle.EES`).
+equations (`DFQ_1.ees`, `DualAxes.EES`).
 
 Speed has not been compared with EES, because EES was not run for this comparison.
 

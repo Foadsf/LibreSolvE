@@ -330,11 +330,8 @@ public static partial class LseEngine
                 foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
                 foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
                 // Extract $VarInfo units='...' targets before converting literals to coherent SI
-                foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
-                {
-                    var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-                    if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
-                }
+                foreach (var info in VariableDirective.In(execAst).Where(i => i.Units != null))
+                    foreach (string name in info.IsWholeArray ? autoDisplayUnits.Keys.Where(info.Names).Append(info.Name).ToList() : info.Targets()) autoDisplayUnits[name] = info.Units!;
                 execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
             }
 
@@ -524,11 +521,8 @@ public static partial class LseEngine
             autoDisplayUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
             foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
-            foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
-            {
-                var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-                if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
-            }
+            foreach (var info in VariableDirective.In(execAst).Where(i => i.Units != null))
+                foreach (string name in info.IsWholeArray ? autoDisplayUnits.Keys.Where(info.Names).Append(info.Name).ToList() : info.Targets()) autoDisplayUnits[name] = info.Units!;
             execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
         }
 
@@ -725,8 +719,7 @@ public static partial class LseEngine
                 // ApplyAutoUnitsDisplayConversion converts to the requested display unit after solving.
                 if (dir.Text.TrimStart().StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase))
                 {
-                    string stripped = Regex.Replace(dir.Text, @"\bunits\s*=\s*'[^']*'", "", RegexOptions.IgnoreCase);
-                    return new DirectiveNode(stripped) { Line = dir.Line };
+                    return new DirectiveNode(VariableDirective.InSI(dir.Text)) { Line = dir.Line };
                 }
                 return dir;
 
@@ -786,8 +779,9 @@ public static partial class LseEngine
             double siVal = store.GetVariable(varName);
             if (!double.IsFinite(siVal)) continue;
 
-            if (displayUnits.TryGetValue(varName, out string? targetUnit) &&
-                DimensionalUnits.TryParse(targetUnit, out var targetDv))
+            if (!displayUnits.TryGetValue(varName, out string? targetUnit) && varName.EndsWith(']')) displayUnits.TryGetValue(varName[..varName.IndexOf('[')] + "[]", out targetUnit);
+            if (targetUnit?.EndsWith('$') == true && store.HasStringVariable(targetUnit)) targetUnit = store.GetStringVariable(targetUnit);
+            if (targetUnit != null && DimensionalUnits.TryParse(targetUnit, out var targetDv))
             {
                 // Verify dimensional compatibility before converting back to target display unit
                 if (unitReport != null &&

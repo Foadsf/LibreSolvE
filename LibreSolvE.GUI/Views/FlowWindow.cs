@@ -29,7 +29,7 @@ public sealed class FlowWindow : Window
         foreach (var step in flow.Steps)
         {
             var node = new TreeViewItem { Header = $"{step.Name}  ({step.Summary})", Tag = step, IsExpanded = step.Block is { Converged: false } || flow.Steps.Count == 1 };
-            if (step.Block is { Converged: false }) (node.Foreground, node.FontWeight) = (Brushes.Firebrick, FontWeight.SemiBold);
+            if (step.Block is { Converged: false }) { node.FontWeight = FontWeight.SemiBold; node[!ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"); }
             foreach (var equation in step.Equations.Take(2000))
             {
                 var leaf = new TreeViewItem { Header = new TextBlock { Text = equation.Text, FontFamily = Mono, FontSize = 12 }, Tag = equation };
@@ -80,7 +80,7 @@ public sealed class FlowWindow : Window
         void Put(int column, string text, bool accent = false)
         {
             var cell = new TextBlock { Text = text, FontFamily = Mono, FontSize = 12, FontWeight = bold || accent ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis };
-            if (accent) cell.Foreground = Brushes.Firebrick;
+            if (accent) cell[!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk");
             Grid.SetColumn(cell, column);
             row.Children.Add(cell);
         }
@@ -96,7 +96,7 @@ public sealed class ArrayEditorDialog : Window, ITableHost
     public string Source { get; private set; }
     public IReadOnlyList<string> VariableNames => _model.VariableNames;
     private readonly ITableHost _model;
-    private readonly TextBlock _wrong = new() { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _wrong = new() { [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"), TextWrapping = TextWrapping.Wrap };
     private readonly NumericUpDown _rows = Count("Rows", 100_000), _columns = Count("Columns", 1000);
     private readonly TableGrid _grid = new() { MinHeight = 260 };
     private readonly string _source;

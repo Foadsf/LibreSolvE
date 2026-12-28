@@ -31,7 +31,7 @@ public static class SmallDialog
             if (AutomationProperties.GetName(field) == null) AutomationProperties.SetName(field, label);
             panel.Children.Add(row);
         }
-        var wrong = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.Firebrick, IsVisible = false };
+        var wrong = new TextBlock { TextWrapping = TextWrapping.Wrap, [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"), IsVisible = false };
         AutomationProperties.SetLiveSetting(wrong, AutomationLiveSetting.Assertive);
         Button ok = new() { Content = "OK", IsDefault = true }, cancel = new() { Content = "Cancel", IsCancel = true };
         void Try(Action action, bool close)

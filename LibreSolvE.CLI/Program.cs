@@ -608,6 +608,7 @@ internal static class Program
                     string.Create(CultureInfo.InvariantCulture, $"{values.Min():G6} to {values.Max():G6}"),
                     string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]");
             }
+            var looks = LibreSolvE.Core.Session.VariableLook.In(result, null);
             foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 if (name.EndsWith(']') && arrays.ContainsKey(name[..name.IndexOf('[')])) continue;
@@ -616,8 +617,8 @@ internal static class Program
                 string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
                 tbl.AddRow(
                     Markup.Escape(name),
-                    val.ToString("G10", CultureInfo.InvariantCulture),
-                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]",
+                    looks(name).Value ?? val.ToString("G10", CultureInfo.InvariantCulture),
+                    (string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]") + (looks(name).Alternate is { } other ? $" [grey]= {Markup.Escape(other)}[/]" : ""),
                     src);
             }
             foreach (var kvp in result.Store.GetAllStringVariables().OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))

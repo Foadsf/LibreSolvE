@@ -34,7 +34,7 @@ public partial class MainWindowViewModel
             LookupTables = _activeLookupTables.HasTables ? _activeLookupTables.ShallowCopy() : null,
             AutoUnits = AutoUnitsEnabled,
             InitialUnitSystem = BuildCustomUnitSystem(),
-            VariableUnits = VariableInfoRows.Where(r => !string.IsNullOrWhiteSpace(r.Units) && r.Units != "-").GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            VariableUnits = VariableInfoRows.Where(r => !r.UnitsAreTold && !string.IsNullOrWhiteSpace(r.Units) && r.Units != "-").GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First().Units, StringComparer.OrdinalIgnoreCase)
         };
         options.SolverSettings.Cancellation = cancel;

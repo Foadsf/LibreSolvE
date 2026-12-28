@@ -129,11 +129,13 @@ public partial class VariableSettings
     public bool HasLowerBound { get; set; }
     public double UpperBound { get; set; } = double.MaxValue;
     public bool HasUpperBound { get; set; }
-    /// <summary>Variables that give the guess and the limits; the numbers above count until those have values.</summary>
+    /// <summary>Variables, or expressions of variables, that give the guess and the limits; the numbers above count until those have values.</summary>
     public string? GuessFrom { get; set; }
     public string? LowerFrom { get; set; }
     public string? UpperFrom { get; set; }
-    internal IEnumerable<string> Sources => new[] { GuessFrom, LowerFrom, UpperFrom }.OfType<string>();
+    /// <summary>The variables that the guess and the limits need.</summary>
+    internal IEnumerable<string> Sources => new[] { GuessFrom, LowerFrom, UpperFrom }.OfType<string>().SelectMany(VariablesOf);
+    internal static IReadOnlyList<string> VariablesOf(string source) => NameIn(source) is { } name ? new[] { name } : Formula.Of(source)?.Variables ?? Array.Empty<string>();
 
     /// <summary>The text as the name of a variable or an array element, or null when it cannot be one.</summary>
     internal static string? NameIn(string text)

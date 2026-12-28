@@ -1281,7 +1281,13 @@ public sealed partial class TarjanBlockSolver
         foreach (string name in variables)
         {
             if (!_settings.AllVariableSettings.TryGetValue(name, out var info)) continue;
-            double? Value(string? source) => source != null && !isUnsolved(source) && _store.HasVariable(source) && _store.GetVariable(source) is var v && double.IsFinite(v) ? v : null;
+            double? Value(string? source)
+            {
+                if (source == null || VariableSettings.VariablesOf(source).Any(n => isUnsolved(n) || !_store.HasVariable(n) || !double.IsFinite(_store.GetVariable(n)))) return null;
+                if (VariableSettings.NameIn(source) is { } variable) return _store.GetVariable(variable);
+                try { return Formula.Of(source) is { } formula && _evaluator.Evaluate(formula.Expression) is var v && double.IsFinite(v) ? v : null; }
+                catch (Exception caught) when (caught is not OperationCanceledException) { return null; } // the number counts, as for a variable without a value
+            }
             if (Value(info.GuessFrom) is { } guess) (info.GuessValue, info.HasGuessValue) = (guess, true);
             if (Value(info.LowerFrom) is { } lower) (info.LowerBound, info.HasLowerBound) = (lower, true);
             if (Value(info.UpperFrom) is { } upper) (info.UpperBound, info.HasUpperBound) = (upper, true);

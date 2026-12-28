@@ -302,6 +302,8 @@ public partial class StatementExecutor
             }
         }
 
+        ApplyLaterVarInfo();
+
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;
         LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem);
@@ -320,6 +322,7 @@ public partial class StatementExecutor
 
         // 8. Expand PROCEDURE calls into one equation per output
         ExpandProcedureCalls();
+        ApplyLaterVarInfo(); // the outputs of the calls
 
         var afterIntegration = SetAsideIntegralValues();
 
@@ -1927,53 +1930,42 @@ public partial class StatementExecutor
         return list.ToArray();
     }
 
-    private sealed record VarInfoDirective(IReadOnlyList<string> Variables, double? Guess, double? Lower, double? Upper, string? Units, IReadOnlyDictionary<string, string> Sources);
-
     // Directives are re-applied on every run of a table, sweep or optimization, so each is parsed once.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VarInfoDirective> ParsedVarInfo = new();
-    [GeneratedRegex(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$")]
-    private static partial Regex VarInfoRangePattern();
-    private static readonly Regex VarInfoRange = VarInfoRangePattern();
-    [GeneratedRegex(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z][^\s=,;'\[\]]*(?:\[[^\[\]]+\])?)", RegexOptions.IgnoreCase)]
-    private static partial Regex VarInfoNumberPattern();
-    private static readonly Regex VarInfoNumber = VarInfoNumberPattern();
-    [GeneratedRegex(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase)]
-    private static partial Regex VarInfoUnitsPattern();
-    private static readonly Regex VarInfoUnits = VarInfoUnitsPattern();
-
-    /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'; the name of a variable can stand for a number.</summary>
-    private static VarInfoDirective ParseVarInfo(DirectiveNode directive)
-    {
-        string text = directive.Text.Trim();
-        var parts = text.Split(new[] { ' ', '\t' }, 3, StringSplitOptions.RemoveEmptyEntries);
-        var targets = new List<string>();
-        if (parts.Length >= 2)
-        {
-            var range = VarInfoRange.Match(parts[1]);
-            if (range.Success && int.TryParse(range.Groups[2].Value, out int first) && int.TryParse(range.Groups[3].Value, out int last))
-                for (int k = first; k <= last && k - first < 2000; k++) targets.Add($"{range.Groups[1].Value}[{k}]");
-            else
-                targets.Add(parts[1]);
-        }
-        var numbers = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        var sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in VarInfoNumber.Matches(text))
-            if (VariableSettings.NameIn(m.Groups[2].Value) is { } source) sources.TryAdd(m.Groups[1].Value, source);
-            else if (double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v)) numbers.TryAdd(m.Groups[1].Value, v);
-        double? Number(string key) => numbers.TryGetValue(key, out double v) ? v : null;
-        var units = VarInfoUnits.Match(text);
-        return new VarInfoDirective(targets, Number("guess"), Number("lower"), Number("upper"), units.Success ? units.Groups[1].Value : null, sources);
-    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VariableDirective[]> ParsedVarInfo = new();
 
     private void ApplyVarInfo(DirectiveNode directive)
     {
-        var info = ParsedVarInfo.GetValue(directive, ParseVarInfo);
-        foreach (var name in info.Variables)
+        foreach (var info in ParsedVarInfo.GetValue(directive, d => VariableDirective.Parse(d.Text) is { } parsed ? new[] { parsed } : Array.Empty<VariableDirective>()))
         {
-            if (info.Guess.HasValue) _solverSettings.SetGuessValue(name, info.Guess.Value);
-            if (info.Lower.HasValue || info.Upper.HasValue) _solverSettings.SetBounds(name, info.Lower, info.Upper);
-            if (info.Sources.Count > 0) _solverSettings.SetSources(name, info.Sources.GetValueOrDefault("guess"), info.Sources.GetValueOrDefault("lower"), info.Sources.GetValueOrDefault("upper"));
-            if (info.Units != null) _variableStore.SetUnit(name, info.Units);
+            if (info.IsWholeArray || info.UnitsAreText) _laterVarInfo.Add(info);
+            try
+            {
+                foreach (string name in info.IsWholeArray ? Enumerable.Empty<string>() : info.Targets())
+                {
+                    info.ApplyTo(_solverSettings, name);
+                    if (!info.UnitsAreText) _variableStore.SetUnit(name, info.Units);
+                }
+            }
+            catch (FormatException wrong) { _executionErrors.Add($"Line {directive.Line}: {wrong.Message}"); }
+        }
+    }
+
+    /// <summary>Directives about all elements of an array or with the units in a text variable; they need the equations.</summary>
+    private readonly List<VariableDirective> _laterVarInfo = new();
+
+    private void ApplyLaterVarInfo()
+    {
+        if (_laterVarInfo.Count == 0) return;
+        var elements = _laterVarInfo.Any(i => i.IsWholeArray) ? NamedVariables.Concat(_variableStore.GetAllVariableNames()).Where(n => n.EndsWith(']')).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : new();
+        foreach (var info in _laterVarInfo)
+        {
+            string? units = !info.UnitsAreText ? info.Units : _variableStore.HasStringVariable(info.Units!) ? _variableStore.GetStringVariable(info.Units!) : null;
+            foreach (string name in info.IsWholeArray ? elements.Where(info.Names) : info.Targets())
+            {
+                try { if (info.IsWholeArray) info.ApplyTo(_solverSettings, name); }
+                catch (FormatException wrong) { if (!_executionErrors.Contains(wrong.Message)) _executionErrors.Add(wrong.Message); return; }
+                if (!_variableStore.HasUnit(name)) _variableStore.SetUnit(name, units);
+            }
         }
     }
 

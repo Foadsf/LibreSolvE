@@ -706,8 +706,13 @@ internal sealed partial class WorkbenchWindow : Window
         var display = DisplayDirectives.Of(res);
         if (!display.Hidden.Contains("Warnings")) foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
         if (sb.Length > 0) sb.AppendLine();
-        foreach (string v in res.Store!.GetAllVariableNames().Where(n => display.ArraysInSolution == true || !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
-            sb.AppendLine($"{v,-22} = {TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
+        var looks = VariableLook.In(res, _doc);
+        var keys = res.Store!.GetAllVariableNames().Select(n => (Name: n, Look: looks(n))).Where(k => k.Look.Key != null).ToList();
+        foreach (var (name, look) in keys)
+            sb.AppendLine($"KEY {name,-18} = {look.Value ?? TextGrid.Number(res.Store.GetVariable(name)),-14} {(res.Store.GetUnit(name) is { Length: > 0 } u ? "[" + u + "]" : ""),-14} {look.Key}");
+        if (keys.Count > 0) sb.AppendLine();
+        foreach (string v in res.Store.GetAllVariableNames().Where(n => display.ArraysInSolution == true || !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+            sb.AppendLine($"{v,-22} = {looks(v).Value ?? TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(looks(v).Alternate is { } other ? " = " + other : "")}{(outside.Contains(v) ? " not set by the equations" : "")}");
         foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
             sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
         _solutionView.Text = sb.ToString();
@@ -781,7 +786,9 @@ internal sealed partial class WorkbenchWindow : Window
     {
         var names = (_lastResult?.Store?.GetAllVariableNames() ?? _doc.Variables.Select(v => v.Name)).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
         if (names.Count == 0) { Banner("No variables yet: solve the model first (F2)."); return; }
-        string Row(string n) => InfoOf(n) is var v && v.Entries("-infinity", "infinity") is var e ? $"{n,-20} {e.Guess,12} {e.Lower,12} {e.Upper,12}  {v.Units}" : "";
+        var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
+        string Row(string n) => InfoOf(n) is var v && v.Entries("-infinity", "infinity") is var e && LibreSolvE.Core.Evaluation.VariableDirective.For(n, directives) is var told
+            ? $"{n,-20} {told?.Guess ?? e.Guess,12} {told?.Lower ?? e.Lower,12} {told?.Upper ?? e.Upper,12}  {(told?.Units != null ? _lastResult?.Store?.GetUnit(n) : v.Units)}{(told != null ? "  $VarInfo" : "")}" : "";
         var dialog = new Dialog("Variable Information", 84, 22);
         dialog.Add(new Label($"{"Variable",-20} {"Guess",12} {"Lower",12} {"Upper",12}  Units") { X = 1, Y = 0 });
         var list = new ListView(names.Select(Row).ToList()) { X = 1, Y = 1, Width = Dim.Fill(1), Height = Dim.Fill(2) };
@@ -789,10 +796,16 @@ internal sealed partial class WorkbenchWindow : Window
         {
             var info = InfoOf(names[e.Item]);
             var now = info.Entries("-infinity", "infinity");
-            Ask(info.Name, new[] { ("Guess", now.Guess), ("Lower", now.Lower), ("Upper", now.Upper), ("Units", info.Units) }, values =>
+            // What a $VarInfo line says counts and is changed in the equations, so it is not offered here.
+            var told = LibreSolvE.Core.Evaluation.VariableDirective.For(info.Name, directives);
+            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units) };
+            var open = fields.Where(f => f.Item3 == null).Select(f => (f.Item1, f.Item2)).ToArray();
+            if (open.Length == 0) { MessageBox.Query("Variable Information", $"A $VarInfo line in the equations sets everything about {info.Name}.", "OK"); return; }
+            Ask(info.Name, open, values =>
             {
-                info.SetEntries(values[0], values[1], values[2]);
-                info.Units = values[3];
+                string Entry(string label, string kept) => Array.FindIndex(open, f => f.Item1 == label) is >= 0 and var i ? values[i] : kept;
+                info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
+                info.Units = Entry("Units", info.Units);
             });
             list.SetSource(names.Select(Row).ToList());
             list.SelectedItem = e.Item;

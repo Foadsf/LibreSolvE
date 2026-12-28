@@ -33,6 +33,7 @@
                     <SolidColorBrush x:Key="ErrBg" Color="#FEF2F2" />
                     <SolidColorBrush x:Key="ErrBorder" Color="#EF4444" />
                     <SolidColorBrush x:Key="ErrText" Color="#991B1B" />
+                    <SolidColorBrush x:Key="ErrInk" Color="#B22222" />
                 </ResourceDictionary>
 
                 <!-- Optional Dark Studio Theme -->
@@ -61,6 +62,7 @@
                     <SolidColorBrush x:Key="ErrBg" Color="#450A0A" />
                     <SolidColorBrush x:Key="ErrBorder" Color="#DC2626" />
                     <SolidColorBrush x:Key="ErrText" Color="#FEE2E2" />
+                    <SolidColorBrush x:Key="ErrInk" Color="#FCA5A5" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>

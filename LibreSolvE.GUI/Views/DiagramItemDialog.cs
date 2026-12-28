@@ -16,7 +16,7 @@ namespace LibreSolvE.GUI.Views;
 public sealed class DiagramItemDialog : Window
 {
     private readonly StackPanel _rows = new() { Spacing = 8 };
-    private readonly TextBlock _wrong = new() { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TextBlock _wrong = new() { [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"), TextWrapping = TextWrapping.Wrap, IsVisible = false };
 
     public DiagramItemDialog(Diagram diagram, DiagramItem item, IReadOnlyList<EesVariableInfo> variables)
     {

@@ -74,15 +74,36 @@ public sealed class VariableInfoRowItem : ViewModelBase
 {
     public string Name { get; set; } = "";
     private string _guessText = "1";
-    public string GuessText { get => _guessText; set => SetProperty(ref _guessText, value); }
+    public string GuessText { get => _guessText; set { if (SetProperty(ref _guessText, value)) OnPropertyChanged(nameof(GuessShown)); } }
+    public bool GuessIsTold => _directive?.Guess != null;
+    public string GuessShown { get => _directive?.Guess ?? _guessText; set { if (!GuessIsTold) GuessText = value; } }
     /// <summary>The guess first shown; the solver gets a guess only when it was changed or came from the file.</summary>
     public string InitialGuessText { get; init; } = "";
     private string _lowerText = "-inf";
-    public string LowerText { get => _lowerText; set => SetProperty(ref _lowerText, value); }
+    public string LowerText { get => _lowerText; set { if (SetProperty(ref _lowerText, value)) OnPropertyChanged(nameof(LowerShown)); } }
+    public bool LowerIsTold => _directive?.Lower != null;
+    public string LowerShown { get => _directive?.Lower ?? _lowerText; set { if (!LowerIsTold) LowerText = value; } }
     private string _upperText = "+inf";
-    public string UpperText { get => _upperText; set => SetProperty(ref _upperText, value); }
+    public string UpperText { get => _upperText; set { if (SetProperty(ref _upperText, value)) OnPropertyChanged(nameof(UpperShown)); } }
+    public bool UpperIsTold => _directive?.Upper != null;
+    public string UpperShown { get => _directive?.Upper ?? _upperText; set { if (!UpperIsTold) UpperText = value; } }
     private string _units = "";
     public string Units { get => _units; set => SetProperty(ref _units, value); }
+    public bool UnitsAreTold => _directive?.Units != null;
+
+    private LibreSolvE.Core.Evaluation.VariableDirective? _directive;
+    /// <summary>What $VarInfo lines in the equations say about the variable. That counts, and is changed there; what was entered here stays for when the line is gone.</summary>
+    public LibreSolvE.Core.Evaluation.VariableDirective? Directive
+    {
+        get => _directive;
+        set
+        {
+            if (_directive == value) return;
+            _directive = value;
+            foreach (string name in new[] { nameof(Hint), nameof(GuessIsTold), nameof(LowerIsTold), nameof(UpperIsTold), nameof(UnitsAreTold), nameof(GuessShown), nameof(LowerShown), nameof(UpperShown) }) OnPropertyChanged(name);
+        }
+    }
+    public string? Hint => _directive == null ? null : "A $VarInfo line in the equations sets " + string.Join(", ", new[] { GuessIsTold ? "the guess" : null, LowerIsTold ? "the lower limit" : null, UpperIsTold ? "the upper limit" : null, UnitsAreTold ? "the units" : null }.OfType<string>().DefaultIfEmpty("the display")) + ".";
     private string _valueFormatted = "";
     public string ValueFormatted { get => _valueFormatted; set => SetProperty(ref _valueFormatted, value); }
 }
@@ -915,7 +936,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
         ShowParametricGrid(); // units may be new
-        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false);
+        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false, LibreSolvE.Core.Session.VariableLook.In(res, _loadedEesDocument));
         IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
         RebuildPlots(res, null);
 
@@ -1048,6 +1069,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (store == null) return;
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
+        var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
         foreach (var name in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
         {
             string value = solved ? store.GetVariable(name).ToString("G8", CultureInfo.InvariantCulture) : "";
@@ -1070,9 +1092,10 @@ public partial class MainWindowViewModel : ViewModelBase
             else
             {
                 row.ValueFormatted = value;
-                if (string.IsNullOrWhiteSpace(row.Units) && !string.IsNullOrWhiteSpace(unit))
+                if (row.UnitsAreTold || string.IsNullOrWhiteSpace(row.Units) && !string.IsNullOrWhiteSpace(unit))
                     row.Units = unit;
             }
+            row.Directive = LibreSolvE.Core.Evaluation.VariableDirective.For(name, directives);
         }
         for (int i = VariableInfoRows.Count - 1; i >= 0; i--)
             if (!store.HasVariable(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);

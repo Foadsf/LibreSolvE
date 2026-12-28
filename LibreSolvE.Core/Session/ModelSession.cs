@@ -320,7 +320,7 @@ public sealed partial class ModelSession
     private string UnitOf(string variable) => Solution?.Store?.GetUnit(variable) is { Length: > 0 } unit ? unit : Document.Variables.FirstOrDefault(v => v.Name.Equals(variable, StringComparison.OrdinalIgnoreCase))?.Units ?? "";
 
     /// <summary>Guess, limits and units of a variable; null leaves one as it is.</summary>
-    public void SetVariableInfo(string name, double? guess = null, double? lower = null, double? upper = null, string? units = null)
+    public void SetVariableInfo(string name, double? guess = null, double? lower = null, double? upper = null, string? units = null, string? display = null)
     {
         var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (info == null) Document.Variables.Add(info = new EesVariableInfo { Name = name });
@@ -334,6 +334,7 @@ public sealed partial class ModelSession
             if (upper != null) info.UpperFrom = null;
             Options.SolverSettings.SetBounds(name, lower != null || info.LowerFrom == null ? lo : null, upper != null || info.UpperFrom == null ? hi : null);
         }
+        if (display is { Length: > 1 } && "FEA".IndexOf(char.ToUpperInvariant(display[0])) is >= 0 and var style && byte.TryParse(display.AsSpan(1), out byte digits)) info.Format = ((byte)(style + 1), digits);
         if (units != null)
         {
             info.Units = units;
@@ -387,7 +388,9 @@ public sealed partial class ModelSession
     {
         var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         var set = Options.SolverSettings.GetVariableSettings(name);
-        double? lower = info?.LowerBound ?? (set.HasLowerBound ? set.LowerBound : null), upper = info?.UpperBound ?? (set.HasUpperBound ? set.UpperBound : null);
+        var told = VariableDirective.For(name, Document.EquationsText.Split('\n').Select(VariableDirective.Parse).OfType<VariableDirective>());
+        double? lower = told?.Lower is { } l ? VariableDirective.NumberIn(l) ?? Scope.Number(l) : info?.LowerBound ?? (set.HasLowerBound ? set.LowerBound : null);
+        double? upper = told?.Upper is { } u ? VariableDirective.NumberIn(u) ?? Scope.Number(u) : info?.UpperBound ?? (set.HasUpperBound ? set.UpperBound : null);
         return lower is { } lo && upper is { } hi && double.IsFinite(lo) && double.IsFinite(hi) ? (lo, hi) : throw new InvalidOperationException($"{name} needs a lower and an upper limit; set them with VarInfo {name} Lower=... Upper=...");
     }
 

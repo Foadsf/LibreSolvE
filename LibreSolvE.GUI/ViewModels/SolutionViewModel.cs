@@ -1,4 +1,5 @@
 // LibreSolvE.GUI/ViewModels/SolutionViewModel.cs
+using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using LibreSolvE.Core.Analysis;
@@ -19,6 +20,13 @@ public class VariableResultItem : ObservableObject
     public string ValueFormatted { get; set; } = "";
     public string Units { get; set; } = "-";
     public string Source { get; set; } = "";
+    public LibreSolvE.Core.Session.VariableLook? Look { get; init; }
+    public FontWeight Weight => Look?.Bold == true ? FontWeight.Black : FontWeight.SemiBold;
+    public FontStyle Style => Look?.Italic == true ? FontStyle.Italic : FontStyle.Normal;
+    public Avalonia.Thickness Box => new(Look?.Boxed == true ? 1 : 0);
+    /// <summary>The comment of a key variable and the value in the alternate units.</summary>
+    public string? More => string.Join("   ", new[] { Look?.Key is { } key ? $"Key variable{(key.Length > 0 ? ": " + key : "")}" : null, Look?.Alternate is { } other ? "= " + other : null }.OfType<string>()) is { Length: > 0 } text ? text : null;
+    public bool HasMore => More != null;
 }
 
 public class SolutionViewModel : ViewModelBase
@@ -72,12 +80,12 @@ public class SolutionViewModel : ViewModelBase
         foreach (var item in _allVariables)
         {
             if (item.Source != "String")
-                item.ValueFormatted = FormatValue(item.Value);
+                item.ValueFormatted = item.Look?.Value ?? FormatValue(item.Value);
         }
         ApplyFilter();
     }
 
-    public void UpdateResults(VariableStore? store, bool withArrays = true)
+    public void UpdateResults(VariableStore? store, bool withArrays = true, Func<string, LibreSolvE.Core.Session.VariableLook>? looks = null)
     {
         var items = new List<VariableResultItem>();
         if (store != null)
@@ -86,6 +94,7 @@ public class SolutionViewModel : ViewModelBase
             {
                 double val = store.GetVariable(name);
                 string u = store.GetUnit(name);
+                var look = looks?.Invoke(name);
                 string src = store.IsUserExplicitlySet(name) ? "Explicit"
                     : store.IsSolvedSet(name) ? "Solved" : "Calculated";
                 items.Add(new VariableResultItem
@@ -93,7 +102,8 @@ public class SolutionViewModel : ViewModelBase
                     Name = name,
                     FormattedSymbol = FormattedEquationRenderer.FormatIdent(name),
                     Value = val,
-                    ValueFormatted = FormatValue(val),
+                    ValueFormatted = look?.Value ?? FormatValue(val),
+                    Look = look,
                     Units = string.IsNullOrEmpty(u) ? "-" : $"[{u}]",
                     Source = src
                 });
@@ -111,7 +121,7 @@ public class SolutionViewModel : ViewModelBase
             }
         }
 
-        _allVariables = items;
+        _allVariables = items.OrderBy(i => i.Look?.Key == null).ToList(); // key variables first
         Dispatcher.UIThread.Post(ApplyFilter);
     }
 
