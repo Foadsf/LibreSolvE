@@ -160,6 +160,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
+            ("_Search", "Go to _Bookmark...", Key.Null, "", GoToBookmark),
             ("_Options", "_Variable Info...", Key.F9, "F9", ShowVariableInfo),
             ("_Options", "Solver: _Newton (default)", Key.Null, "", () => SetSolver(SolverType.HybridNewton)),
             ("_Options", "Solver: _Levenberg-Marquardt", Key.Null, "", () => SetSolver(SolverType.LevenbergMarquardt)),
@@ -499,7 +500,7 @@ internal sealed partial class WorkbenchWindow : Window
         ModelSession? session = _session;
         InBackground(what, (doc, options) =>
         {
-            if (session == null) session = new ModelSession(doc, ModelPath, options) { Clipboard = new TerminalClipboard(), Ask = AskFromBackground };
+            if (session == null) session = new ModelSession(doc, ModelPath, options) { Clipboard = new TerminalClipboard(), Ask = AskFromBackground, AskValue = AskValueFromBackground };
             else session.Refresh(doc, options);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
@@ -524,6 +525,48 @@ internal sealed partial class WorkbenchWindow : Window
         });
         done.Wait();
         return answer < 0 ? buttons.Count : answer + 1;
+    }
+
+    private static string? AskValueFromBackground(string name, string prompt, string last)
+    {
+        string? answer = null;
+        using var done = new ManualResetEventSlim();
+        Application.MainLoop.Invoke(() =>
+        {
+            Ask(Wrap(prompt, 70), new[] { (name, last) }, v => answer = v[0].Length > 0 ? v[0] : throw new FormatException($"Enter a value for {name}, or choose Cancel."));
+            done.Set();
+        });
+        done.Wait();
+        return answer;
+    }
+
+    /// <summary>$ShowWindow brings a window to the front after a calculation.</summary>
+    private void ShowRequestedWindow(LseExecutionResult? result)
+    {
+        if (result is not { Succeeded: true }) return;
+        var display = DisplayDirectives.Of(result);
+        switch (display.Window)
+        {
+            case "Equations": _editor.SetFocus(); break;
+            case "Formatted": ShowTab(_formattedView); break;
+            case "Solution" or "Warnings": ShowTab(_solutionView); break;
+            case "Arrays": ShowTab(_arraysView); break;
+            case "Residuals": ShowTab(_blocksView); break;
+            case "Plot": ShowTab(_plotView); break;
+            case "Integral": ShowTab(_tableView); break;
+            case "Parametric":
+                if (display.IndexIn(_doc.ParametricTables.Select(t => t.Name).ToList()) is >= 0 and var p) _tableView.Text = $"{_doc.ParametricTables[p].Name}\n\n" + TextGrid.Of(_doc.ParametricTables[p]);
+                else if (_session?.TableResult == null) ShowStoredTables();
+                ShowTab(_tableView);
+                break;
+            case "Lookup":
+                var tables = _session?.Tables.GetAllTables().Where(t => !t.IsParametric).ToList() ?? new();
+                int l = display.IndexIn(tables.Select(t => t.Name).ToList());
+                if (tables.Count > 0) _tableView.Text = string.Join("\n", (l >= 0 ? tables.GetRange(l, 1) : tables).Select(t => $"{t.Name}\n\n" + TextGrid.Of(t)));
+                ShowTab(_tableView);
+                break;
+            case "Diagram": ShowDiagram(_doc.Diagram == null ? 0 : Math.Max(0, display.IndexIn(_doc.Diagram.Windows.Select(w => w.Name).ToList()))); break;
+        }
     }
 
     private void ChooseMacro()
@@ -571,7 +614,7 @@ internal sealed partial class WorkbenchWindow : Window
     }
 
     private void SolveCurrent(Action? afterwards = null)
-        => WithSession("Solving", session => session.Solve(), res => { ShowResult(res); afterwards?.Invoke(); });
+        => WithSession("Solving", session => session.Solve(), res => { ShowResult(res); if (afterwards != null) afterwards(); else ShowRequestedWindow(res); });
 
     private void ShowResult(LseExecutionResult res)
     {
@@ -595,9 +638,10 @@ internal sealed partial class WorkbenchWindow : Window
 
         var outside = res.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sb = new StringBuilder();
-        foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
+        var display = DisplayDirectives.Of(res);
+        if (!display.Hidden.Contains("Warnings")) foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
         if (sb.Length > 0) sb.AppendLine();
-        foreach (string v in res.Store!.GetAllVariableNames().Where(n => !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+        foreach (string v in res.Store!.GetAllVariableNames().Where(n => display.ArraysInSolution == true || !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             sb.AppendLine($"{v,-22} = {TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
         foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
             sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
@@ -765,6 +809,7 @@ internal sealed partial class WorkbenchWindow : Window
         RenderPlots(_lastResult, result);
         ShowTab(_tableView);
         Banner($"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved");
+        ShowRequestedWindow(result.Runs.LastOrDefault(r => r is { Succeeded: true }));
     }
 
     private void MinMax(bool inTable)
@@ -821,6 +866,27 @@ internal sealed partial class WorkbenchWindow : Window
         if (_search.Length == 0) { Find(); return; }
         if (_editor.FindNextText(_search, out _)) _editor.SetFocus();
         else Banner($"'{_search}' not found.");
+    }
+
+    private void GoToBookmark()
+    {
+        var bookmarks = Bookmarks.In(Source);
+        if (bookmarks.Count == 0) { MessageBox.Query("Bookmarks", "The equations have no bookmarks.\nA line $Bookmark Name makes one.", "OK"); return; }
+        var list = new ListView(bookmarks.Select(b => b.Name).ToList()) { Width = Dim.Fill(), Height = Dim.Fill(1) };
+        var dialog = new Dialog("Go to Bookmark", 50, Math.Min(20, bookmarks.Count + 6));
+        list.OpenSelectedItem += _ =>
+        {
+            Application.RequestStop();
+            _editor.CursorPosition = new Point(0, bookmarks[list.SelectedItem].Line);
+            _editor.TopRow = bookmarks[list.SelectedItem].Line;
+            _editor.SetFocus();
+        };
+        var cancel = new Button("Cancel");
+        cancel.Clicked += () => Application.RequestStop();
+        dialog.Add(list);
+        dialog.AddButton(cancel);
+        dialog.Loaded += list.SetFocus;
+        Application.Run(dialog);
     }
 
     private void Replace() => Ask("Replace", new[] { ("Find", _search), ("Replace by", "") }, v =>

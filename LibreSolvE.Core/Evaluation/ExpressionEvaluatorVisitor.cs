@@ -301,6 +301,7 @@ public partial class ExpressionEvaluatorVisitor
 
     private double EvaluateFunctionCall(FunctionCallNode funcCall)
     {
+        if (funcCall is ComplexPartNode part) return part.Value(part.Arguments.Select(Evaluate).ToArray(), _functionRegistry.UnitSystem);
         string fnUpper = funcCall.FunctionName.ToUpperInvariant();
         if (fnUpper == StatementExecutor.InnerIntegralFunction && _statementExecutor != null)
             return _statementExecutor.EvaluateInnerIntegral(funcCall.Arguments.Select(Evaluate).ToList());
@@ -851,7 +852,7 @@ public partial class ExpressionEvaluatorVisitor
         if (argExprs.Count != fn.Parameters.Count)
             throw new ArgumentException($"Function '{fn.Name}' expects {fn.Parameters.Count} argument(s), got {argExprs.Count}.");
 
-        return RunBody(fn.Body, fn.Parameters, argExprs, reuse: true);
+        return RunLimited(fn.Name, fn.Body, fn.Parameters, argExprs);
     }
 
     private VariableStore ExecuteUserProcedureToStore(ProcedureDefNode proc, IReadOnlyList<ExpressionNode> inputExprs)
@@ -859,22 +860,27 @@ public partial class ExpressionEvaluatorVisitor
         if (inputExprs.Count != proc.Inputs.Count)
             throw new ArgumentException($"Procedure '{proc.Name}' expects {proc.Inputs.Count} input(s), got {inputExprs.Count}.");
 
+        return RunLimited(proc.Name, proc.Body, proc.Inputs, inputExprs);
+    }
+
+    private VariableStore RunLimited(string routine, List<StatementNode> body, IReadOnlyList<string> parameters, IReadOnlyList<ExpressionNode> inputExprs)
+    {
         // $MaxCalls=N: after N evaluations the results are frozen. The outputs of one call are read one by one, so equal
         // arguments count once; this also makes them come from the same draw of Random().
-        int maxCalls = AboutBody(proc.Body).MaxCalls;
+        int maxCalls = AboutBody(body).MaxCalls;
         string callKey = "";
         if (maxCalls > 0)
         {
-            callKey = string.Join("|", inputExprs.Select((e, i) => proc.Inputs[i].EndsWith('$') ? EvaluateString(e) : Evaluate(e).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
-            if (_procMaxCallsCache.TryGetValue(proc.Name, out var entry) && (entry.Calls >= maxCalls || entry.Arguments == callKey))
+            callKey = string.Join("|", inputExprs.Select((e, i) => parameters[i].EndsWith('$') ? EvaluateString(e) : Evaluate(e).ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
+            if (_procMaxCallsCache.TryGetValue(routine, out var entry) && (entry.Calls >= maxCalls || entry.Arguments == callKey))
                 return entry.CachedStore;
         }
 
-        var localStore = RunBody(proc.Body, proc.Inputs, inputExprs, reuse: maxCalls == 0);
+        var localStore = RunBody(body, parameters, inputExprs, reuse: maxCalls == 0);
         if (maxCalls > 0)
         {
-            int prev = _procMaxCallsCache.TryGetValue(proc.Name, out var e) ? e.Calls : 0;
-            _procMaxCallsCache[proc.Name] = (prev + 1, callKey, localStore);
+            int prev = _procMaxCallsCache.TryGetValue(routine, out var e) ? e.Calls : 0;
+            _procMaxCallsCache[routine] = (prev + 1, callKey, localStore);
         }
         return localStore;
     }

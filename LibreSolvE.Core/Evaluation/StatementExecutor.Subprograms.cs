@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using LibreSolvE.Core.Ast;
+using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Properties;
 
 namespace LibreSolvE.Core.Evaluation;
@@ -50,14 +51,23 @@ public partial class StatementExecutor
         foreach (var statement in sub.Body)
             ExpandStatements(new List<StatementNode> { statement }, definitions.Contains(statement) ? new(StringComparer.OrdinalIgnoreCase) : sizes, body);
 
-        bool complex = sub.Body.OfType<DirectiveNode>().Any(d => d.Text.TrimStart().StartsWith("$Complex", StringComparison.OrdinalIgnoreCase) && !d.Text.Contains("Off", StringComparison.OrdinalIgnoreCase));
+        // A subprogram can calculate with complex numbers in a real program; its parameters are then the parts X_r and X_i.
+        if (ComplexUnit == null && sub.Body.OfType<DirectiveNode>().Select(d => EesPreprocessor.ComplexUnitOf(d.Text)).LastOrDefault(u => u != null) is { Length: > 0 } unit)
+        {
+            body = new ComplexMode(unit, body).Split(body);
+            foreach (string formal in formals)
+                if (names.Scalars.TryGetValue(formal, out var actual))
+                {
+                    names.Scalars.TryAdd(ComplexMode.Part(formal, false), actual);
+                    names.Scalars.TryAdd(ComplexMode.Part(formal, true), new NumberNode(0) { Line = call.Line });
+                }
+        }
         var inlined = new List<StatementNode>(body.Count);
         foreach (var statement in body)
         {
             if (statement is EquationNode eq)
             {
-                if (complex && TrySplitComplexSubprogramEquation(eq, names.Scalars, eq.Line, out var parts)) inlined.AddRange(parts);
-                else inlined.Add(new EquationNode(Rename(eq.LeftHandSide, names), Rename(eq.RightHandSide, names)) { Line = eq.Line });
+                inlined.Add(new EquationNode(Rename(eq.LeftHandSide, names), Rename(eq.RightHandSide, names)) { Line = eq.Line });
             }
             else if (statement is CallStatementNode inner)
                 inlined.Add(new CallStatementNode(inner.TargetName, inner.Inputs.Select(a => Rename(a, names)).ToList(), inner.Outputs.Select(a => Rename(a, names)).ToList()) { Line = inner.Line });
@@ -160,6 +170,16 @@ public partial class StatementExecutor
         }
     }
 
+    /// <summary>How many arguments at the start of a call are names of fluids, units, tables or columns rather than variables.</summary>
+    internal static int NamesAsArguments(string function) => function.ToUpperInvariant() switch
+    {
+        "CONVERT" or "UNITSYSTEM" or "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "INTERPOLATE3" or "DIFFERENTIATE" or "DIFFERENTIATE1" or "DIFFERENTIATE2" => int.MaxValue,
+        "CONVERTTEMP" => 2,
+        "INTERPOLATE2D" => 4,
+        "INTERPOLATE2DM" or "ISIDEALGAS" => 1,
+        _ => ThermophysicalProperties.IsPropertyFunction(function) ? 1 : 0
+    };
+
     private static ExpressionNode Rename(ExpressionNode node, Renaming names)
     {
         ExpressionNode Go(ExpressionNode e) => Rename(e, names);
@@ -191,11 +211,7 @@ public partial class StatementExecutor
             {
                 // Some arguments are names of fluids, units, tables or columns, not variables.
                 string fn = f.FunctionName.ToUpperInvariant();
-                int literal = fn is "CONVERT" or "UNITSYSTEM" ? int.MaxValue
-                    : fn == "CONVERTTEMP" ? 2
-                    : fn == "INTERPOLATE2D" ? 4
-                    : fn is "INTERPOLATE" or "INTERPOLATE1" or "INTERPOLATE2" or "INTERPOLATE3" or "DIFFERENTIATE" or "DIFFERENTIATE1" or "DIFFERENTIATE2" ? int.MaxValue
-                    : fn is "INTERPOLATE2DM" or "ISIDEALGAS" || ThermophysicalProperties.IsPropertyFunction(fn) ? 1 : 0;
+                int literal = NamesAsArguments(fn);
                 var scope = names;
                 if (fn is "SUM" or "PRODUCT" && f.Arguments.Count == 3 && f.Arguments[1] is NamedArgNode series)
                 {
@@ -204,7 +220,7 @@ public partial class StatementExecutor
                     foreach (var (name, to) in names.Arrays) scope.Arrays[name] = to;
                     scope.Scalars[series.Name] = new VariableNode(series.Name) { Line = f.Line };
                 }
-                return new FunctionCallNode(f.FunctionName, f.Arguments.Select((a, i) => i < literal && a is VariableNode name && !names.Scalars.ContainsKey(name.Name) && !IsStringVarName(name.Name) || i < literal && fn is "CONVERT" ? a : Rename(a, scope)).ToList()) { Line = f.Line };
+                return f.WithArguments(f.Arguments.Select((a, i) => i < literal && a is VariableNode name && !names.Scalars.ContainsKey(name.Name) && !IsStringVarName(name.Name) || i < literal && fn is "CONVERT" ? a : Rename(a, scope)).ToList());
             }
             default:
                 return node;

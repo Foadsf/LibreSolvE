@@ -113,6 +113,27 @@ public partial class MainWindow : Window
         if (DataContext is MainWindowViewModel vm) FindNext(vm);
     }
 
+    public void FocusEquations() => Editor.Focus();
+
+    /// <summary>The $Bookmark lines of the model, by name.</summary>
+    private void OnSearchMenuOpened(object? sender, RoutedEventArgs e)
+    {
+        if (e.Source != sender) return; // a submenu of it
+        BookmarksMenu.Items.Clear();
+        foreach (var (name, position, line) in Core.Session.Bookmarks.In(Editor.Text ?? ""))
+        {
+            var item = new MenuItem { Header = name.Replace("_", "__") };
+            item.Click += (_, _) =>
+            {
+                Editor.Focus();
+                Editor.CaretIndex = position;
+                Editor.ScrollToLine(line);
+            };
+            BookmarksMenu.Items.Add(item);
+        }
+        BookmarksMenu.IsEnabled = BookmarksMenu.Items.Count > 0;
+    }
+
     private void OnShowEquations(object? sender, RoutedEventArgs e) => Editor.Focus();
 
     private void OnFindMenu(object? sender, RoutedEventArgs e)

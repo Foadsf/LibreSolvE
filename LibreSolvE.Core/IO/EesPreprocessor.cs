@@ -34,6 +34,8 @@ public sealed partial class EesPreprocessResult
     public string? DoLastSource { get; set; }
     /// <summary>Variables that $Input or $Import 'clipboard' take from outside the model.</summary>
     public List<string> RequestedInputs { get; } = new();
+    /// <summary>The variables of $Input directives, with the text that asks for each.</summary>
+    public List<(string Name, string Prompt)> InputPrompts { get; } = new();
     /// <summary>Commands to carry out after the calculation, from $RunMacroAfter.</summary>
     public string? MacroAfterSource { get; set; }
     /// <summary>$RunMacroAfter /A: after every run of a Parametric Table instead of after the last.</summary>
@@ -41,6 +43,10 @@ public sealed partial class EesPreprocessResult
     /// <summary>The directives of the main program that exchange data with files, tables and plots, in their order.</summary>
     public List<string> DataDirectives { get; } = new();
     public bool ComplexModeRequested { get; set; }
+    /// <summary>i or j when the main program calculates with complex numbers.</summary>
+    public string? ComplexUnit { get; set; }
+    /// <summary>What the user should know about the text: directives that LibreSolvE does not know or cannot carry out.</summary>
+    public List<string> Remarks { get; } = new();
     public bool CheckUnitsEnabled { get; set; } = true;
     public bool WarningsEnabled { get; set; } = true;
 }
@@ -87,7 +93,7 @@ public static partial class EesPreprocessor
     [GeneratedRegex(@"^\$RunMacroAfter\b(\s*/A\b)?\s*((?:[^{""/]|/(?!/))*)", RegexOptions.IgnoreCase)]
     private static partial Regex RunMacroAfterRegexPattern();
     private static readonly Regex RunMacroAfterRegex = RunMacroAfterRegexPattern();
-    [GeneratedRegex(@"^\$(Export|ExportText|ExportPlot|Import|ImportText|SaveTable|SaveLookup|SaveVarInfo|CopyToLookup|ClearLookup|ClearParametric|UpdateGuesses|StopCrit(eria)?)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\$(Export|ExportText|ExportPlot|Import|ImportText|SaveTable|SaveLookup|SaveVarInfo|CopyToLookup|ClearLookup|ClearParametric|UpdateGuesses|StopCrit(eria)?|Trace|ShowWindow|HideWindow|SumRow|Arrays)\b", RegexOptions.IgnoreCase)]
     private static partial Regex DataDirectiveRegexPattern();
     private static readonly Regex DataDirectiveRegex = DataDirectiveRegexPattern();
 
@@ -136,18 +142,27 @@ public static partial class EesPreprocessor
         var stringVars = new Dictionary<string, string>(ctx.StringVariables, StringComparer.OrdinalIgnoreCase);
         var rawLines = withIncludes.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
 
+        rawLines = WithEuropeanSeparators(rawLines);
+
         int conditionals = 0;
+        bool inBody = false, macro = false;
         foreach (var raw in rawLines)
         {
             string trimmed = raw.Trim();
+            if (HeaderRegex.IsMatch(trimmed)) inBody = true;
+            else if (inBody && Regex.IsMatch(trimmed, @"^END\b(?!\s*(IF|CASE))", RegexOptions.IgnoreCase)) inBody = false;
+            if (macro) { macro = !trimmed.StartsWith("$EndMacro", StringComparison.OrdinalIgnoreCase); continue; }
+            macro = RunMacroAfterRegex.Match(trimmed) is { Success: true } starts && starts.Groups[2].Value.Trim().Length == 0;
+            if (Regex.Match(trimmed, @"^\$([A-Za-z_]+)") is { Success: true } directive) Remark(directive.Groups[1].Value, result);
             if (Regex.IsMatch(trimmed, @"^\$IF(NOT)?\b", RegexOptions.IgnoreCase)) conditionals++;
             else if (Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase)) conditionals--;
             if (trimmed.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
                 unitSys.ApplyDirective(trimmed);
             else if (trimmed.StartsWith("$Complex", StringComparison.OrdinalIgnoreCase))
             {
-                if (!trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase))
-                    result.ComplexModeRequested = true;
+                string unit = ComplexUnitOf(trimmed)!;
+                if (unit.Length > 0) result.ComplexModeRequested = true;
+                if (!inBody) result.ComplexUnit = unit.Length > 0 ? unit : null;
             }
             else if (trimmed.StartsWith("$CheckUnits", StringComparison.OrdinalIgnoreCase))
                 result.CheckUnitsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
@@ -303,6 +318,7 @@ public static partial class EesPreprocessor
                 {
                     string names = inpMatch.Success ? inpMatch.Groups[1].Value : Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "");
                     result.RequestedInputs.AddRange(names.Split(new[] { ',', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+                    if (inpMatch.Success) result.InputPrompts.Add((names, inpMatch.Groups[2].Value.Trim() is { Length: > 0 } prompt ? prompt : $"Enter a value for {names}"));
                     if (impMatch.Success && subprogramDepth == 0) result.DataDirectives.Add(WithoutLineComments(trimmed));
                     outLines.Add("{ external input }");
                     continue;
@@ -346,15 +362,11 @@ public static partial class EesPreprocessor
                     }
                 }
 
-                if (result.ComplexModeRequested && emitLine.Contains('<') && !emitLine.Contains("<=") && !emitLine.Contains("<>"))
+                // The polar form of a complex number: 1.663<45deg, V<(-99deg), 3.6 < 0.98rad, and an angle with its unit in cis(56.31deg)
+                if (result.ComplexModeRequested && !Regex.IsMatch(trimmed, @"^(IF|ELSEIF|UNTIL)\b|\bIF\s*\(", RegexOptions.IgnoreCase))
                 {
-                    // EES polar complex literal: `1.663<45deg` or `1.663<(-99deg)` -> `1.663*CIS(45)`
-                    emitLine = Regex.Replace(emitLine,
-                        @"([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)\s*<\s*\(\s*([+\-]?[0-9]+(?:\.[0-9]+)?)\s*(?:deg|rad)?\s*\)",
-                        "$1*CIS($2)", RegexOptions.IgnoreCase);
-                    emitLine = Regex.Replace(emitLine,
-                        @"([0-9]+(?:\.[0-9]+)?(?:[eE][+\-]?[0-9]+)?)\s*<\s*([+\-]?[0-9]+(?:\.[0-9]+)?)\s*(?:deg|rad)?",
-                        "$1*CIS($2)", RegexOptions.IgnoreCase);
+                    if (emitLine.Contains('<')) emitLine = PolarRegex.Replace(emitLine, m => $"({m.Groups[1].Value}*{CisFor(m.Groups[3].Value)}({m.Groups[2].Value.Replace(" ", "")}))");
+                    emitLine = CisRegex.Replace(emitLine, m => $"{CisFor(m.Groups[2].Value)}({m.Groups[1].Value})");
                 }
                 outLines.Add(emitLine);
             }
@@ -369,6 +381,85 @@ public static partial class EesPreprocessor
             result.MacroAfterSource = string.Join("\n", macroLines);
         return result;
     }
+
+    private const string AngleNumber = @"[+\-]?\s*(?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?";
+    [GeneratedRegex(@"((?:\d+\.?\d*|\.\d+)(?:[eE][+\-]?\d+)?(?:\s*\[[^\]]*\])?|[A-Za-z][\w#]*(?:\[[^\]]*\])?)\s*<\s*(?![=>])(?:\(\s*(?=" + AngleNumber + @"\s*(?:deg|rad)?\s*\)))?(" + AngleNumber + @"|[A-Za-z][\w#]*)\s*?(deg\b|rad\b)?(?:(?<=\(\s*" + AngleNumber + @"\s*(?:deg|rad)?\s*)\s*\))?", RegexOptions.IgnoreCase)]
+    private static partial Regex PolarRegexPattern();
+    private static readonly Regex PolarRegex = PolarRegexPattern();
+    [GeneratedRegex(@"\bCIS\s*\(\s*(" + AngleNumber + @")\s*(deg|rad)\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex CisRegexPattern();
+    private static readonly Regex CisRegex = CisRegexPattern();
+    private static string CisFor(string unit) => unit.ToLowerInvariant() switch { "deg" => "CisDeg", "rad" => "CisRad", _ => "Cis" };
+
+    /// <summary>For a $Complex directive the letter of the imaginary unit, or nothing when it says Off; null for another line.</summary>
+    internal static string? ComplexUnitOf(string line)
+    {
+        string text = WithoutLineComments(line);
+        if (!Regex.IsMatch(text, @"^\$Complex\b", RegexOptions.IgnoreCase)) return null;
+        var words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Skip(1).ToList();
+        return words.Contains("Off", StringComparer.OrdinalIgnoreCase) ? "" : words.Contains("j", StringComparer.OrdinalIgnoreCase) ? "j" : "i";
+    }
+
+    /// <summary>Directives that are carried out, or that need nothing done because LibreSolvE always works that way.</summary>
+    private static readonly HashSet<string> KnownDirectives = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Allow", "Arrays", "Attributes", "AutoSetUnits", "AutoUnits", "Bookmark", "CheckUnits", "ClearLookup", "ClearParametric", "Common", "Complex", "Constant", "ConvertEESREFPROPUnits", "CopyToLookup",
+        "DefaultArraySize", "DiagramUpdate", "DoLast", "Else", "ElseIf", "EndDoLast", "EndIf", "EndMacro", "Export", "ExportPlot", "ExportText", "HideWindow", "If", "IfNot", "Import", "ImportText", "Include", "Input",
+        "IntegralAutoStep", "IntegralTable", "Keyboard", "Load", "Local", "MaxCalls", "OpenLookup", "Private", "Python", "Real", "Recompile", "Reference", "RunMacroAfter", "SaveLookup", "SaveTable", "SaveVarInfo",
+        "ShowWindow", "StopCrit", "StopCriteria", "SumRow", "Syntax", "TabStops", "Trace", "UnitSystem", "UpdateGuesses", "VarInfo", "Warnings", "Warning",
+        "Plot", "PropPlot", "Pde", "Pi", "Buckingham", "Bounds", "Guess", "Solver", "Ode", "Units", "Parametric"
+    };
+
+    private static void Remark(string directive, EesPreprocessResult result)
+    {
+        string? remark = directive.ToUpperInvariant() switch
+        {
+            "CONVERTEESREFPROPUNITS" => "$ConvertEESREFPROPUnits has no effect: LibreSolvE has fluid data of its own and does not use the REFPROP interface.",
+            _ => KnownDirectives.Contains(directive) ? null : $"LibreSolvE does not know the directive ${directive}; the line has no effect."
+        };
+        if (remark != null && !result.Remarks.Contains(remark)) result.Remarks.Add(remark);
+    }
+
+    /// <summary>
+    /// After $Keyboard EU a comma is the decimal separator and a semicolon separates the items of a list, until $Keyboard US. The lines are
+    /// turned into the other notation, except their texts and comments.
+    /// </summary>
+    private static string[] WithEuropeanSeparators(string[] lines)
+    {
+        bool european = false;
+        int braces = 0;
+        bool comment = false;
+        if (!lines.Any(l => KeyboardRegex.IsMatch(l))) return lines;
+        var result = new string[lines.Length];
+        for (int k = 0; k < lines.Length; k++)
+        {
+            string line = result[k] = lines[k];
+            if (braces == 0 && !comment && KeyboardRegex.Match(line) is { Success: true } keyboard) { european = keyboard.Groups[1].Value.Equals("EU", StringComparison.OrdinalIgnoreCase); continue; }
+            var text = new StringBuilder(line.Length);
+            bool quoted = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (comment) comment = c != '"';
+                else if (quoted) quoted = c != '\'';
+                else if (c == '{') braces++;
+                else if (c == '}') braces = Math.Max(0, braces - 1);
+                else if (braces > 0) { }
+                else if (c == '"') comment = true;
+                else if (c == '\'') quoted = true;
+                else if (c == '/' && i + 1 < line.Length && line[i + 1] == '/') { text.Append(line, i, line.Length - i); break; }
+                else if (european && c == ',' && i + 1 < line.Length && char.IsAsciiDigit(line[i + 1])) c = '.';
+                else if (european && c == ';') c = ',';
+                text.Append(c);
+            }
+            result[k] = text.ToString();
+        }
+        return result;
+    }
+
+    [GeneratedRegex(@"^\s*\$Keyboard\s+(US|EU)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex KeyboardRegexPattern();
+    private static readonly Regex KeyboardRegex = KeyboardRegexPattern();
 
     private static string SanitizeUnbalancedBraces(string text)
     {

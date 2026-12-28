@@ -58,6 +58,7 @@ public partial class ExpressionEvaluatorVisitor
     private CompiledExpression? BuildCall(FunctionCallNode f)
     {
         string name = f.FunctionName;
+        if (f is ComplexPartNode part) return new ComplexCall(this, part, part.Arguments.Select(Build).ToArray());
         if (SyntheticProcCalls.TryGetValue(name, out var output)) 
         {
             CompileAll(f.Arguments);
@@ -192,6 +193,11 @@ public partial class ExpressionEvaluatorVisitor
             for (int i = 0; i < args.Length; i++) values[i] = args[i].Value();
             return owner._functionRegistry.EvaluateFunction(name, values);
         }
+    }
+
+    private sealed class ComplexCall(ExpressionEvaluatorVisitor owner, ComplexPartNode part, CompiledExpression[] args) : CompiledExpression
+    {
+        public override double Value() => part.Value(Array.ConvertAll(args, a => a.Value()), owner._functionRegistry.UnitSystem);
     }
 
     private sealed class PropertyCall(ExpressionEvaluatorVisitor owner, FunctionCallNode call, string[] names, CompiledExpression[] args) : CompiledExpression

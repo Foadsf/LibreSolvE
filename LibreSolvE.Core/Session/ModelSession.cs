@@ -39,6 +39,9 @@ public sealed partial class ModelSession
     /// <summary>Saves a plot as a picture in a format that is not SVG. Returns false when it cannot.</summary>
     public Func<PlotData, string, bool>? SavePicture { get; set; }
     public CancellationToken Cancellation { get; set; }
+    /// <summary>Asks for the value of an $Input variable: its name, the prompt and the last answer; null when the user cancels.</summary>
+    public Func<string, string, string, string?>? AskValue { get; set; }
+    private readonly Dictionary<string, string> _answers = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Variables that a macro has set.</summary>
     public Dictionary<string, double> Numbers { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -116,7 +119,28 @@ public sealed partial class ModelSession
         options.DiagramValues ??= DiagramValues;
         if (Numbers.Count > 0) options.Overrides = Merged(options.Overrides, Numbers);
         if (Texts.Count > 0) options.TextOverrides = Merged(options.TextOverrides, Texts);
+        AskForInputs(options);
         return options;
+    }
+
+    /// <summary>$Input: a value that the user enters counts as an equation of the main program.</summary>
+    private void AskForInputs(LseRunOptions options)
+    {
+        if (AskValue == null || !Document.EquationsText.Contains("$Input", StringComparison.OrdinalIgnoreCase)) return;
+        foreach (var (name, prompt) in EesPreprocessor.Process(Document.EquationsText, new EesPreprocessContext { BaseDirectory = Folder }).InputPrompts)
+        {
+            if (options.Overrides?.ContainsKey(name) == true || options.TextOverrides?.ContainsKey(name) == true) continue;
+            string question = prompt;
+            while (true)
+            {
+                string answer = AskValue(name, question, _answers.GetValueOrDefault(name, "")) ?? throw new InvalidOperationException($"No value was entered for {name}.");
+                if (ModelScope.IsText(name)) options.TextOverrides = Merged(options.TextOverrides, new() { [name] = answer.Trim().Trim('\'') });
+                else if (double.TryParse(answer, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)) options.Overrides = Merged(options.Overrides, new() { [name] = value });
+                else { question = $"'{answer}' is not a number. {prompt}"; continue; }
+                _answers[name] = answer;
+                break;
+            }
+        }
     }
 
     private static Dictionary<string, T> Merged<T>(Dictionary<string, T>? first, Dictionary<string, T> then)

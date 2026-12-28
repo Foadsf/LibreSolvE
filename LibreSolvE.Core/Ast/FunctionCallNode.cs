@@ -28,6 +28,9 @@ public class FunctionCallNode : ExpressionNode
         Arguments = arguments ?? new List<ExpressionNode>();
     }
 
+    /// <summary>The same call with other arguments.</summary>
+    public virtual FunctionCallNode WithArguments(List<ExpressionNode> arguments) => new(FunctionName, arguments) { Line = Line };
+
     public override string ToString()
     {
         string args = string.Join(", ", Arguments.Select(arg => arg.ToString()));

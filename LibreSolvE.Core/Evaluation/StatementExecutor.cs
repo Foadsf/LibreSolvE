@@ -110,6 +110,50 @@ public partial class StatementExecutor
         _evaluator = caller.CreateSolvingEvaluator(variableStore, this);
     }
 
+    /// <summary>i or j when the main program calculates with complex numbers.</summary>
+    internal string? ComplexUnit { get; init; }
+    private ComplexMode? _complex;
+
+    /// <summary>
+    /// A value that a table or the user gives to X belongs to its real part, and $Real X says that X has no other. Newton's method cannot leave
+    /// the real axis by itself, so the imaginary parts start beside it.
+    /// </summary>
+    private void StartComplex()
+    {
+        var real = _directives.Select(d => d.Text.Trim()).Where(d => d.StartsWith("$Real", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(d => d[5..].Split([' ', ',', ';', '\t'], StringSplitOptions.RemoveEmptyEntries)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in _complex!.Names)
+        {
+            string re = ComplexMode.Part(name, false), im = ComplexMode.Part(name, true);
+            if (GivenToComplex.TryGetValue(name, out double given)) { _variableStore.SetVariable(re, given); real.Add(name); }
+            if (real.Contains(name) && !_variableStore.HasVariable(im)) _variableStore.SetVariable(im, 0);
+            if (!_solverSettings.HasGuessValue(re) && _solverSettings.HasGuessValue(name)) _solverSettings.SetGuessValue(re, _solverSettings.GetGuessValue(name));
+            if (!_solverSettings.HasGuessValue(im)) _solverSettings.SetGuessValue(im, 0.5);
+        }
+    }
+
+    /// <summary>Values that come from outside the equations, by the names of complex variables.</summary>
+    internal IReadOnlyDictionary<string, double> GivenToComplex { get; init; } = new Dictionary<string, double>();
+
+    private static Dictionary<string, string> WithUnitsOfOne(IEnumerable<KeyValuePair<string, string>> units)
+        => new(units, StringComparer.OrdinalIgnoreCase) { ["i"] = "-", ["j"] = "-" };
+
+    /// <summary>After solving, X holds the real part and tells the imaginary part in place of its unit.</summary>
+    internal void CombineComplex()
+    {
+        if (_complex == null) return;
+        foreach (string name in _complex.Names)
+        {
+            if (!_variableStore.TryGetVariable(ComplexMode.Part(name, false), out double re)) continue;
+            _variableStore.TryGetVariable(ComplexMode.Part(name, true), out double im);
+            _variableStore.SetSolvedVariable(name, re);
+            string? unit = _variableStore.GetUnit(name);
+            if (Math.Abs(im) <= 1e-12 * Math.Max(1, Math.Abs(re))) continue;
+            string text = FormattableString.Invariant($"{(im >= 0 ? "+" : "-")} {Math.Abs(im):G6}i  ({Math.Sqrt(re * re + im * im):G6}∠{Math.Atan2(im, re) * 180 / Math.PI:F2}°)");
+            _variableStore.SetUnit(name, string.IsNullOrWhiteSpace(unit) || unit == "-" ? text : $"{text} {unit}");
+        }
+    }
+
     public Dictionary<string, List<double>> GetIntegralTableData() => _integralTable;
 
     public double LookupIntegralValue(double tQuery, string varName)
@@ -174,6 +218,7 @@ public partial class StatementExecutor
         var flatStatements = new List<StatementNode>();
         ExpandStatements(fileNode.Statements, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), flatStatements);
         flatStatements = InlineSubprograms(flatStatements);
+        if (ComplexUnit != null) _complex = new ComplexMode(ComplexUnit, flatStatements);
 
         // 5. Attach inline NumberNode units (`T = 50 [C]`) to VariableStore
         foreach (var stmt in flatStatements)
@@ -187,6 +232,14 @@ public partial class StatementExecutor
             {
                 _variableStore.SetUnit(lv2.Name, rn2.UnitAnnotation);
             }
+        }
+
+        // The units are checked in the equations as they were written; what is solved are their real and imaginary parts.
+        var written = _complex == null ? null : flatStatements.OfType<EquationNode>().Where(e => e.LeftHandSide is not VariableNode v || !IsStringVarName(v.Name)).ToList();
+        if (_complex != null)
+        {
+            flatStatements = _complex.Split(flatStatements);
+            StartComplex();
         }
 
         // 6. Categorize flattened statements into string assigns, CALLs, Integral ODEs, and algebraic equations
@@ -248,13 +301,19 @@ public partial class StatementExecutor
 
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;
-        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(_allExpandedEquations), _variableStore.GetAllUnits(), _functionRegistry.UnitSystem);
+        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem);
         // Propagate inferred canonical units onto previously unannotated variables
         foreach (var kvp in LastUnitReport.InferredUnits)
         {
             if (string.IsNullOrWhiteSpace(_variableStore.GetUnit(kvp.Key)) && !string.IsNullOrWhiteSpace(kvp.Value))
                 _variableStore.SetUnit(kvp.Key, kvp.Value);
         }
+
+        if (_complex != null)
+            foreach (string name in _complex.Names)
+                if (_variableStore.GetUnit(name) is { Length: > 0 } unit)
+                    foreach (bool imaginary in new[] { false, true })
+                        if (string.IsNullOrWhiteSpace(_variableStore.GetUnit(ComplexMode.Part(name, imaginary)))) _variableStore.SetUnit(ComplexMode.Part(name, imaginary), unit);
 
         // 8. Expand PROCEDURE calls into one equation per output
         ExpandProcedureCalls();
@@ -676,10 +735,7 @@ public partial class StatementExecutor
                         catch (Exception caught) when (caught is not OperationCanceledException) { }
                     }
                 }
-                return new FunctionCallNode(
-                    fn.FunctionName,
-                    fn.Arguments.Select(a => SubstituteExpression(a, loopEnv)).ToList())
-                { Line = fn.Line };
+                return fn.WithArguments(fn.Arguments.Select(a => SubstituteExpression(a, loopEnv)).ToList());
             }
             default:
                 return expr;
@@ -923,92 +979,6 @@ public partial class StatementExecutor
         }
     }
 
-    private static bool TrySplitComplexSubprogramEquation(
-        EquationNode eq,
-        Dictionary<string, ExpressionNode> rename,
-        int line,
-        out List<EquationNode> splitEqs)
-    {
-        splitEqs = new List<EquationNode>();
-        if (!TryBuildComplexParts(eq.LeftHandSide, rename, line, out var lRe, out var lIm)) return false;
-        if (!TryBuildComplexParts(eq.RightHandSide, rename, line, out var rRe, out var rIm)) return false;
-        splitEqs.Add(new EquationNode(lRe, rRe) { Line = line });
-        splitEqs.Add(new EquationNode(lIm, rIm) { Line = line });
-        return true;
-    }
-
-    private static bool TryBuildComplexParts(
-        ExpressionNode expr,
-        Dictionary<string, ExpressionNode> rename,
-        int line,
-        out ExpressionNode re,
-        out ExpressionNode im)
-    {
-        re = new NumberNode(0); im = new NumberNode(0);
-        switch (expr)
-        {
-            case NumberNode n:
-                re = n; im = new NumberNode(0) { Line = line }; return true;
-            case VariableNode v:
-            {
-                if (rename.TryGetValue(v.Name + "_r", out var vr) && rename.TryGetValue(v.Name + "_i", out var vi))
-                {
-                    re = vr; im = vi; return true;
-                }
-                if (rename.TryGetValue(v.Name, out var exact))
-                {
-                    re = exact; im = new NumberNode(0) { Line = line }; return true;
-                }
-                return false;
-            }
-            case BinaryOperationNode b:
-            {
-                if (!TryBuildComplexParts(b.Left, rename, line, out var ar, out var ai)) return false;
-                if (b.Operator == BinaryOperator.Power && b.Right is NumberNode pNum && Math.Abs(pNum.Value - 2.0) < 1e-12)
-                {
-                    // (a + bi)^2 = (a^2 - b^2) + (2*a*b)i
-                    re = new BinaryOperationNode(
-                        new BinaryOperationNode(ar, BinaryOperator.Power, new NumberNode(2) { Line = line }) { Line = line },
-                        BinaryOperator.Subtract,
-                        new BinaryOperationNode(ai, BinaryOperator.Power, new NumberNode(2) { Line = line }) { Line = line }) { Line = line };
-                    im = new BinaryOperationNode(
-                        new BinaryOperationNode(new NumberNode(2) { Line = line }, BinaryOperator.Multiply, ar) { Line = line },
-                        BinaryOperator.Multiply, ai) { Line = line };
-                    return true;
-                }
-                if (!TryBuildComplexParts(b.Right, rename, line, out var br, out var bi)) return false;
-                if (b.Operator == BinaryOperator.Add)
-                {
-                    re = new BinaryOperationNode(ar, BinaryOperator.Add, br) { Line = line };
-                    im = new BinaryOperationNode(ai, BinaryOperator.Add, bi) { Line = line };
-                    return true;
-                }
-                if (b.Operator == BinaryOperator.Subtract)
-                {
-                    re = new BinaryOperationNode(ar, BinaryOperator.Subtract, br) { Line = line };
-                    im = new BinaryOperationNode(ai, BinaryOperator.Subtract, bi) { Line = line };
-                    return true;
-                }
-                if (b.Operator == BinaryOperator.Multiply)
-                {
-                    re = new BinaryOperationNode(
-                        new BinaryOperationNode(ar, BinaryOperator.Multiply, br) { Line = line },
-                        BinaryOperator.Subtract,
-                        new BinaryOperationNode(ai, BinaryOperator.Multiply, bi) { Line = line }) { Line = line };
-                    im = new BinaryOperationNode(
-                        new BinaryOperationNode(ar, BinaryOperator.Multiply, bi) { Line = line },
-                        BinaryOperator.Add,
-                        new BinaryOperationNode(ai, BinaryOperator.Multiply, br) { Line = line }) { Line = line };
-                    return true;
-                }
-                return false;
-            }
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>Solves equations with one unknown that do not involve the ODE states, e.g. c_p = c_v + R with c_p and R known.</summary>
     /// <summary>
     /// Takes out the equations that read the integral table with IntegralValue, and those that build on them: they can only be solved
     /// once the integration is done. An integrand that itself needs one keeps them all in place.
@@ -1540,7 +1510,7 @@ public partial class StatementExecutor
     {
         ExpressionNode Go(ExpressionNode n) => n switch
         {
-            FunctionCallNode f => map(f) ?? new FunctionCallNode(f.FunctionName, f.Arguments.Select(Go).ToList()) { Line = f.Line },
+            FunctionCallNode f => map(f) ?? f.WithArguments(f.Arguments.Select(Go).ToList()),
             BinaryOperationNode b => new BinaryOperationNode(Go(b.Left), b.Operator, Go(b.Right)) { Line = b.Line },
             UnaryOperationNode u => new UnaryOperationNode(u.Operator, Go(u.Operand)) { Line = u.Line },
             NamedArgNode na => new NamedArgNode(na.Name, Go(na.Value)) { Line = na.Line },

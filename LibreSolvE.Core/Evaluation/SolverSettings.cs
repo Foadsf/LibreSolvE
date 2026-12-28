@@ -66,6 +66,9 @@ public class SolverSettings
     public double GetGuessValue(string variableName, double defaultValue = 1.0)
         => _variableSettings.TryGetValue(variableName, out var s) && s.HasGuessValue ? s.GuessValue : defaultValue;
 
+    /// <summary>Records the iterations of the main program; not copied, so that functions and subprograms leave no trace.</summary>
+    internal SolverTrace? Trace { get; set; }
+
     /// <summary>Stops a running solve; the result then reports that it was cancelled.</summary>
     public System.Threading.CancellationToken Cancellation { get; set; }
 

@@ -95,7 +95,7 @@ public partial class MainWindowViewModel
             return;
         }
         var settings = BuildActiveSolverSettings();
-        WithSession("Solving", session => session.Solve(), res => { ShowSolution(res, settings); afterwards?.Invoke(); });
+        WithSession("Solving", session => session.Solve(), res => { ShowSolution(res, settings); if (afterwards != null) afterwards(); else ShowRequestedWindow(res); });
     }
 
     private void CheckUnits() => Solve(() =>
@@ -190,6 +190,7 @@ public partial class MainWindowViewModel
         _lastSweepPlot = (result, yColumn);
         RebuildPlots(_lastResult, _lastSweepPlot);
         KpiSummary = StatusText = $"{title}: {result.ConvergedRuns} of {result.TotalRuns} runs solved";
+        ShowRequestedWindow(result.Runs.LastOrDefault(r => r is { Succeeded: true }));
     }
 
     private void RunOptimize()

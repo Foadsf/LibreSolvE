@@ -117,6 +117,10 @@ public sealed class PreparedLseModel
     internal Dictionary<string, double> GivenNumbers { get; init; } = new();
     internal Dictionary<string, string> GivenTexts { get; init; } = new();
     internal IReadOnlyList<string> DataDirectives { get; init; } = Array.Empty<string>();
+    /// <summary>i or j with $Complex On.</summary>
+    internal string? ComplexUnit { get; init; }
+    /// <summary>What reading the text gave rise to say.</summary>
+    internal IReadOnlyList<string> Remarks { get; init; } = Array.Empty<string>();
     internal string? MacroAfter { get; init; }
     internal bool MacroAfterEveryRun { get; init; }
     internal UnitSystemConfig? InitialUnitSystem { get; init; }
@@ -361,7 +365,9 @@ public static partial class LseEngine
                 BaseDirectory = options.BaseDirectory,
                 ModelPath = options.ModelPath,
                 SourceEesDocument = options.SourceEesDocument,
-                DiagramInputs = options.DiagramInputs
+                DiagramInputs = options.DiagramInputs,
+                ComplexUnit = pp.ComplexUnit,
+                GivenToComplex = givenNumbers
             };
             if (options.DiagramInputs != null)
             {
@@ -372,42 +378,22 @@ public static partial class LseEngine
             UserlibLoader.LoadInto(execAst, expandedSource, options.BaseDirectory, activeLookupTables, ParseToAst);
             executor.LookupTables = activeLookupTables;
 
-            bool solved;
-            bool ok;
-            if (pp.ComplexModeRequested && !execAst.Statements.Any(s => s is DuplicateNode or CallStatementNode))
-            {
-                var eqs = execAst.Statements.OfType<EquationNode>().ToList();
-                // Apply any $UnitSystem directives first
-                foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
-                    if (dir.Text.TrimStart().StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
-                        registry.UnitSystem.ApplyDirective(dir.Text);
-                solved = ComplexEquationSolver.TrySolveComplexSystem(eqs, store, registry.UnitSystem, settings, out _, out string? cErr);
-                ok = solved;
-                if (!solved && !string.IsNullOrEmpty(cErr))
-                    result.FailureMessage = cErr;
-                result.SolveReport = new SolveReport
-                {
-                    Converged = solved,
-                    TotalEquations = eqs.Count,
-                    TotalUnknowns = eqs.Count,
-                    DiagnosticsMessage = cErr
-                };
-            }
-            else
-            {
-                executor.Execute(execAst, superset.PlotCommands);
-                solved = executor.SolveRemainingAlgebraicEquations();
-                ok = solved && !executor.HasErrors;
-            }
+            if (SolverTrace.From(pp.DataDirectives, settings) is { } trace) settings.Trace = trace;
+            executor.Execute(execAst, superset.PlotCommands);
+            bool solved = executor.SolveRemainingAlgebraicEquations();
+            bool ok = solved && !executor.HasErrors;
+            settings.Trace?.WriteTo(activeLookupTables);
+            if (ok) executor.CombineComplex();
 
             // Execute post-solve $DoLast ... $EndDoLast block if present and primary solve converged
             if (ok && !string.IsNullOrWhiteSpace(pp.DoLastSource))
             {
                 var doLastAst = ParseToAst(pp.DoLastSource);
-                var doLastExec = new StatementExecutor(store, registry, settings);
+                var doLastExec = new StatementExecutor(store, registry, settings) { ComplexUnit = pp.ComplexUnit };
                 if (options.LookupTables != null) doLastExec.LookupTables = options.LookupTables;
                 doLastExec.Execute(doLastAst, null);
                 doLastExec.SolveRemainingAlgebraicEquations();
+                doLastExec.CombineComplex();
             }
 
             if (ok) Session.InputDirectives.CopyToLookups(pp.DataDirectives, store, activeLookupTables, options.BaseDirectory);
@@ -440,7 +426,7 @@ public static partial class LseEngine
             result.Store = store;
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, options.DiagramInputs, execAst, store)).ToList();
-            if (ok) result.Notes = NotesOf(executor, store);
+            if (ok) result.Notes = pp.Remarks.Concat(NotesOf(executor, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
@@ -566,6 +552,8 @@ public static partial class LseEngine
             GivenNumbers = givenNumbers,
             GivenTexts = givenTexts,
             DataDirectives = pp.DataDirectives,
+            ComplexUnit = pp.ComplexUnit,
+            Remarks = pp.Remarks,
             MacroAfter = pp.MacroAfterSource,
             MacroAfterEveryRun = pp.MacroAfterEveryRun,
             InitialUnitSystem = options.InitialUnitSystem,
@@ -625,7 +613,8 @@ public static partial class LseEngine
                     if (!store.HasStringVariable(kvp.Key))
                         store.SetStringVariable(kvp.Key, kvp.Value);
 
-            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, ModelPath = model.ModelPath, SourceEesDocument = model.SourceEesDocument, DiagramInputs = model.DiagramInputs, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>() };
+            var executor = new StatementExecutor(store, registry, settings) { BaseDirectory = model.BaseDirectory, ModelPath = model.ModelPath, SourceEesDocument = model.SourceEesDocument, DiagramInputs = model.DiagramInputs, InTableRun = inTableRun, PreviousTableIntegrals = previousTableIntegrals ?? Array.Empty<StatementExecutor.TableIntegral>(),
+                ComplexUnit = model.ComplexUnit, GivenToComplex = model.ComplexUnit == null || overrides == null ? model.GivenNumbers : new Dictionary<string, double>(model.GivenNumbers.Where(g => !overrides.ContainsKey(g.Key)).Concat(overrides), StringComparer.OrdinalIgnoreCase) };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
             if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
 
@@ -633,13 +622,15 @@ public static partial class LseEngine
             if (inTableRun && executor.LastUnitReport != null) model.TableUnitCheck ??= Tuple.Create(executor.ExpandedEquationCount, executor.LastUnitReport);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
+            if (ok) executor.CombineComplex();
 
             if (ok && model.DoLastAst != null)
             {
-                var doLastExec = new StatementExecutor(store, registry, settings);
+                var doLastExec = new StatementExecutor(store, registry, settings) { ComplexUnit = model.ComplexUnit };
                 if (model.LookupTables != null) doLastExec.LookupTables = model.LookupTables;
                 doLastExec.Execute(model.DoLastAst, null);
                 doLastExec.SolveRemainingAlgebraicEquations();
+                doLastExec.CombineComplex();
             }
 
             if (model.AutoUnits && ok && model.AutoDisplayUnits != null)
@@ -650,7 +641,7 @@ public static partial class LseEngine
             if (ok && inTableRun) result.TableIntegrals = executor.CompletedTableIntegrals();
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(model.SourceEesDocument, model.DiagramInputs, model.ExecAst, store)).ToList();
-            if (ok && !(inTableRun && store.GetVariable("TableRun#") > 1)) result.Notes = NotesOf(executor, store);
+            if (ok && !(inTableRun && store.GetVariable("TableRun#") > 1)) result.Notes = model.Remarks.Concat(NotesOf(executor, store)).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;

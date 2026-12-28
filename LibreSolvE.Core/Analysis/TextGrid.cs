@@ -30,7 +30,10 @@ public static class TextGrid
         var sb = new StringBuilder();
         foreach (string note in t.Notes) sb.AppendLine("! " + note);
         if (t.Notes.Count > 0) sb.AppendLine();
-        sb.Append(Format(t.Columns, t.Rows.Count, (r, c) => t.Rows[r].TryGetValue(t.Columns[c], out double v) ? Number(v) : t.Text.GetValueOrDefault((r, t.Columns[c]), "")));
+        bool sum = t.Runs.LastOrDefault(r => r is { Succeeded: true }) is { } solved && Session.DisplayDirectives.Of(solved).SumRow;
+        string Cell(int r, int c) => t.Rows[r].TryGetValue(t.Columns[c], out double v) ? Number(v) : t.Text.GetValueOrDefault((r, t.Columns[c]), "");
+        string Sum(int c) => t.Rows.Any(r => r.ContainsKey(t.Columns[c])) ? Number(t.Rows.Sum(r => r.TryGetValue(t.Columns[c], out double v) && double.IsFinite(v) ? v : 0)) : "";
+        sb.Append(Format(t.Columns, t.Rows.Count + (sum ? 1 : 0), (r, c) => r < t.Rows.Count ? Cell(r, c) : Sum(c), r => r < t.Rows.Count ? (r + 1).ToString() : "Sum"));
         foreach (var (run, why) in t.Failures) sb.AppendLine($"\nRun {run + 1}: {why}");
         return sb.ToString();
     }

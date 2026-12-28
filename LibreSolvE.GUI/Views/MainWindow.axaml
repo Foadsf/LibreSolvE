@@ -59,10 +59,12 @@
                     <MenuItem Header="Zoom _In" InputGesture="Ctrl+OemPlus" Command="{Binding ZoomInCommand}" />
                     <MenuItem Header="Zoom _Out" InputGesture="Ctrl+OemMinus" Command="{Binding ZoomOutCommand}" />
                 </MenuItem>
-                <MenuItem Header="_Search">
+                <MenuItem Header="_Search" SubmenuOpened="OnSearchMenuOpened">
                     <MenuItem Header="_Find..." InputGesture="Ctrl+F" Click="OnFindMenu" />
                     <MenuItem Header="Find _Next" InputGesture="F12" Click="OnFindNext" />
                     <MenuItem Header="_Replace..." InputGesture="Ctrl+R" Click="OnFindMenu" />
+                    <Separator />
+                    <MenuItem x:Name="BookmarksMenu" Header="_Bookmarks" />
                 </MenuItem>
                 <MenuItem Header="_Options">
                     <MenuItem Header="_Variable Info" InputGesture="F9" Command="{Binding ShowVariableInfoWindowCommand}" />

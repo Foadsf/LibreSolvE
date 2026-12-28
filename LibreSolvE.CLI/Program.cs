@@ -206,6 +206,17 @@ internal static class Program
             AnsiConsole.MarkupLine($"[cyan]Note:[/] Loaded native binary EES file (`{loadedDoc.VersionTag}`, {loadedDoc.Variables.Count} variable info record(s){(loadedDoc.WasRtfEncoded ? ", RTF decoded" : "")}).");
         else if (inputFile.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) && !quiet && !jsonOut)
             AnsiConsole.MarkupLine("[yellow]Note:[/] Converted EngineeringSuite `.ris` input canonically to EES syntax.");
+        // $Input asks at the terminal; without one the values come from --set.
+        if (!Console.IsInputRedirected && !quiet && !jsonOut && loadedDoc.EquationsText.Contains("$Input", StringComparison.OrdinalIgnoreCase))
+            foreach (var (name, prompt) in EesPreprocessor.Process(loadedDoc.EquationsText, new EesPreprocessContext { BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(inputFile)) }).InputPrompts)
+                while (!overrides.ContainsKey(name))
+                {
+                    Console.Error.Write($"{prompt} ({name}): ");
+                    if (Console.ReadLine() is not { } answer) return 1;
+                    if (name.EndsWith('$')) overrides[name] = $"'{answer.Trim().Trim('\'')}'";
+                    else if (double.TryParse(answer, NumberStyles.Float, CultureInfo.InvariantCulture, out double entered)) overrides[name] = entered.ToString("G17", CultureInfo.InvariantCulture);
+                    else Console.Error.WriteLine($"'{answer}' is not a number.");
+                }
         if (solveTable)
         {
             if (overrides.Count > 0) loadedDoc.EquationsText = ApplyVariableOverrides(loadedDoc.EquationsText, overrides);

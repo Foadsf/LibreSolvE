@@ -70,7 +70,7 @@ public partial class MainWindowViewModel
         InBackground(what, (doc, path, options) =>
         {
             if (session == null)
-                session = new ModelSession(doc, path, options) { Clipboard = clipboard, SavePicture = SavePicture, Ask = AskFromBackground };
+                session = new ModelSession(doc, path, options) { Clipboard = clipboard, SavePicture = SavePicture, Ask = AskFromBackground, AskValue = AskValueFromBackground };
             else session.Refresh(doc, options);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
@@ -97,6 +97,64 @@ public partial class MainWindowViewModel
 
     private int AskFromBackground(IReadOnlyList<string> buttons, string question)
         => 1 + Dispatcher.UIThread.InvokeAsync(() => AskAsync("Macro", question, buttons.ToArray())).GetAwaiter().GetResult();
+
+    private string? AskValueFromBackground(string name, string prompt, string last)
+        => Dispatcher.UIThread.InvokeAsync(() => AskValueAsync(name, prompt, last)).GetAwaiter().GetResult();
+
+    /// <summary>The dialog of $Input.</summary>
+    private async Task<string?> AskValueAsync(string name, string prompt, string last)
+    {
+        string? answer = null;
+        var dialog = new Window { Title = "Input", SizeToContent = SizeToContent.WidthAndHeight, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false };
+        var box = new TextBox { Text = last, MinWidth = 220 };
+        Avalonia.Automation.AutomationProperties.SetName(box, prompt);
+        var ok = new Button { Content = "OK", IsDefault = true };
+        var cancel = new Button { Content = "Cancel", IsCancel = true };
+        ok.Click += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text)) { box.Focus(); return; } answer = box.Text; dialog.Close(); };
+        cancel.Click += (_, _) => dialog.Close();
+        dialog.Content = new StackPanel
+        {
+            Margin = new Thickness(20), Spacing = 14,
+            Children =
+            {
+                new TextBlock { Text = prompt, MaxWidth = 420, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = name + " =", VerticalAlignment = VerticalAlignment.Center }, box } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { ok, cancel } }
+            }
+        };
+        dialog.Opened += (_, _) => { box.Focus(); box.SelectAll(); };
+        await dialog.ShowDialog(_window!);
+        return answer;
+    }
+
+    /// <summary>$ShowWindow brings a window to the front after a calculation.</summary>
+    private void ShowRequestedWindow(LseExecutionResult? result)
+    {
+        if (result is not { Succeeded: true }) return;
+        var display = DisplayDirectives.Of(result);
+        switch (display.Window)
+        {
+            case "Equations": (_window as Views.MainWindow)?.FocusEquations(); break;
+            case "Formatted": ShowFormattedWindowCommand.Execute(null); break;
+            case "Solution" or "Warnings": ShowSolutionWindowCommand.Execute(null); break;
+            case "Arrays": ShowArraysWindowCommand.Execute(null); break;
+            case "Residuals": ShowBlocksResidualsWindowCommand.Execute(null); break;
+            case "Integral": ShowIntegralWindowCommand.Execute(null); break;
+            case "Plot": ShowPlotsWindowCommand.Execute(null); break;
+            case "Diagram":
+                if (_session?.Document.Diagram is { } diagram && display.IndexIn(diagram.Windows.Select(w => w.Name).ToList()) is >= 0 and var window) SelectedDiagramWindow = window;
+                ShowDiagramWindowCommand.Execute(null);
+                break;
+            case "Parametric":
+                if (display.IndexIn(ParametricTableNames) is >= 0 and var table && ParametricTableNames[table] != SelectedParametricTable) SelectedParametricTable = ParametricTableNames[table];
+                ShowParametricWindowCommand.Execute(null);
+                break;
+            case "Lookup":
+                if (display.IndexIn(LookupTableNames) is >= 0 and var lookup) SelectedLookupTableName = LookupTableNames[lookup];
+                ShowLookupWindowCommand.Execute(null);
+                break;
+        }
+    }
 
     // ----- Printing -----
 

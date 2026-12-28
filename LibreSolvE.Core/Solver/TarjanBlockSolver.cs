@@ -304,6 +304,7 @@ public sealed class TarjanBlockSolver
             {
                 double x = ClampToBounds(varName, val);
                 _store.SetSolvedVariable(varName, x);
+                _settings.Trace?.Record([varName], _ => x, _store);
                 double res = Math.Abs(x - val);
                 return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, 0, res < 1e-6);
             }
@@ -319,6 +320,7 @@ public sealed class TarjanBlockSolver
             {
                 double x = ClampToBounds(varName, val);
                 _store.SetSolvedVariable(varName, x);
+                _settings.Trace?.Record([varName], _ => x, _store);
                 double res = Math.Abs(x - val);
                 return new BlockDiagnostic(blockIdx, 1, new[] { varName }, new[] { eq.Line }, "Direct", 1, res, 0, res < 1e-6);
             }
@@ -340,6 +342,7 @@ public sealed class TarjanBlockSolver
             for (int iter = 0; iter < 60; iter++)
             {
                 totalIter++;
+                _settings.Trace?.Record([varName], _ => x, _store);
                 double fx = EvalScalarAt(eq, varName, x);
                 if (!double.IsFinite(fx)) break;
                 double afx = Math.Abs(fx);
@@ -514,6 +517,7 @@ public sealed class TarjanBlockSolver
         {
             if (sw.Elapsed.TotalMilliseconds > maxMs) break;
             iterUsed = iter + 1;
+            _settings.Trace?.Record(blockVars, j => x[j], _store);
             var f = EvalResidualVector(blockEqs, blockVars, x);
             double infNorm = MaxAbs(f);
             double l2Sq = f.DotProduct(f);

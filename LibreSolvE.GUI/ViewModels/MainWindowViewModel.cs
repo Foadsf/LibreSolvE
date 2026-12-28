@@ -917,11 +917,12 @@ public partial class MainWindowViewModel : ViewModelBase
             }
         }
         HasNoBlocks = BlockRows.Count == 0;
-        RemarksText = string.Join("\n", res.Succeeded ? res.Remarks : Array.Empty<string>());
+        var display = LibreSolvE.Core.Session.DisplayDirectives.Of(res);
+        RemarksText = string.Join("\n", res.Succeeded && !display.Hidden.Contains("Warnings") ? res.Remarks : Array.Empty<string>());
 
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
-        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null);
+        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false);
         IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
         RebuildPlots(res, null);
 
