@@ -751,21 +751,24 @@ internal sealed partial class WorkbenchWindow : Window
     private static void Ask(string title, (string Label, string Value)[] fields, Action<string[]> accept)
     {
         int labels = fields.Max(f => f.Label.Length) + 4;
-        var dialog = new Dialog(title, 76, fields.Length + 6);
-        var inputs = fields.Select((f, i) => new TextField(f.Value) { X = labels, Y = i + 1, Width = Dim.Fill(2) }).ToArray();
-        for (int i = 0; i < fields.Length; i++) dialog.Add(new Label(fields[i].Label + ":") { X = 2, Y = i + 1 }, inputs[i]);
-        string[]? answer = null;
-        var ok = new Button("OK", true);
-        ok.Clicked += () => { answer = inputs.Select(f => f.Text.ToString()!.Trim()).ToArray(); Application.RequestStop(); };
-        var cancel = new Button("Cancel");
-        cancel.Clicked += () => Application.RequestStop();
-        dialog.AddButton(ok);
-        dialog.AddButton(cancel);
+        string[] values = fields.Select(f => f.Value).ToArray();
         while (true)
         {
-            answer = null;
+            // A dialog can run only once, so asking again after a wrong entry needs a new one.
+            var dialog = new Dialog(title, 76, fields.Length + 6);
+            var inputs = values.Select((v, i) => new TextField(v) { X = labels, Y = i + 1, Width = Dim.Fill(2) }).ToArray();
+            for (int i = 0; i < fields.Length; i++) dialog.Add(new Label(fields[i].Label + ":") { X = 2, Y = i + 1 }, inputs[i]);
+            foreach (var input in inputs) input.Enter += _ => input.SelectAll(); // typing replaces what is there
+            string[]? answer = null;
+            var ok = new Button("OK", true);
+            ok.Clicked += () => { answer = inputs.Select(f => f.Text.ToString()!.Trim()).ToArray(); Application.RequestStop(); };
+            var cancel = new Button("Cancel");
+            cancel.Clicked += () => Application.RequestStop();
+            dialog.AddButton(ok);
+            dialog.AddButton(cancel);
             Application.Run(dialog);
             if (answer == null) return;
+            values = answer;
             try { accept(answer); return; }
             catch (FormatException ex) { MessageBox.ErrorQuery(title, Wrap(ex.Message, 60), "OK"); }
         }

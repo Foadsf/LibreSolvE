@@ -8,6 +8,10 @@ namespace LibreSolvE.Conformance;
 public class EesFunctionTests
 {
     [Fact]
+    public void The_variables_of_an_unsolved_model_are_known()
+        => Assert.Equal(new[] { "cp", "m", "Q" }, LseEngine.Run("cp=4.18\nQ=m*cp*10").VariableNames);
+
+    [Fact]
     public void Uncertainties_can_be_used_in_equations()
     {
         const string model = "x=3\nz=2\ny=x^2*z\nU=UncertaintyOf(y)\nUx=UncertaintyOf(x)\nq=y+1\nUq=UncertaintyOf(q)\n$IF Uncertainty\nPD=Uncert.ParDif(y,x)\nPC=Uncert.Percent(y,x)\n$ENDIF";

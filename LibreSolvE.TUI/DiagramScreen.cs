@@ -21,7 +21,16 @@ internal sealed partial class WorkbenchWindow
 
     private void ShowDiagram(int window)
     {
-        if (_doc.Diagram is not { } diagram) { Banner("This model has no Diagram window."); return; }
+        bool editing = false;
+        if (_doc.Diagram == null)
+        {
+            if (MessageBox.Query("Diagram", "This model has no Diagram window.\nStart one?", "Start", "Cancel") != 0) return;
+            _doc.EquationsText = Source;
+            _doc.StartDiagram();
+            editing = true;
+        }
+        var diagram = _doc.Diagram!;
+        DiagramItem? selected = null;
         diagram.IsShown = true; // EES reads the controls only while the window is open
 
         var screen = new Window("") { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
@@ -42,7 +51,7 @@ internal sealed partial class WorkbenchWindow
         {
             var values = frame ?? DiagramValues.Of(_doc, _lastResult is { Succeeded: true } solved ? solved.Store : null);
             var plots = _session?.Plots.Select(p => p.Data).ToList() ?? _doc.CurrentPlots(_lastResult, null);
-            return DiagramScene.Build(diagram, window, values, n => n >= 1 && n <= plots.Count ? plots[n - 1] : null);
+            return DiagramScene.Build(diagram, window, values, n => n >= 1 && n <= plots.Count ? plots[n - 1] : null, showHidden: editing);
         }
 
         Label? drawing = null;
@@ -66,13 +75,104 @@ internal sealed partial class WorkbenchWindow
             scroll.ContentSize = new Size(size.Columns, size.Rows);
             scroll.Add(drawing = new Label(Picture(scene)) { X = 0, Y = 0, Width = size.Columns, Height = size.Rows, AutoSize = false, CanFocus = false });
             double toX = size.Columns / scene.Width, toY = size.Rows / scene.Height;
-            foreach (var c in scene.Controls.OrderBy(c => Math.Round(c.Rect.Top / 12)).ThenBy(c => c.Rect.Left)) Place(c, toX, toY);
+            foreach (var c in scene.Controls.OrderBy(c => Math.Round(c.Rect.Top / 12)).ThenBy(c => c.Rect.Left))
+                if (!editing) Place(c, toX, toY);
+                else
+                {
+                    string shown = c.Kind switch { ControlKind.CheckBox => "[ ] " + c.Text, ControlKind.List => c.Item!.Choices[c.Item.Choice] + " ▾", ControlKind.RadioGroup => c.Text + " (•) " + string.Join(" ( ) ", c.Item!.Choices), ControlKind.Entry or ControlKind.Slider => c.Text.PadRight(6), _ => "[ " + PlotMarkup.Plain(c.Text) + " ]" };
+                    scroll.Add(new Label(shown) { X = (int)Math.Round(c.Rect.Left * toX), Y = Row(c, toY), CanFocus = false, ColorScheme = BannerScheme });
+                }
+            if (editing)
+            {
+                drawing.MouseClick += e => { Select(ItemAt((e.MouseEvent.X + 0.5) / toX, (e.MouseEvent.Y + 0.5) / toY)); e.Handled = true; };
+                Mark(toX, toY);
+            }
             scroll.ContentOffset = at;
             var controls = scroll.Subviews[0].Subviews;
             if (focus > 0 && focus < controls.Count) controls[focus].SetFocus(); else controls.FirstOrDefault(v => v.CanFocus)?.SetFocus();
-            foot.Text = diagram.Windows.Count > 1 ? " Tab next  F2 Solve  F3 Animate  Ctrl+W windows  Esc close" : " Tab next  F2 Solve  F3 Animate  Esc close";
+            foot.Text = editing ? $" EDIT {(selected == null ? "" : Describe(selected) + "  ")}Tab next  Arrows move  Shift+Arrows size  Enter change  Ins add  Del remove  F4 done"
+                : $" Tab next  F2 Solve  F3 Animate  F4 Edit  {(diagram.Windows.Count > 1 ? "Ctrl+W windows  " : "")}Esc close";
             filling = false;
             screen.SetNeedsDisplay();
+        }
+
+        List<DiagramItem> Items() => diagram.Items.Where(i => i.Window == window).OrderBy(i => Math.Round(i.Rect.Top / 12)).ThenBy(i => i.Rect.Left).ToList();
+
+        // The smallest item there, so that one on top of a box or picture can be reached.
+        DiagramItem? ItemAt(double x, double y) => Items().Where(i => x >= i.Rect.Left - 4 && x <= i.Rect.Left + i.Rect.Width + 4 && y >= i.Rect.Top - 8 && y <= i.Rect.Top + i.Rect.Height + 8).MinBy(i => i.Rect.Width * i.Rect.Height);
+
+        void Select(DiagramItem? item)
+        {
+            selected = item;
+            Application.MainLoop.Invoke(Draw);
+        }
+
+        // The corners of the selected item.
+        void Mark(double toX, double toY)
+        {
+            if (selected == null) return;
+            var r = selected.Rect;
+            int x = Math.Max(0, (int)(r.Left * toX) - 1), y = Math.Max(0, (int)(r.Top * toY)), x2 = Math.Max(x + 1, (int)Math.Ceiling((r.Left + r.Width) * toX)), y2 = Math.Max(y + 1, (int)Math.Ceiling((r.Top + r.Height) * toY));
+            bool sized = r.Width >= 4 && r.Height >= 4; // others are as large as their text
+            foreach (var (text, at, line) in !sized ? new[] { ("►", Math.Max(0, (int)Math.Round(r.Left * toX) - 1), (int)(r.Top * toY + 0.5)) } : new[] { ("┌", x, y), ("┐", x2, y), ("└", x, y2), ("┘", x2, y2) }) scroll.Add(new Label(text) { X = at, Y = line, CanFocus = false, ColorScheme = BannerScheme });
+            int up = -scroll.ContentOffset.Y, left = -scroll.ContentOffset.X, high = scroll.Bounds.Height - 2, wide = scroll.Bounds.Width - 2;
+            if (y < up || y2 > up + high) up = Math.Max(0, y - high / 3);
+            if (x < left || x2 > left + wide) left = Math.Max(0, x - 2);
+            scroll.ContentOffset = new Point(-left, -up);
+        }
+
+        bool EditKey(Key key)
+        {
+            var items = Items();
+            int now = selected == null ? -1 : items.IndexOf(selected);
+            var scene = Scene(null);
+            // One place of the terminal at a time.
+            double dx = scene.Width / size.Columns, dy = scene.Height / size.Rows;
+            void Move(double x, double y, double w, double h)
+            {
+                if (selected == null) return;
+                var r = selected.Rect;
+                Change(() => diagram.Move(selected, new DiagramRect(Math.Max(0, r.Left + x), Math.Max(0, r.Top + y), w == 0 ? r.Width : Math.Max(4, r.Width + w), h == 0 ? r.Height : Math.Max(4, r.Height + h))));
+            }
+            switch (key)
+            {
+                case Key.Tab: if (items.Count > 0) Select(items[(now + 1) % items.Count]); break;
+                case Key.BackTab or Key.BackTab | Key.ShiftMask: if (items.Count > 0) Select(items[(Math.Max(now, 0) + items.Count - 1) % items.Count]); break;
+                case Key.CursorLeft: Move(-dx, 0, 0, 0); break;
+                case Key.CursorRight: Move(dx, 0, 0, 0); break;
+                case Key.CursorUp: Move(0, -dy, 0, 0); break;
+                case Key.CursorDown: Move(0, dy, 0, 0); break;
+                case Key.CursorLeft | Key.ShiftMask: Move(0, 0, -dx, 0); break;
+                case Key.CursorRight | Key.ShiftMask: Move(0, 0, dx, 0); break;
+                case Key.CursorUp | Key.ShiftMask: Move(0, 0, 0, -dy); break;
+                case Key.CursorDown | Key.ShiftMask: Move(0, 0, 0, dy); break;
+                case Key.Enter: if (selected != null) { EditDiagramItem(diagram, selected); Draw(); } break;
+                case Key.InsertChar: Insert(); break;
+                case Key.DeleteChar:
+                    if (selected == null || MessageBox.Query("Diagram", $"Remove {Describe(selected)}?", "Remove", "Cancel") != 0) break;
+                    diagram.Remove(selected);
+                    Select(null);
+                    break;
+                case Key.F4 or Key.Esc: (editing, selected) = (false, null); Draw(); break;
+                case Key.F2 or Key.F3: foot.Text = " F4 ends editing first."; break;
+                default: return false;
+            }
+            return true;
+        }
+
+        void Insert()
+        {
+            var kinds = new[] { DiagramKind.Text, DiagramKind.Input, DiagramKind.Output, DiagramKind.Line, DiagramKind.Box, DiagramKind.Ellipse, DiagramKind.CalculateButton, DiagramKind.CheckBox, DiagramKind.RadioGroup };
+            int chosen = PickFrom("Add to the Diagram", new[] { "Text", "Input variable", "Output variable", "Line", "Box", "Ellipse", "Calculate button", "Check box", "Radio buttons" }, 0);
+            if (chosen < 0) return;
+            // Below what is there already.
+            double top = 24;
+            while (diagram.Items.Any(i => i.Window == window && Math.Abs(i.Rect.Top - top) < 24 && i.Rect.Left < 200)) top += 32;
+            var item = diagram.Add(kinds[chosen], window, 24, top);
+            if (!EditDiagramItem(diagram, item)) { diagram.Remove(item); item = null; }
+            else if (item is { Kind: DiagramKind.Input, IsText: false, Variable: { } name } && DiagramValues.Of(_doc, _lastResult?.Store).Number(name) is { } value) // it starts at the value of the variable
+                diagram.Enter(item, value.ToString("G10", System.Globalization.CultureInfo.InvariantCulture));
+            Select(item);
         }
 
         void Change(Action change)
@@ -84,9 +184,12 @@ internal sealed partial class WorkbenchWindow
             Application.MainLoop.Invoke(Draw);
         }
 
+        // An input box stands on the row of its name and units, which goes by the line of the text.
+        static int Row(DiagramControl c, double toY) => (int)((c.Kind is ControlKind.Entry or ControlKind.List or ControlKind.Slider ? c.Rect.Top + 2 + 0.62 * c.FontSize : c.Rect.Top + c.Rect.Height / 2) * toY);
+
         void Place(DiagramControl c, double toX, double toY)
         {
-            int x = (int)Math.Round(c.Rect.Left * toX), y = (int)((c.Rect.Top + c.Rect.Height / 2) * toY), wide = Math.Max(3, (int)Math.Round(c.Rect.Width * toX));
+            int x = (int)Math.Round(c.Rect.Left * toX), y = Row(c, toY), wide = Math.Max(3, (int)Math.Round(c.Rect.Width * toX));
             DiagramItem? item = c.Item;
             switch (c.Kind)
             {
@@ -143,7 +246,7 @@ internal sealed partial class WorkbenchWindow
         void Open(int number)
         {
             if (number < 0 || number >= diagram.Windows.Count) return;
-            (window, scroll.ContentOffset) = (number, Point.Empty);
+            (window, scroll.ContentOffset, selected) = (number, Point.Empty, null);
             Application.MainLoop.Invoke(Draw);
         }
 
@@ -226,8 +329,10 @@ internal sealed partial class WorkbenchWindow
         // Ahead of the focused field, as in the main window.
         _screen = (screen, key =>
         {
+            if (editing && key != (Key.CtrlMask | Key.W)) return EditKey(key);
             switch (key)
             {
+                case Key.F4: StopAnimation(); editing = true; selected = Items().FirstOrDefault(); Draw(); break;
                 case Key.Tab: Step(1); break;
                 case Key.BackTab or Key.BackTab | Key.ShiftMask: Step(-1); break;
                 case Key.F2: Commit(); Solve(); break;
@@ -274,6 +379,74 @@ internal sealed partial class WorkbenchWindow
         StopAnimation();
         screen.Dispose();
         Application.Refresh();
+    }
+
+    private static string Describe(DiagramItem item) => item.Kind switch
+    {
+        DiagramKind.Input => $"input {item.Variable}", DiagramKind.Output => $"output {item.Variable}", DiagramKind.CalculateButton => $"button '{Cut(item.Caption, 20).Trim()}'",
+        DiagramKind.Text or DiagramKind.CheckBox or DiagramKind.RadioGroup => $"'{Cut(PlotMarkup.Plain(item.Caption), 20).Trim()}'", _ => item.Kind.ToString().ToLowerInvariant()
+    };
+
+    private static readonly string[] CalculateActions = { "Solve", "Solve Table", "Min/Max", "Min/Max Table", "Uncertainty Propagation", "Uncertainty Table", "Update Diagram", "Reset inputs", "Animation" };
+
+    /// <summary>What an item says and how it looks. Only what the item has is asked for. True after OK.</summary>
+    private bool EditDiagramItem(Diagram diagram, DiagramItem item)
+    {
+        bool shows = item.Kind is DiagramKind.Input or DiagramKind.Output, drawn = item.Kind is DiagramKind.Box or DiagramKind.Ellipse or DiagramKind.Polygon or DiagramKind.Line;
+        bool styled = item.Kind == DiagramKind.Text || shows, colored = styled || drawn, area = colored && item.Kind != DiagramKind.Line;
+        var known = _doc.Variables.Concat((_lastResult?.VariableNames ?? Array.Empty<string>()).Select(n => new EesVariableInfo { Name = n, Units = _lastResult?.Store?.GetUnit(n) ?? "" })).DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        static string Number(double v) => v.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        static string Tick(bool on) => on ? "yes" : "no";
+        var r = item.Rect;
+        var options = Diagram.OptionsOf(item);
+        var fields = new List<(string Key, string Label, string Value)>();
+        if (shows) fields.Add(("variable", "Variable", item.Variable ?? known.Select(v => v.Name).FirstOrDefault(n => !diagram.Items.Any(i => n.Equals(i.Variable, StringComparison.OrdinalIgnoreCase))) ?? ""));
+        if (item.Kind is DiagramKind.Text or DiagramKind.CheckBox or DiagramKind.RadioGroup || item.IsButton) fields.Add(("caption", "Text", item.Caption.Replace("\r\n", "|").Replace('\n', '|')));
+        if (item.Kind is DiagramKind.Input or DiagramKind.RadioGroup) fields.Add(("options", item.Kind == DiagramKind.Input ? "Choices, a|b" : "Buttons, text//equations|...", string.Join("|", options)));
+        if (item.Kind == DiagramKind.CheckBox && diagram.StatementsOf(item) is var (whenOff, whenOn)) { fields.Add(("off", "Equations when off, a|b", whenOff.Replace("\r", "").Replace('\n', '|'))); fields.Add(("on", "Equations when on, a|b", whenOn.Replace("\r", "").Replace('\n', '|'))); }
+        if (item.Kind == DiagramKind.CalculateButton) { fields.Add(("action", "Does", CalculateActions[(int)item.Action])); fields.Add(("table", "Table number", Number(item.Number))); }
+        fields.Add(("place", "Left, top, width, height", string.Join(", ", new[] { r.Left, r.Top, r.Width, r.Height }.Select(Number))));
+        if (!drawn && item.Kind is not (DiagramKind.Picture or DiagramKind.Group or DiagramKind.FormattedText) && !item.IsButton) fields.Add(("size", "Letter size", Number(item.FontSize)));
+        if (styled) { fields.Add(("bold", "Bold (yes/no)", Tick(item.IsBold))); fields.Add(("italic", "Italic (yes/no)", Tick(item.IsItalic))); }
+        if (shows) { fields.Add(("name", "Shows the name (yes/no)", Tick(item.ShowsName))); fields.Add(("units", "Shows the units (yes/no)", Tick(item.ShowsUnits))); }
+        if (colored) fields.Add(("ink", drawn ? "Line colour" : "Text colour", item.Ink));
+        if (area) { fields.Add(("paper", "Fill colour", item.Paper)); fields.Add(("filled", "Filled (yes/no)", Tick(item.IsFilled))); }
+        fields.Add(("hidden", "Hidden (yes/no)", Tick(item.IsHidden)));
+
+        bool done = false;
+        Ask("Diagram item", fields.Select(f => (f.Label, f.Value)).ToArray(), answers =>
+        {
+            string? Get(string key) => fields.FindIndex(f => f.Key == key) is >= 0 and var i && answers[i] != fields[i].Value.Trim() ? answers[i] : null;
+            bool? Yes(string key) => Get(key)?.ToLowerInvariant() switch { null => null, "yes" or "y" or "on" => true, "no" or "n" or "off" => false, var other => throw new FormatException($"'{other}': write yes or no.") };
+            uint? ColorOf(string key)
+            {
+                if (Get(key) is not { } text) return null;
+                if (text.Length != 7 || text[0] != '#' || !uint.TryParse(text[1..], System.Globalization.NumberStyles.HexNumber, null, out uint rgb)) throw new FormatException($"'{text}' is not a colour. Write it as #RRGGBB.");
+                return (rgb & 0xFF) << 16 | rgb & 0xFF00 | rgb >> 16;
+            }
+            EesVariableInfo? variable = null;
+            if (shows && answers[0] is var wanted && !wanted.Equals(item.Variable, StringComparison.OrdinalIgnoreCase))
+                variable = known.FirstOrDefault(v => v.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase)) ?? throw new FormatException($"The model has no variable '{wanted}'. Solve it (F2) if you have just added it.");
+            int? action = Get("action") is not { } does ? null : Array.FindIndex(CalculateActions, a => a.Equals(does, StringComparison.OrdinalIgnoreCase)) is >= 0 and var found ? found : throw new FormatException($"A button does one of: {string.Join(", ", CalculateActions)}.");
+            var place = r;
+            if (Get("place") is { } spot)
+            {
+                var parts = spot.Split(',').Select(p => Parse(p.Trim())).ToArray();
+                if (parts.Length != 4) throw new FormatException("The place needs four numbers: left, top, width, height.");
+                place = new DiagramRect(parts[0], parts[1], parts[2], parts[3]);
+            }
+            try
+            {
+                diagram.Set(item, caption: Get("caption")?.Replace("|", "\n"), variable: variable, fontSize: Get("size") is { } points ? (int)Parse(points) : null, bold: Yes("bold"), italic: Yes("italic"),
+                    textColor: ColorOf("ink"), backColor: ColorOf("paper"), filled: Yes("filled"), withName: Yes("name"), withUnits: Yes("units"), hidden: Yes("hidden"),
+                    action: action is { } a ? (CalculateAction)a : null, table: Get("table") is { } table ? (int)Parse(table) : null,
+                    options: Get("options")?.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), whenOff: Get("off")?.Replace("|", "\n"), whenOn: Get("on")?.Replace("|", "\n"));
+                if (place != r) diagram.Move(item, place);
+            }
+            catch (ArgumentException wrong) { throw new FormatException(wrong.Message); }
+            done = true;
+        });
+        return done;
     }
 
     private static string Cut(string text, int width) => text.Length <= width ? text.PadRight(width) : text[..Math.Max(1, width - 1)] + "…";

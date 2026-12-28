@@ -277,7 +277,7 @@ public partial class MainWindowViewModel : IDiagramUser
     private async void EditItem(DiagramItem item, bool isNew)
     {
         if (_window == null) return;
-        var known = _loadedEesDocument!.Variables.Concat(VariableInfoRows.Select(r => new EesVariableInfo { Name = r.Name, Units = r.Units })).DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).OrderBy(v => v.Name, VariableNameOrder.Instance).ToList();
+        var known = _loadedEesDocument!.Variables.Concat(VariableInfoRows.Select(r => new EesVariableInfo { Name = r.Name, Units = r.Units })).Concat((_lastResult?.VariableNames ?? Array.Empty<string>()).Select(n => new EesVariableInfo { Name = n })).DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).OrderBy(v => v.Name, VariableNameOrder.Instance).ToList();
         if (!await new DiagramItemDialog(Diagram!, item, known).ShowDialog<bool>(_window) && isNew) Diagram!.Remove(item);
         // A new input box starts at the value that the variable has now.
         else if (isNew && item is { Kind: DiagramKind.Input, IsText: false, Variable: { } name } && DiagramValues.Of(_loadedEesDocument, _lastResult?.Store).Number(name) is { } now)

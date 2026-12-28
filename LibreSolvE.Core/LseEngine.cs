@@ -78,6 +78,9 @@ public sealed class LseExecutionResult
     internal IReadOnlyList<StatementExecutor.TableIntegral> TableIntegrals { get; set; } = Array.Empty<StatementExecutor.TableIntegral>();
     /// <summary>The executor of this run, to evaluate its equations at other values.</summary>
     internal StatementExecutor? Executor { get; set; }
+    /// <summary>The variables of the equations, also when these have no solution.</summary>
+    public IReadOnlyList<string> VariableNames => (Store?.GetAllVariableNames() ?? Enumerable.Empty<string>()).Concat(Executor?.NamedVariables ?? Enumerable.Empty<string>())
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, VariableNameOrder.Instance).ToList();
     /// <summary>What the model asks a program to do with the solution: $Export, $SaveTable, $RunMacroAfter ... See <see cref="Session.ModelSession"/>.</summary>
     public IReadOnlyList<string> DataDirectives { get; set; } = Array.Empty<string>();
     /// <summary>The commands between $RunMacroAfter and $EndMacro.</summary>

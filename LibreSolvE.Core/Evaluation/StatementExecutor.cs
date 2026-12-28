@@ -458,6 +458,8 @@ public partial class StatementExecutor
         return false;
     }
 
+    internal IEnumerable<string> NamedVariables => _allExpandedEquations.SelectMany(e => CollectVars(e.LeftHandSide).Concat(CollectVars(e.RightHandSide)));
+
     /// <summary>Both sides of every equation whose variables all have a given value, leaving out integrals and equations that cannot be evaluated there.</summary>
     internal List<(EquationNode Equation, double Left, double Right)> EvaluateAt(IReadOnlyDictionary<string, double> values)
     {
