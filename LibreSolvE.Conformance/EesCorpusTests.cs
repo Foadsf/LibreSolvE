@@ -17,6 +17,12 @@ public sealed class CorpusFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A <see cref="CorpusFactAttribute"/> with several cases.</summary>
+public sealed class CorpusTheoryAttribute : TheoryAttribute
+{
+    public CorpusTheoryAttribute() => Skip = new CorpusFactAttribute().Skip;
+}
+
 /// <summary>EES's own example files: read, written back, solved, and compared with the solutions EES saved in them.</summary>
 public class EesCorpusTests
 {

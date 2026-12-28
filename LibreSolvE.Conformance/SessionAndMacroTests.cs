@@ -346,25 +346,25 @@ public sealed class SessionAndMacroTests : IDisposable
 
     // ----- The macros that come with EES, on copies -----
 
-    [Theory]
+    [CorpusTheory]
     [InlineData("testmacrocycle.emf", "testmacrocycle.EES")]
     [InlineData("EXCEL1.emf", "testexcelmacro.EES", "Excel_ws1.xlsx")]
     [InlineData("Case B.EMF", "macrocases.EES")]
     public void EesExampleMacrosPlay(string macro, string model, params string[] others)
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } corpus) return;
+        string corpus = CorpusFactAttribute.Folder!;
         foreach (string file in others.Append(macro).Append(model)) File.Copy(Path.Combine(corpus, file), Path.Combine(_folder, file));
         var session = new ModelSession(Path.Combine(_folder, model)) { MayChangeFiles = true };
         var runner = new MacroRunner(session);
         Assert.True(runner.RunFile(Path.Combine(_folder, macro)), runner.Error);
     }
 
-    [Theory]
+    [CorpusTheory]
     [InlineData("SteamCyclePlot.EES", "T-s: Steam")]
     [InlineData("RefrigCyclePlot.EES", "T-s: R134a")]
     public void EesExamplesDrawTheirCycle(string model, string plot)
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } corpus) return;
+        string corpus = CorpusFactAttribute.Folder!;
         File.Copy(Path.Combine(corpus, model), Path.Combine(_folder, model));
         var session = new ModelSession(Path.Combine(_folder, model));
         Assert.True(session.Solve().Succeeded);

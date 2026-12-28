@@ -112,7 +112,7 @@ lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 dotnet test LibreSolvE.Conformance -c Release
 ```
 
-EES's example files belong to F-Chart and are not in this repository. Four tests need them and are reported as skipped until `EES_CORPUS_DIR` points at the `Userlib/Examples` folder of an EES installation.
+EES's example files belong to F-Chart and are not in this repository. Six tests need them and are reported as skipped until `EES_CORPUS_DIR` points at the `Userlib/Examples` folder of an EES installation.
 
 ## License
 
