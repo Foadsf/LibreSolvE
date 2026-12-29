@@ -19,7 +19,7 @@ public class UnaryOperationNode : ExpressionNode
         Operand = operand;
     }
 
-    public override string ToString() => Operator == UnaryOperator.Minus ? $"(-{Operand})" : $"(+{Operand})";
+    public override string ToString() => (Operator == UnaryOperator.Minus ? "-" : "+") + BinaryOperationNode.Side(Operand, 4);
 }
 
 public class ArrayAccessNode : ExpressionNode

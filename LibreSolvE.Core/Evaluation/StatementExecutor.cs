@@ -331,6 +331,12 @@ public partial class StatementExecutor
         // 9. Run explicit sequential pass for constant / direct equations (before ODEs & simultaneous solve)
         RunDirectEvaluationPass(_algebraicEquations);
 
+        if (CheckOnly)
+        {
+            CloseOpenSystem(includeIntegrals: _integralSpecs.Count > 0);
+            return;
+        }
+
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
         {
@@ -467,6 +473,9 @@ public partial class StatementExecutor
     }
 
     internal IEnumerable<(EquationNode Equation, IReadOnlyCollection<string> Left, IReadOnlyCollection<string> Right)> EquationVariables => _allExpandedEquations.Select(e => (e, (IReadOnlyCollection<string>)CollectVars(e.LeftHandSide), (IReadOnlyCollection<string>)CollectVars(e.RightHandSide)));
+
+    internal IEnumerable<(CallStatementNode Call, IReadOnlyCollection<string> Inputs, IReadOnlyCollection<string> Outputs)> CallVariables
+        => _callStatements.Select(c => (c, (IReadOnlyCollection<string>)c.Inputs.SelectMany(CollectVars).ToList(), (IReadOnlyCollection<string>)c.Outputs.SelectMany(CollectVars).ToList()));
 
     internal IEnumerable<string> NamedVariables => _allExpandedEquations.SelectMany(e => CollectVars(e.LeftHandSide).Concat(CollectVars(e.RightHandSide)));
 
@@ -1065,6 +1074,8 @@ public partial class StatementExecutor
 
     /// <summary>Set while solving a Parametric Table: the table, not the last saved run, then supplies the table inputs.</summary>
     public bool InTableRun { get; set; }
+    /// <summary>Stops when the equations are counted and their units are checked, without solving them.</summary>
+    public bool CheckOnly { get; init; }
 
     /// <summary>The run of the Parametric Table whose inputs are the ones saved with the solution; 1 when there is none.</summary>
     private int SavedTableRun()

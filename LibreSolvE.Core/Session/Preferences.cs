@@ -20,6 +20,7 @@ public sealed class Preferences
     public int AutosaveMinutes { get; set; } = 5;
     public double FontSize { get; set; } = 13;
     public bool DarkTheme { get; set; }
+    public bool HideToolBar { get; set; }
     /// <summary>Default Info: guess, limits and units by the first letter of a variable.</summary>
     public SortedDictionary<char, LetterDefault> Letters { get; set; } = new();
 

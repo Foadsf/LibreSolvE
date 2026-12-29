@@ -540,6 +540,20 @@ public static class DimensionalUnits
         return map;
     }
 
+    /// <summary>The usual units of each kind of quantity, for the Units List.</summary>
+    public static IReadOnlyList<(string Kind, string[] Units)> UnitsByKind() => new (string, string[])[]
+    {
+        ("Acceleration", new[] { "m/s^2", "ft/s^2" }), ("Angle", new[] { "deg", "rad" }), ("Area", new[] { "m^2", "cm^2", "mm^2", "km^2", "ft^2", "in^2" }),
+        ("Conductivity", new[] { "W/m-K", "kW/m-K", "Btu/hr-ft-R" }), ("Current", new[] { "A", "mA" }), ("Density", new[] { "kg/m^3", "g/cm^3", "lbm/ft^3" }),
+        ("Diffusivity and kinematic viscosity", new[] { "m^2/s", "cm^2/s", "ft^2/s" }), ("Energy", new[] { "J", "kJ", "MJ", "kWh", "Btu", "cal", "kcal", "ft-lbf" }),
+        ("Energy per mass", new[] { "J/kg", "kJ/kg", "Btu/lbm" }), ("Energy per mole", new[] { "kJ/kmol", "Btu/lbmol" }), ("Force", new[] { "N", "kN", "MN", "lbf" }), ("Frequency", new[] { "Hz", "kHz", "MHz", "1/s" }),
+        ("Heat flux", new[] { "W/m^2", "kW/m^2", "Btu/hr-ft^2" }), ("Heat transfer coefficient", new[] { "W/m^2-K", "kW/m^2-K", "Btu/hr-ft^2-R" }), ("Length", new[] { "m", "mm", "cm", "km", "ft", "in", "mi" }),
+        ("Mass", new[] { "kg", "g", "mg", "lbm" }), ("Mass flow rate", new[] { "kg/s", "kg/h", "g/s", "lbm/s", "lbm/hr" }), ("Power", new[] { "W", "kW", "MW", "hp", "Btu/hr" }),
+        ("Pressure", new[] { "Pa", "kPa", "MPa", "bar", "atm", "psia", "psi" }), ("Resistance", new[] { "ohm", "kohm" }), ("Specific heat and entropy", new[] { "J/kg-K", "kJ/kg-K", "Btu/lbm-R" }),
+        ("Specific volume", new[] { "m^3/kg", "ft^3/lbm" }), ("Temperature", new[] { "C", "K", "F", "R" }), ("Time", new[] { "s", "min", "hr", "day", "ms" }), ("Velocity", new[] { "m/s", "km/hr", "ft/s", "mph" }),
+        ("Viscosity", new[] { "Pa-s", "kg/m-s", "lbm/ft-s" }), ("Voltage", new[] { "V", "mV", "kV" }), ("Volume", new[] { "m^3", "L", "cm^3", "ft^3", "gal", "in^3" }), ("Volume flow rate", new[] { "m^3/s", "m^3/h", "L/s", "ft^3/s", "gal/min" })
+    };
+
     // Canonical human-readable derived unit table (coherent SI scale = 1.0)
     private static readonly (DimensionVector Dim, string Unit, (double Scale, string Prefixed)[]? Prefixes)[] CanonicalDerived =
     {

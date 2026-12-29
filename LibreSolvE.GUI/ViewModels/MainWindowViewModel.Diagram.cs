@@ -24,7 +24,6 @@ namespace LibreSolvE.GUI.ViewModels;
 /// <summary>The Diagram windows of the model.</summary>
 public partial class MainWindowViewModel : IDiagramUser
 {
-    private const int DiagramTab = 5;
 
     private Diagram? Diagram => _loadedEesDocument?.Diagram;
     public bool HasDiagram => Diagram != null;
@@ -65,7 +64,8 @@ public partial class MainWindowViewModel : IDiagramUser
         _loadedEesDocument ??= EditedDocument(lenient: true);
         _loadedEesDocument.StartDiagram().IsShown = true;
         OpenDiagram(false);
-        (SelectedTabIndex, IsEditingDiagram) = (DiagramTab, true);
+        Show("Diagram");
+        IsEditingDiagram = true;
     });
     public ICommand SaveDiagramCommand => _saveDiagram ??= new AsyncRelayCommand(SaveDiagramAsync);
     public ICommand ResetDiagramInputsCommand => _resetDiagram ??= new RelayCommand(() => { Diagram?.ResetInputs(); DrawDiagram(); });
@@ -80,8 +80,8 @@ public partial class MainWindowViewModel : IDiagramUser
         foreach (var window in Diagram?.Windows ?? Array.Empty<DiagramWindow>()) DiagramWindowNames.Add(window.Name);
         foreach (string property in new[] { nameof(HasDiagram), nameof(HasNoDiagram), nameof(HasChildDiagrams), nameof(SelectedDiagramWindow), nameof(IsEditingDiagram), nameof(CanAnimate) }) OnPropertyChanged(property);
         DrawDiagram();
-        if (front && Diagram is { IsInFront: true }) SelectedTabIndex = DiagramTab;
-        else if (Diagram == null && SelectedTabIndex == DiagramTab) SelectedTabIndex = 0;
+        if (front && Diagram is { IsInFront: true }) Show("Diagram");
+        else if (Diagram == null && ActiveWindow == "Diagram") Show("Solution");
     }
 
     private DiagramValues? _diagramValues;
@@ -97,7 +97,7 @@ public partial class MainWindowViewModel : IDiagramUser
 
     private void ShowDiagram(int window)
     {
-        SelectedTabIndex = DiagramTab;
+        Show("Diagram");
         if (Diagram is not { } diagram) return;
         // EES reads the controls only while the window is open; opening it here has the same effect.
         diagram.IsShown = true;

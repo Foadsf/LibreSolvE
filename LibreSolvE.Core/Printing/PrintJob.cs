@@ -21,9 +21,9 @@ public sealed class PrintJob
     private double _y;
     private string _title = "";
 
-    private PrintJob(ModelSession session, bool landscape)
+    private PrintJob(ModelSession? session, bool landscape)
     {
-        _session = session;
+        _session = session!; // only TextPdf has none, and it adds no part of a model
         (double w, double h) = RegionInfo.CurrentRegion.TwoLetterISORegionName is "US" or "CA" or "MX" ? (612.0, 792.0) : (595.3, 841.9);
         (_width, _height) = landscape ? (h, w) : (w, h);
     }
@@ -64,6 +64,14 @@ public sealed class PrintJob
         return job._pdf.Save(Path.GetFileName(session.ModelPath));
     }
 
+    /// <summary>The pages with a piece of text, such as the selected equations.</summary>
+    public static byte[] TextPdf(string title, string text, bool landscape = false)
+    {
+        var job = new PrintJob(null, landscape);
+        job.Lines(title, text.ReplaceLineEndings("\n").TrimEnd().Split('\n'), "Courier", wrap: true);
+        return job._pdf.Save(title);
+    }
+
     private void Add(string part)
     {
         var m = Regex.Match(part.Trim(), @"^([A-Za-z]+?)(\d*)$");
@@ -75,7 +83,7 @@ public sealed class PrintJob
 
         if (!m.Success) throw new FormatException($"'{part}' is not a window that can be printed.");
         if (Is("EQUATIONS")) Lines("Equations", _session.Document.EquationsText.ReplaceLineEndings("\n").TrimEnd().Split('\n'), "Courier", wrap: true);
-        else if (Is("FORMATTED")) Lines("Formatted Equations", Solved().FormattedEquations.Where(l => !l.StartsWith('▸')).Select(l => l.Replace('\\', '/')), "Times", wrap: true, gap: 1.6);
+        else if (Is("FORMATTED")) Formulas("Formatted Equations", Solved());
         else if (Is("SOLUTION")) Lines("Solution", SolutionLines(Solved()), "Courier");
         else if (Is("RESIDUALS")) Lines("Residuals", Solved().SolveReport?.Residuals.Select(r => $"{Math.Max(0, r.BlockIndex),4}  {r.Residual,9:E1}  {r.Equation}") ?? Array.Empty<string>(), "Courier", wrap: true);
         else if (Is("ARRAYS")) Lines("Arrays", TextGrid.Arrays(Solved().Store!).Split('\n'), "Courier");
@@ -103,6 +111,23 @@ public sealed class PrintJob
             Picture(plot.Name, scene.Items, scene.Width, scene.Height, scene.Axes);
         }
         else throw new FormatException($"'{part}' is not a window that can be printed.");
+    }
+
+    private void Formulas(string title, LseExecutionResult result)
+    {
+        NewPage(title);
+        double room = _width - 2 * Margin, start = _y, top = 0;
+        foreach (var line in new Formatting.MathLayout().Page(result.Notation(), room, 11))
+        {
+            if (start + line.Top + line.Height - top > _height - Margin && line.Top > top)
+            {
+                NewPage(title);
+                (start, top) = (_y, line.Top);
+            }
+            // A formula wider than the paper is made smaller.
+            double scale = Math.Min(1, room / line.Width);
+            _pdf.Scene(line.Items.Select(i => Formatting.MathLayout.Shifted(i, 0, -line.Top)), Math.Max(room, line.Width) + 4, line.Height, Margin, start + line.Top - top + line.Height * (1 - scale) / 2, scale);
+        }
     }
 
     private static IEnumerable<string> SolutionLines(LseExecutionResult result)

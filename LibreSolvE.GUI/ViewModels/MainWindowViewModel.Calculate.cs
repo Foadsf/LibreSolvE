@@ -100,9 +100,9 @@ public partial class MainWindowViewModel
 
     private void CheckUnits() => Solve(() =>
     {
-        ShowSolutionWindowCommand.Execute(null);
+        Show(_lastResult is { UnitReport.IsConsistent: false } ? "Warnings" : "Solution");
         if (_lastResult is { Succeeded: true, UnitReport: { } report })
-            KpiSummary = StatusText = report.IsConsistent ? $"No unit problems in {report.EquationsChecked} equations" : $"{report.Issues.Count} unit problem(s) in {report.EquationsChecked} equations, listed in the Solution window";
+            KpiSummary = StatusText = report.IsConsistent ? $"No unit problems in {report.EquationsChecked} equations" : $"{report.Issues.Count} unit problem(s) in {report.EquationsChecked} equations";
     });
 
     // ----- Parametric Table, Min/Max, uncertainty -----

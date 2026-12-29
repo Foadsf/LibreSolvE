@@ -27,6 +27,8 @@ public sealed class LseRunOptions
     public string? ModelPath { get; set; }
     public LookupTableStore? LookupTables { get; set; }
     public bool FailOnUnitMismatch { get; set; }
+    /// <summary>For Check/Format: reads the model, counts its equations and checks its units, but does not solve it.</summary>
+    public bool CheckOnly { get; set; }
     public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
     /// <summary>Text variables that are given outside the equations.</summary>
@@ -102,6 +104,11 @@ public sealed class LseExecutionResult
     public Dictionary<string, List<double>> IntegralTable { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<PlotData> Plots { get; } = new();
     public List<string> FormattedEquations { get; } = new();
+    internal string SourceText { get; set; } = "";
+    internal string ExpandedText { get; set; } = "";
+    /// <summary>The equations in mathematical notation with the comments between them, as the Formatted Equations window shows them.</summary>
+    public List<Formatting.MathNotation.Entry> Notation(bool withNotes = true, bool withUnits = true)
+        => Ast == null ? new() : Formatting.MathNotation.Of(Ast, SourceText, ExpandedText, withNotes, withUnits);
     public List<ParametricTableResult> ParametricTables { get; } = new();
     public double ElapsedMs { get; set; }
 }
@@ -312,6 +319,7 @@ public static partial class LseEngine
             var fileNode = ParseToAst(expandedSource);
             result.ParseSucceeded = true;
             result.Ast = fileNode;
+            (result.SourceText, result.ExpandedText) = (sourceText, expandedSource);
             result.FormattedEquations.AddRange(FormattedEquationRenderer.RenderUnicode(fileNode));
 
             var activeLookupTables = options.LookupTables ?? new LookupTableStore();
@@ -374,7 +382,8 @@ public static partial class LseEngine
                 SourceEesDocument = options.SourceEesDocument,
                 DiagramInputs = options.DiagramInputs,
                 ComplexUnit = pp.ComplexUnit,
-                GivenToComplex = givenNumbers
+                GivenToComplex = givenNumbers,
+                CheckOnly = options.CheckOnly
             };
             if (options.DiagramInputs != null)
             {
@@ -387,7 +396,7 @@ public static partial class LseEngine
 
             if (SolverTrace.From(pp.DataDirectives, settings) is { } trace) settings.Trace = trace;
             executor.Execute(execAst, superset.PlotCommands);
-            bool solved = executor.SolveRemainingAlgebraicEquations();
+            bool solved = !options.CheckOnly && executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
             settings.Trace?.WriteTo(activeLookupTables);
             if (ok) executor.CombineComplex();
@@ -455,6 +464,8 @@ public static partial class LseEngine
                 ok = false;
                 result.FailureMessage = string.Join("; ", result.UnitReport.Issues.Where(i => i.Severity == UnitIssueSeverity.Error).Select(i => i.Message));
             }
+            else if (options.CheckOnly)
+                result.FailureMessage = executor.HasErrors ? string.Join("; ", executor.ExecutionErrors) : null;
             else if (!ok)
             {
                 result.FailureMessage = executor.HasErrors

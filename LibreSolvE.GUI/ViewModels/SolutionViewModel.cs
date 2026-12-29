@@ -15,7 +15,6 @@ namespace LibreSolvE.GUI.ViewModels;
 public class VariableResultItem : ObservableObject
 {
     public string Name { get; set; } = "";
-    public string FormattedSymbol { get; set; } = "";
     public double Value { get; set; }
     public string ValueFormatted { get; set; } = "";
     public string Units { get; set; } = "-";
@@ -100,7 +99,6 @@ public class SolutionViewModel : ViewModelBase
                 items.Add(new VariableResultItem
                 {
                     Name = name,
-                    FormattedSymbol = FormattedEquationRenderer.FormatIdent(name),
                     Value = val,
                     ValueFormatted = look?.Value ?? FormatValue(val),
                     Look = look,
@@ -113,7 +111,6 @@ public class SolutionViewModel : ViewModelBase
                 items.Add(new VariableResultItem
                 {
                     Name = kvp.Key,
-                    FormattedSymbol = kvp.Key,
                     ValueFormatted = $"'{kvp.Value}'",
                     Units = "-",
                     Source = "String"

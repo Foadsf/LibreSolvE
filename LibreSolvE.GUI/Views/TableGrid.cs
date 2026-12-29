@@ -153,6 +153,7 @@ public sealed class TableGrid : Grid
         {
             case "Cut": Copy(false); Clear(); break;
             case "Copy": Copy(false); break;
+            case "CopyHeadings": Copy(true); break;
             case "Paste": Paste(); break;
             case "Delete": Clear(); break;
             case "SelectAll": _surface.SelectAll(); break;

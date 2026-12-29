@@ -1,0 +1,105 @@
+using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.Properties;
+
+namespace LibreSolvE.Core.Session;
+
+/// <param name="Usage">What to write in the equations; empty for a topic that is only read.</param>
+public sealed record HelpTopic(string Name, string Group, string Usage, string Text);
+
+/// <summary>The Help Index: every function, directive, statement and constant with what it does, and how the program works.</summary>
+public static class HelpTopics
+{
+    private static readonly (string Usage, string Text)[] Directives =
+    {
+        ("$UnitSystem SI C kPa kJ mass deg", "The units that functions of properties and angles work with: SI or ENG, a temperature (C K F R), a pressure (Pa kPa bar MPa psia atm), an energy (J kJ MJ Btu), mass or molar, and deg or rad."),
+        ("$VarInfo T_1 guess=300 lower=0 upper=1000 units=K", "The guess, limits and units of a variable in the text itself, in place of the Variable Info window."),
+        ("$Bookmark name", "Marks a place in the equations. The Search menu lists the bookmarks."),
+        ("$CheckUnits On", "Turns the unit check on or off."),
+        ("$Warnings Off", "Turns the warnings after a calculation on or off."),
+        ("$Complex On i", "All variables of the main program are complex numbers, with i or j as the unit."),
+        ("$Constant k#=1.2 [W/m-K]", "A constant of your own, which all functions and procedures know. Its name ends with #, or with #$ for text."),
+        ("$Include file.lib", "Takes the text of a file in, such as a library of functions."),
+        ("$Common P_1, T_1", "Lets a function or procedure use variables of the main program without passing them as arguments."),
+        ("$Input x", "Asks for the value of a variable when the model is solved."),
+        ("$Import 'file.csv' X[1..10]", "Reads values from a file into variables or arrays."),
+        ("$ImportText 'file.txt' text$", "Reads a text file into a string variable."),
+        ("$Export 'file.csv' X, Y[1..10]", "Writes variables into a file after the calculation. /A adds to the file rather than replacing it, /H writes the names above the values."),
+        ("$ExportText 'file.txt' text$", "Writes a string into a file after the calculation."),
+        ("$ExportPlot 'file.png' 'Plot 1'", "Saves a plot as a picture after the calculation."),
+        ("$SaveTable Parametric 'file.csv'", "Saves a table after the calculation."),
+        ("$SaveLookup 'Lookup 1' 'file.csv'", "Saves a Lookup table after the calculation."),
+        ("$OpenLookup 'file.lkt' /Rename='Lookup 2'", "Opens a table from a file, for Lookup, Interpolate and the like."),
+        ("$CopyToLookup 'Lookup 1' X[1..10] 1 1", "Copies values into the cells of a Lookup table after the calculation."),
+        ("$ClearLookup 'Lookup 1'", "Empties cells of a Lookup table before the calculation."),
+        ("$ClearParametric 'Table 1'", "Empties the calculated cells of a Parametric Table."),
+        ("$SumRow On", "Shows a row with sums under the tables."),
+        ("$IntegralTable t:0.1 x, y", "Keeps x and y at every 0.1 of the integration variable t in the Integral Table, which can be plotted."),
+        ("$IntegralAutoStep Vary=1 Min=5 Max=2000 Reduce=1e-3 Increase=1e-5", "How an integral without a step size chooses its steps."),
+        ("$StopCriteria Iterations=250 Residuals=1e-6 Variables=1e-9 Time=3600", "When the solver stops."),
+        ("$UpdateGuesses", "Takes the solution as guess values for the next calculation."),
+        ("$MaxCalls 1000", "How often a function or procedure may be called."),
+        ("$DoLast ... $EndDoLast", "Equations that are worked out once, after all others are solved."),
+        ("$If / $IfNot / $Else / $EndIf", "Equations that are used only when a condition holds, such as $If ParametricTable or $If UnitSystem('SI')=1."),
+        ("$RunMacroAfter ... $EndMacro", "Macro commands that are carried out after the calculation. /A does so after every run of a table."),
+        ("$ShowWindow Solution", "Which window is in front after the calculation."),
+        ("$HideWindow Residuals", "A window that is not to be shown."),
+        ("$Arrays Off", "Whether arrays stand in the Arrays window, the Solution window, or both."),
+        ("$Reference R134a ASH", "The reference state of a substance: DFT, IIR, ASH, NBP, or a temperature, pressure, enthalpy and entropy."),
+        ("$Trace /1000 X, Y", "Writes the values that the solver tries for X and Y into a Lookup table."),
+        ("$Private", "Keeps a function out of the function lists."),
+        ("$Real / $Local On", "How variables inside procedures are treated."),
+        ("$TabStops 0.5 1 in", "Tab stops of the Equations window. LibreSolvE reads and ignores them."),
+        ("$AutoUnits", "LibreSolvE: converts mixed units into SI before solving and back afterwards."),
+        ("{$PDE ...}", "LibreSolvE: a partial differential equation with its grid and boundary conditions. EES takes the braces for a comment."),
+        ("{$PI rho, V, D, mu}", "LibreSolvE: dimensionless groups of these variables by Buckingham's theorem."),
+        ("{$PARAMETRIC T = 300..500, N=20}", "LibreSolvE: solves the model for a range of one variable."),
+        ("{$PLOT x, y}", "LibreSolvE: a plot of the Integral Table."),
+        ("{$PROPPLOT T-s, Water}", "LibreSolvE: a property plot with the states of the model.")
+    };
+
+    private static readonly (string Name, string Usage, string Text)[] Statements =
+    {
+        ("Equations", "", "Write equations in any order and in any form: x^2 + y = 3. LibreSolvE finds which can be solved first. Several equations on a line are separated by ; and names do not depend on capitals."),
+        ("Comments", "", "Text in \" \" or { } or after // is a comment. \"! ...\" stands out in another colour. Comments in quotes appear among the Formatted Equations, those in braces do not."),
+        ("Units", "", "Write the units of a number in brackets: P = 100 [kPa]. Others are set in Variable Info (F9). Check Units (F8) finds equations whose sides do not agree; Convert(ft, m) gives a conversion factor."),
+        ("Arrays", "X[1..3] = 0", "X[1], X[2,3] are separate variables. X[1..3] stands for a range, as in Sum(X[1..3])."),
+        ("DUPLICATE", "DUPLICATE i=1,10\n  X[i] = i^2\nEND", "Repeats equations with another index."),
+        ("FUNCTION", "FUNCTION f(x)\n  f := x^2\nEND", "A function of your own. Statements in it are assignments with := that are carried out in order."),
+        ("PROCEDURE", "PROCEDURE p(x : y, z)\n  y := x^2\n  z := x^3\nEND", "Like a function, with several outputs. Use it with CALL p(x : y, z)."),
+        ("SUBPROGRAM", "SUBPROGRAM s(x : y)\n  y^3 + y = x\nEND", "Holds equations rather than assignments and solves them at every CALL."),
+        ("MODULE", "MODULE m(x : y)\n  y^3 + y = x\nEND", "Holds equations that become part of the model at every CALL."),
+        ("CALL", "CALL p(x : y, z)", "Uses a procedure, module or subprogram. Inputs stand before the colon, outputs behind it."),
+        ("IF THEN ELSE", "IF (x > 1) THEN\n  y := 1\nELSE\n  y := 2\nENDIF", "Inside functions and procedures. Among equations use the function If(A, B, X, Y, Z)."),
+        ("REPEAT UNTIL", "REPEAT\n  i := i + 1\nUNTIL (i > 10)", "A loop inside functions and procedures."),
+        ("Differential equations", "y = y_0 + Integral(dydt, t, 0, 10)", "An ordinary differential equation is an integral of its derivative. Second and higher orders are integrals of integrals. $IntegralTable keeps the values along the way."),
+        ("Parametric Table", "", "Solves the model for many values. Choose New Parametric Table in the Tables menu, type the values that are given and press F3."),
+        ("Guess values", "", "Equations that depend on each other are solved by iteration from the guess values in Variable Info (F9). When a solution is not found, better guesses or narrower limits help. Ctrl+G takes the last solution as guesses."),
+        ("Debug", "", "Press Ctrl+B to see which variables the equations leave open, which equations are too many and which names stand in only one equation."),
+        ("Windows", "", "The row above the results has the windows of EES. The button at its right end opens the one in front on its own; Tile and Cascade in the Windows menu arrange them."),
+        ("Files", "", "LibreSolvE opens and saves .EES files as they are, with tables, plots and the Diagram window, and its own .lse text files. It reads .LIB, .LKT, .CSV, .EMF macros and .RIS references.")
+    };
+
+    public static IReadOnlyList<HelpTopic> All()
+    {
+        var topics = new List<HelpTopic>();
+        topics.AddRange(Statements.Select(s => new HelpTopic(s.Name, "How to", s.Usage, s.Text)));
+        topics.AddRange(new FunctionRegistry().GetAllFunctions().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(f => new HelpTopic(f.Name, f.Category, f.Signature, f.Description)));
+        topics.AddRange(ThermophysicalProperties.PropertyFunctionNames.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .Where(p => !topics.Any(t => t.Name.Equals(p, StringComparison.OrdinalIgnoreCase)))
+            .Select(p => new HelpTopic(p, "Properties of substances", $"{p}(Water, T=T_1, P=P_1)", "A property of a substance from two independent properties. An ideal gas needs one for its enthalpy or specific heat. Function Info (Ctrl+Alt+F) puts the call together.")));
+        topics.AddRange(Directives.Select(d => new HelpTopic(d.Usage.TrimStart('{').Split(' ', '}')[0], "Directives", d.Usage.Contains("...") || d.Usage.Contains(" / ") ? "" : d.Usage, d.Usage + "\n\n" + d.Text)));
+        topics.AddRange(VariableStore.GetAllBuiltInConstants().Select(c => new HelpTopic(c.Name, "Constants", c.Name, FormattableString.Invariant($"{c.Description}\n\n{c.SiValue:G8} [{c.SiUnit}]\n{c.EngValue:G8} [{c.EngUnit}]"))));
+        topics.AddRange(ThermophysicalProperties.FluidCatalog.SelectMany(c => c.Value.Select(f => new HelpTopic(f, "Substances", f.Split(' ')[0], c.Key))));
+        return topics;
+    }
+
+    /// <summary>The topics with a word in them, those whose name begins with it first.</summary>
+    public static IEnumerable<HelpTopic> Find(IReadOnlyList<HelpTopic> topics, string word)
+    {
+        word = word.Trim();
+        if (word.Length == 0) return topics;
+        int Rank(HelpTopic t) => t.Name.Equals(word, StringComparison.OrdinalIgnoreCase) ? 0 : t.Name.StartsWith(word, StringComparison.OrdinalIgnoreCase) ? 1
+            : t.Name.Contains(word, StringComparison.OrdinalIgnoreCase) ? 2 : t.Text.Contains(word, StringComparison.OrdinalIgnoreCase) || t.Group.Contains(word, StringComparison.OrdinalIgnoreCase) ? 3 : 4;
+        return topics.Select(t => (t, Rank(t))).Where(r => r.Item2 < 4).OrderBy(r => r.Item2).Select(r => r.t);
+    }
+}

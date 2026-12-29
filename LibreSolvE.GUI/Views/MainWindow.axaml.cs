@@ -21,6 +21,11 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = viewModel;
         viewModel.SetWindow(this);
+        _floating = new FloatingPanes(this, viewModel, Panes.Children.OfType<WindowPane>());
+        Editor.Names = viewModel.NamesFor;
+        Editor.ContextFlyout = EditorCommands(viewModel);
+        viewModel.InsertAtCaret = Insert;
+        viewModel.Show("Solution");
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
@@ -30,6 +35,7 @@ public partial class MainWindow : Window
         else Opened += async (_, _) => await viewModel.OfferAutosavedAsync();
     }
 
+    private readonly FloatingPanes _floating;
     private bool _mayClose;
 
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
@@ -69,17 +75,36 @@ public partial class MainWindow : Window
             (ctrlShift, Key.Z) => Editor.Redo,
             (ctrl, Key.F) => () => OpenFind(vm, FindBox),
             (ctrl, Key.R) => () => OpenFind(vm, ReplaceBox),
-            (ctrl, Key.OemQuestion) => Run(vm.ToggleCommentCommand),
+            (ctrl, Key.OemQuestion) or (ctrlShift, Key.OemOpenBrackets) => () => Editor.Comment('{', '}'),
+            (ctrlShift, Key.OemQuotes) => () => Editor.Comment('"', '"'),
             (ctrl, Key.E) => () => Editor.Focus(),
             (ctrl, Key.U) => Run(vm.ShowSolutionWindowCommand),
             (ctrl, Key.Y) => Run(vm.ShowArraysWindowCommand),
             (ctrl, Key.I) => Run(vm.ShowIntegralWindowCommand),
-            (ctrl, Key.T) => Run(vm.ShowParametricWindowCommand),
+            (ctrl, Key.D1) => Run(vm.ShowParametricWindowCommand),
+            (ctrl, Key.T) => () => vm.ShowToolBar = !vm.ShowToolBar,
             (ctrl, Key.F11) => vm.ShowComputationalFlow,
             (ctrlAlt, Key.A) => vm.EditArray,
             (ctrl, Key.D) => Run(vm.ShowDiagramWindowCommand),
-            (ctrl, Key.D1) => Run(vm.ShowPlotsWindowCommand),
-            (ctrlShift, Key.D1) => Run(vm.ShowLookupWindowCommand),
+            (ctrlAlt, Key.D1) => Run(vm.ShowPlotsWindowCommand),
+            (ctrlShift, Key.D1) or (ctrl, Key.L) => Run(vm.ShowLookupWindowCommand),
+            (ctrl, Key.M) => Run(vm.MacroWindowCommand),
+            (ctrl, Key.W) => () => vm.Show("Warnings"),
+            (ctrl, Key.B) => () => vm.Show("Debug"),
+            (ctrlShift, Key.C) when !CopiesWithHeadings => Run(vm.ShowCalculatorWindowCommand),
+            (ctrlShift, Key.R) => Run(vm.ExportHtmlReportCommand),
+            (ctrlShift, Key.V) => () => ShowVariable(vm),
+            (ctrlShift, Key.U) => () => InsertUnits(vm),
+            (ctrlShift, Key.P) => () => vm.PrintText(Editor.SelectedText),
+            (ctrlShift, Key.W) => () => _floating.Float(vm.ActiveWindow),
+            (ctrl, Key.H) => () => (_editedCells ?? ParametricCells).Edit("CopyHeadings"),
+            (ctrlAlt, Key.H) => ShowHelp,
+            (ctrlAlt, Key.T) => _floating.Tile,
+            (ctrlAlt, Key.C) => _floating.Cascade,
+            (ctrlAlt, Key.X) => () => vm.PlotCommand("New"),
+            (ctrlAlt, Key.B) => () => vm.PlotCommand("NewBars"),
+            (ctrlAlt, Key.Z) => () => vm.PlotCommand("NewSurface"),
+            (ctrlAlt, Key.P) => () => vm.PlotCommand("NewPolar"),
             (ctrl, Key.G) => Run(vm.UpdateGuessesCommand),
             (ctrl, Key.K) => Run(vm.CheckEquationsCommand),
             (ctrlAlt, Key.F) => Run(vm.ToggleFuncInfoCommand),
@@ -91,8 +116,12 @@ public partial class MainWindow : Window
         };
     }
 
+    /// <summary>Ctrl+Shift+C copies cells with their headings while a table has the focus.</summary>
+    private bool CopiesWithHeadings => (FocusManager?.GetFocusedElement() as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) != null;
+
     private Action? Dismiss(MainWindowViewModel vm)
     {
+        if (Editor.IsChoosing) return null; // the list of names closes itself
         if (vm.IsSolving) return () => vm.StopCommand.Execute(null);
         if (vm.ShowFindBar) return () => { vm.ShowFindBar = false; Editor.Focus(); };
         if (vm.ShowShortcutsPanel) return () => vm.ShowShortcutsPanel = false;
@@ -292,10 +321,10 @@ public partial class MainWindow : Window
 
     private void OnEditMenu(object? sender, RoutedEventArgs e)
     {
-        if (_editedCells != null) { _editedCells.Edit((string)((MenuItem)sender!).Tag!); return; }
+        if (_editedCells != null) { _editedCells.Edit((string)((Control)sender!).Tag!); return; }
         var box = _edited ?? Editor;
         box.Focus();
-        switch ((sender as MenuItem)?.Tag)
+        switch ((sender as Control)?.Tag)
         {
             case "Undo": box.Undo(); break;
             case "Redo": box.Redo(); break;
@@ -349,5 +378,188 @@ public partial class MainWindow : Window
         base.OnDataContextChanged(e);
         if (DataContext is MainWindowViewModel vm)
             vm.SetWindow(this);
+    }
+
+    // ----- the equations -----
+
+    /// <summary>The commands that EES has for the right mouse button in the Equations window.</summary>
+    private MenuFlyout EditorCommands(MainWindowViewModel vm)
+    {
+        var menu = new MenuFlyout();
+        var needSelection = new System.Collections.Generic.List<MenuItem>();
+        MenuItem Add(string header, string keys, Action run, bool selection = false)
+        {
+            var item = new MenuItem { Header = header, InputGesture = keys.Length > 0 ? KeyGesture.Parse(keys) : null };
+            item.Click += (_, _) => run();
+            menu.Items.Add(item);
+            if (selection) needSelection.Add(item);
+            return item;
+        }
+        Add("Comment { }", "Ctrl+Shift+OemOpenBrackets", () => Editor.Comment('{', '}'));
+        Add("Comment \" \"", "Ctrl+Shift+OemQuotes", () => Editor.Comment('"', '"'));
+        menu.Items.Add(new Separator());
+        Add("Cut", "Ctrl+X", Editor.Cut, true);
+        Add("Copy", "Ctrl+C", Editor.Copy, true);
+        Add("Paste", "Ctrl+V", Editor.Paste);
+        menu.Items.Add(new Separator());
+        Add("Variable Info", "Ctrl+Shift+V", () => ShowVariable(vm));
+        Add("Units List...", "Ctrl+Shift+U", () => InsertUnits(vm));
+        Add("Function Info", "Ctrl+Alt+F", () => vm.ToggleFuncInfoCommand.Execute(null));
+        Add("Show in Formatted Equations", "", () => ShowFormula(vm));
+        menu.Items.Add(new Separator());
+        Add("Print Selection...", "Ctrl+Shift+P", () => vm.PrintText(Editor.SelectedText), true);
+        menu.Opening += (_, _) => needSelection.ForEach(i => i.IsEnabled = Editor.SelectionStart != Editor.SelectionEnd);
+        return menu;
+    }
+
+    private void OnComment(object? sender, RoutedEventArgs e) => Editor.Comment('{', '}');
+
+    /// <summary>Puts text where the caret is: on a line of its own when it is an equation.</summary>
+    private void Insert(string text)
+    {
+        string all = Editor.Text ?? "";
+        int at = Editor.CaretIndex, start = at == 0 ? 0 : all.LastIndexOf('\n', at - 1) + 1;
+        bool equation = text.Contains('=') && !text.StartsWith('(') || text.StartsWith("CALL", StringComparison.OrdinalIgnoreCase) || text.Contains('\n');
+        if (equation && all[start..at].Trim().Length > 0)
+        {
+            at = all.IndexOf('\n', at) is >= 0 and var end ? end : all.Length;
+            if (at > 0 && all[at - 1] == '\r') at--;
+            text = "\n" + text;
+        }
+        (Editor.SelectionStart, Editor.SelectionEnd) = (at, at);
+        Editor.CaretIndex = at;
+        Editor.SelectedText = text;
+        Editor.Focus();
+    }
+
+    /// <summary>The name that the caret is in or beside.</summary>
+    private string NameAtCaret()
+    {
+        string text = Editor.Text ?? "";
+        static bool Part(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' or '|' or '`' or '#';
+        int from = Math.Min(Editor.CaretIndex, text.Length), to = from;
+        if (from > 0 && text[from - 1] == '(') to = --from; // behind the bracket of a function
+        while (from > 0 && Part(text[from - 1])) from--;
+        while (to < text.Length && Part(text[to])) to++;
+        return text[from..to];
+    }
+
+    private void ShowVariable(MainWindowViewModel vm)
+    {
+        string name = NameAtCaret();
+        vm.Show("VariableInfo");
+        int row = vm.VariableInfoRows.ToList().FindIndex(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || r.Name.StartsWith(name + "[", StringComparison.OrdinalIgnoreCase));
+        if (row >= 0) Avalonia.Threading.Dispatcher.UIThread.Post(() => VariableInfoList.ScrollIntoView(row), Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void ShowFormula(MainWindowViewModel vm)
+    {
+        int line = Editor.CaretLine;
+        vm.Show("Formatted");
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => FormulasView.Choose(line), Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private async void InsertUnits(MainWindowViewModel vm)
+    {
+        if (await UnitsDialog.Ask(this) is { } unit) Insert($"[{unit}]");
+    }
+
+    private void OnGoToError(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel { ErrorLine: > 0 } vm) SelectLine(vm.ErrorLine);
+    }
+
+    private void OnWarning(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is WarningRowItem { Line: > 0 } row) SelectLine(row.Line);
+    }
+
+    private void OnResidual(object? sender, RoutedEventArgs e)
+    {
+        if ((sender as Control)?.DataContext is ResidualRowItem { Line: > 0 } row) SelectLine(row.Line);
+    }
+
+    /// <summary>A line of the Debug window that names a line of the equations goes there.</summary>
+    private void OnDebugDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (sender is not TextBox { Text: { } text } box) return;
+        int at = Math.Min(box.CaretIndex, text.Length), start = at == 0 ? 0 : text.LastIndexOf('\n', at - 1) + 1, end = text.IndexOf('\n', at) is >= 0 and var next ? next : text.Length;
+        if (System.Text.RegularExpressions.Regex.Match(text[start..end], @"\bline\s+(\d+)") is { Success: true } m) SelectLine(int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    // ----- Formatted Equations -----
+
+    private void OnFormulas(object? sender, RoutedEventArgs e) => FormulaCommand((sender as Control)?.Tag as string ?? "", FormulasView.Chosen);
+
+    private async void FormulaCommand(string command, Core.Formatting.MathLine? line)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        switch (command)
+        {
+            case "Jump" when line != null: SelectLine(line.Line); break;
+            case "Latex": await vm.CopyLatexAsync(line?.Entry.Formula); break;
+            case "Picture": await vm.SaveFormulasAsync(FormulasView, line); break;
+        }
+    }
+
+    private void OnFormulaDoubleTapped(object? sender, TappedEventArgs e) => FormulaCommand("Jump", FormulasView.LineAt(e.GetPosition(FormulasView)));
+
+    private void OnFormulaContext(object? sender, ContextRequestedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        var line = e.TryGetPosition(FormulasView, out var place) ? FormulasView.LineAt(place) : FormulasView.Chosen;
+        var menu = new MenuFlyout();
+        void Add(string header, Action run, bool on = true)
+        {
+            var item = new MenuItem { Header = header, IsEnabled = on };
+            item.Click += (_, _) => run();
+            menu.Items.Add(item);
+        }
+        Add("Jump to Equation Window", () => FormulaCommand("Jump", line), line != null);
+        menu.Items.Add(new Separator());
+        Add(vm.FormulaNotes ? "Hide Comments" : "Display Comments", () => vm.FormulaNotes = !vm.FormulaNotes);
+        Add(vm.FormulaUnits ? "Hide Units of Constants" : "Display Units of Constants", () => vm.FormulaUnits = !vm.FormulaUnits);
+        menu.Items.Add(new Separator());
+        Add("Copy Equation as LaTeX", () => FormulaCommand("Latex", line), line?.Entry.Formula != null);
+        Add("Copy All as LaTeX", () => FormulaCommand("Latex", null));
+        Add("Save Equation as Picture...", () => FormulaCommand("Picture", line), line != null);
+        Add("Save All as Picture...", () => FormulaCommand("Picture", null));
+        menu.ShowAt(FormulasView, true);
+        e.Handled = true;
+    }
+
+    // ----- windows -----
+
+    private void OnFloat(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel vm) _floating.Float(vm.ActiveWindow);
+    }
+
+    private void OnTile(object? sender, RoutedEventArgs e) => _floating.Tile();
+    private void OnCascade(object? sender, RoutedEventArgs e) => _floating.Cascade();
+    private void OnHelp(object? sender, RoutedEventArgs e) => ShowHelp();
+    private void OnAbout(object? sender, RoutedEventArgs e) => HelpWindow.About(this);
+
+    private HelpWindow? _help;
+    private void ShowHelp()
+    {
+        if (_help == null)
+        {
+            _help = new HelpWindow { Icon = Icon };
+            _help.Closed += (_, _) => _help = null;
+            _help.Insert = text => { Activate(); Insert(text); };
+            _help.Show(this);
+        }
+        _help.Search(NameAtCaret());
+        _help.Activate();
+    }
+
+    /// <summary>The keys of the menus work in a window that stands on its own as well.</summary>
+    internal void OnFloatingKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || e.Key == Key.Escape || e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift && e.Key is < Key.F1 or > Key.F12) return;
+        if (CommandFor(vm, e.Key, e.KeyModifiers) is not { } command) return;
+        command();
+        e.Handled = true;
     }
 }

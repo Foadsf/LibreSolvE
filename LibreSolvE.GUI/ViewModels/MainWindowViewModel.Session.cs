@@ -93,8 +93,9 @@ public partial class MainWindowViewModel
             show(result);
             if (session.Messages.Count > 0)
             {
-                RemarksText = string.Join("\n", new[] { RemarksText }.Concat(session.Messages).Where(t => !string.IsNullOrEmpty(t)));
-                StatusText = KpiSummary + " · " + (session.Messages.Count == 1 ? session.Messages[0] : $"{session.Messages.Count} messages in the Solution window");
+                foreach (string message in session.Messages) WarningRows.Add(new WarningRowItem(0, "", message, ""));
+                CountWarnings();
+                StatusText = KpiSummary + " · " + (session.Messages.Count == 1 ? session.Messages[0] : $"{session.Messages.Count} messages in the Warnings window");
             }
         });
     }

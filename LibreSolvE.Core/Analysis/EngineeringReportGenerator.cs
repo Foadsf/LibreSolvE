@@ -158,8 +158,7 @@ public static class EngineeringReportGenerator
         if (result.FormattedEquations.Count > 0)
         {
             sb.AppendLine("<h2>Formatted Equations</h2><div class='mathbox'>");
-            foreach (var line in result.FormattedEquations)
-                sb.AppendLine($"<div>{E(line)}</div>");
+            sb.AppendLine(Formatting.MathSvg.Of(new Formatting.MathLayout().Page(result.Notation(), 900, 17)));
             sb.AppendLine("</div>");
         }
 
@@ -212,9 +211,11 @@ public static class EngineeringReportGenerator
         var sb = new StringBuilder();
         sb.AppendLine($"% LibreSolvE LaTeX Engineering Summary: {title}");
         foreach (string remark in result.Remarks) sb.AppendLine("% " + remark.ReplaceLineEndings(" "));
+        sb.AppendLine("% Needs \\usepackage{amsmath}");
         sb.AppendLine("\\begin{align*}");
-        foreach (var eq in result.FormattedEquations)
-            sb.AppendLine("  " + eq.Replace(" = ", " &= ").Replace("·", " \\cdot ") + " \\\\");
+        foreach (var entry in result.Notation())
+            if (entry.Formula == null) sb.AppendLine($"  &\\text{{{Formatting.MathNotation.LatexEscape(entry.Note!.ReplaceLineEndings(" "))}}} \\\\");
+            else sb.AppendLine($"  {Formatting.MathNotation.LatexAligned(entry.Formula, entry.Indent)} \\\\");
         sb.AppendLine("\\end{align*}");
         if (result.Store != null)
         {

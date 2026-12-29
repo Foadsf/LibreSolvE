@@ -212,11 +212,9 @@ public partial class MainWindowViewModel : ViewModelBase
     }
     public string SolveButtonLabel => IsSolving ? "■ Stop" : "▶ Solve";
 
-    private bool _isSidebarVisible = true;
+    private bool _isSidebarVisible;
     public bool IsSidebarVisible { get => _isSidebarVisible; set => SetProperty(ref _isSidebarVisible, value); }
 
-    private int _selectedTabIndex;
-    public int SelectedTabIndex { get => _selectedTabIndex; set => SetProperty(ref _selectedTabIndex, value); }
 
     public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
 
@@ -263,43 +261,12 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _lookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
     public string LookupTableText { get => _lookupTableText; set => SetProperty(ref _lookupTableText, value); }
 
-    // Clean segmented sub-views (eliminates tab bloat while covering all EES windows)
-    private bool _showSolutionTable = true;
-    public bool ShowSolutionTable { get => _showSolutionTable; set => SetProperty(ref _showSolutionTable, value); }
-    private bool _showVariableInfo;
-    public bool ShowVariableInfo { get => _showVariableInfo; set => SetProperty(ref _showVariableInfo, value); }
-    private bool _showArraysTable;
-    public bool ShowArraysTable { get => _showArraysTable; set => SetProperty(ref _showArraysTable, value); }
-    private bool _showLiveSliders;
-    public bool ShowLiveSliders { get => _showLiveSliders; set => SetProperty(ref _showLiveSliders, value); }
-    private bool _showLookupAnalyze;
-    public bool ShowLookupAnalyze { get => _showLookupAnalyze; set => SetProperty(ref _showLookupAnalyze, value); }
 
     private string _arraysTableText = "Solve a model containing array variables to fill the Arrays window.";
     public string ArraysTableText { get => _arraysTableText; set => SetProperty(ref _arraysTableText, value); }
 
-    private bool _showFormattedMath = true;
-    public bool ShowFormattedMath { get => _showFormattedMath; set => SetProperty(ref _showFormattedMath, value); }
-    private bool _showBlocksMath;
-    public bool ShowBlocksMath { get => _showBlocksMath; set => SetProperty(ref _showBlocksMath, value); }
-    private bool _showIntegralMath;
-    public bool ShowIntegralMath { get => _showIntegralMath; set => SetProperty(ref _showIntegralMath, value); }
-    private bool _showCalculatorMath;
-    public bool ShowCalculatorMath { get => _showCalculatorMath; set => SetProperty(ref _showCalculatorMath, value); }
 
-    private bool _showSweepAnalyze = true;
-    public bool ShowSweepAnalyze { get => _showSweepAnalyze; set => SetProperty(ref _showSweepAnalyze, value); }
-    private bool _showOptAnalyze;
-    public bool ShowOptAnalyze { get => _showOptAnalyze; set => SetProperty(ref _showOptAnalyze, value); }
-    private bool _showCurveFitAnalyze;
-    public bool ShowCurveFitAnalyze { get => _showCurveFitAnalyze; set => SetProperty(ref _showCurveFitAnalyze, value); }
-    private bool _showUncAnalyze;
-    public bool ShowUncAnalyze { get => _showUncAnalyze; set => SetProperty(ref _showUncAnalyze, value); }
 
-    private bool _showThermoFluid = true;
-    public bool ShowThermoFluid { get => _showThermoFluid; set => SetProperty(ref _showThermoFluid, value); }
-    private bool _showThermoPi;
-    public bool ShowThermoPi { get => _showThermoPi; set => SetProperty(ref _showThermoPi, value); }
 
     private string _piSummaryText = "";
     public string PiSummaryText
@@ -323,17 +290,9 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _unitSystemSummary = "SI mass C kPa kJ Rad";
     public string UnitSystemSummary { get => _unitSystemSummary; set => SetProperty(ref _unitSystemSummary, value); }
 
-    private string _remarksText = "";
-    /// <summary>Values that did not come from the equations, and notes on the property data.</summary>
-    public string RemarksText { get => _remarksText; set { if (SetProperty(ref _remarksText, value)) OnPropertyChanged(nameof(HasRemarks)); } }
-    public bool HasRemarks => _remarksText.Length > 0;
-
     private string _errorBanner = "";
-    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value ?? ""); OnPropertyChanged(nameof(HasErrorBanner)); } }
+    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value ?? ""); OnPropertyChanged(nameof(HasErrorBanner)); ErrorLine = LineIn(_errorBanner); } }
     public bool HasErrorBanner => !string.IsNullOrWhiteSpace(_errorBanner);
-
-    private string _formattedEquationsText = "";
-    public string FormattedEquationsText { get => _formattedEquationsText; set => SetProperty(ref _formattedEquationsText, value); }
 
     private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep'\nto populate the Parametric Table and Plot.";
     public string ParametricSummaryText { get => _parametricSummaryText; set => SetProperty(ref _parametricSummaryText, value); }
@@ -582,7 +541,6 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand PlotLookupTableCommand { get; }
     public ICommand CopyArraysCsvCommand { get; }
     public ICommand ToggleShortcutsCommand { get; }
-    public ICommand ToggleCommentCommand { get; }
     public ICommand ToggleFuncInfoCommand { get; }
     public ICommand PasteFuncInfoCommand { get; }
     public ICommand CheckEquationsCommand { get; }
@@ -618,7 +576,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportLatexReportCommand = new AsyncRelayCommand(ExportLatexReportAsync);
         ToggleUnitConverterCommand = new RelayCommand(() => { ShowUnitConverter = !ShowUnitConverter; UpdateUnitConversionPreview(); });
         PasteUnitConvCommand = new RelayCommand(() => { InsertSnippet(ConvFormulaPreview); ShowUnitConverter = false; StatusText = $"Inserted: {ConvFormulaPreview}"; });
-        ToggleContourSetupCommand = new RelayCommand(() => { SelectedTabIndex = 1; ShowContourSetup = !ShowContourSetup; });
+        ToggleContourSetupCommand = new RelayCommand(() => { Show("Plots"); ShowContourSetup = !ShowContourSetup; });
         RunContourPlotCommand = new RelayCommand(RunContourPlot);
         LookupFluidCommand = new RelayCommand(RunFluidLookup);
         PlotFluidDomeCommand = new RelayCommand<string>(RunPlotFluidDome);
@@ -630,22 +588,22 @@ public partial class MainWindowViewModel : ViewModelBase
         ApplyUnitConfigCommand = new RelayCommand(ApplyUnitConfigAndSolve);
         RunCurveFitCommand = new RelayCommand(RunCurveFit);
         EvaluateCalculatorCommand = new RelayCommand(EvaluateCalculator);
-        ShowSolutionWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = true; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = false; });
-        ShowVariableInfoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = true; ShowArraysTable = false; ShowLiveSliders = false; });
-        ShowArraysWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = true; ShowLiveSliders = false; });
-        ShowLiveSlidersCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = true; });
-        ShowPlotsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 1; });
-        ShowFormattedWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = true; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = false; });
-        ShowBlocksResidualsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = true; ShowIntegralMath = false; ShowCalculatorMath = false; });
-        ShowIntegralWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = true; ShowCalculatorMath = false; });
-        ShowCalculatorWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = true; });
-        ShowParametricWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = true; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowOptimizeWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = true; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowCurveFitWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = true; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowUncertaintyWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = true; ShowLookupAnalyze = false; });
-        ShowLookupWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = true; });
-        ShowThermoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = true; ShowThermoPi = false; });
-        ShowPiWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = false; ShowThermoPi = true; });
+        ShowSolutionWindowCommand = new RelayCommand(() => Show("Solution"));
+        ShowVariableInfoWindowCommand = new RelayCommand(() => Show("VariableInfo"));
+        ShowArraysWindowCommand = new RelayCommand(() => Show("Arrays"));
+        ShowLiveSlidersCommand = new RelayCommand(() => Show("Sliders"));
+        ShowPlotsWindowCommand = new RelayCommand(() => Show("Plots"));
+        ShowFormattedWindowCommand = new RelayCommand(() => Show("Formatted"));
+        ShowBlocksResidualsWindowCommand = new RelayCommand(() => Show("Residuals"));
+        ShowIntegralWindowCommand = new RelayCommand(() => Show("Integral"));
+        ShowCalculatorWindowCommand = new RelayCommand(() => Show("Calculator"));
+        ShowParametricWindowCommand = new RelayCommand(() => Show("Parametric"));
+        ShowOptimizeWindowCommand = new RelayCommand(() => Show("MinMax"));
+        ShowCurveFitWindowCommand = new RelayCommand(() => Show("CurveFit"));
+        ShowUncertaintyWindowCommand = new RelayCommand(() => Show("Uncertainty"));
+        ShowLookupWindowCommand = new RelayCommand(() => Show("Lookup"));
+        ShowThermoWindowCommand = new RelayCommand(() => Show("Fluids"));
+        ShowPiWindowCommand = new RelayCommand(() => Show("Pi"));
         ToggleFindBarCommand = new RelayCommand(() => { ShowFindBar = !ShowFindBar; if (ShowFindBar) UpdateFindCount(); });
         ReplaceAllCommand = new RelayCommand(ExecuteReplaceAll);
         ZoomInCommand = new RelayCommand(() => Zoom(1));
@@ -654,7 +612,6 @@ public partial class MainWindowViewModel : ViewModelBase
         PlotLookupTableCommand = new RelayCommand(PlotSelectedLookupTable);
         CopyArraysCsvCommand = new AsyncRelayCommand(CopyArraysCsvAsync);
         ToggleShortcutsCommand = new RelayCommand(() => ShowShortcutsPanel = !ShowShortcutsPanel);
-        ToggleCommentCommand = new RelayCommand(ToggleCommentEquations);
         ToggleFuncInfoCommand = new RelayCommand(() => { ShowFuncInfoBuilder = !ShowFuncInfoBuilder; UpdateFuncInfoPreview(); });
         PasteFuncInfoCommand = new RelayCommand(() => { InsertSnippet(BuilderPreview); ShowFuncInfoBuilder = false; StatusText = $"Inserted: {BuilderPreview}"; });
         CheckEquationsCommand = new RelayCommand(RunCheckEquations);
@@ -674,6 +631,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         else if (Examples.Count > 0 && Program.InitialMacroPath == null)
         {
+            IsSidebarVisible = true;
             SelectedExample = Examples[0];
         }
     }
@@ -773,7 +731,11 @@ public partial class MainWindowViewModel : ViewModelBase
         ResidualRows.Clear();
         UnitIssueRows.Clear();
         IntegralTableVM.UpdateFromIntegralTable(new Dictionary<string, List<double>>());
-        RemarksText = PiSummaryText = FormattedEquationsText = "";
+        PiSummaryText = "";
+        Formulas = null;
+        DebugText = "";
+        WarningRows.Clear();
+        CountWarnings();
         ArraysTableText = "The model is not solved.";
         RebuildPlots(null, null);
     }
@@ -797,26 +759,10 @@ public partial class MainWindowViewModel : ViewModelBase
         KpiSummary = StatusText = "New model";
     }
 
-    private void ToggleCommentEquations()
-    {
-        string text = EquationsVM.EquationText ?? "";
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        for (int i = 0; i < lines.Length; i++)
-        {
-            string t = lines[i].Trim();
-            if (string.IsNullOrEmpty(t) || t.StartsWith("$")) continue;
-            if (t.StartsWith("{") && t.EndsWith("}"))
-                lines[i] = t.Length >= 2 ? t[1..^1].Trim() : t;
-            else
-                lines[i] = "{ " + lines[i] + " }";
-            break;
-        }
-        EquationsVM.EquationText = string.Join(Environment.NewLine, lines);
-    }
-
     private void InsertSnippet(string? snippet)
     {
         if (string.IsNullOrEmpty(snippet)) return;
+        if (InsertAtCaret != null) { InsertAtCaret(snippet); return; }
         EquationsVM.EquationText = (EquationsVM.EquationText ?? "").TrimEnd() + Environment.NewLine + snippet + Environment.NewLine;
     }
 
@@ -899,12 +845,12 @@ public partial class MainWindowViewModel : ViewModelBase
     private void ShowSolution(LseExecutionResult res, SolverSettings settings)
     {
         _lastResult = res;
+        _lastChecked = null;
         UnitSystemSummary = res.UnitSystem.ToString();
         ShowUnitSystem(res.UnitSystem);
 
-        FormattedEquationsText = res.FormattedEquations.Count > 0
-            ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
-            : "(No equations parsed)";
+        ShowFormulas();
+        ShowChecks(res);
 
         UnitIssueRows.Clear();
         if (res.UnitReport != null)
@@ -931,13 +877,12 @@ public partial class MainWindowViewModel : ViewModelBase
             }
             foreach (var er in res.SolveReport.Residuals)
             {
-                string blkLbl = er.BlockIndex >= 0 ? $"#{er.BlockIndex}" : "Exp";
+                string blkLbl = er.BlockIndex >= 0 ? $"{er.BlockIndex}" : "–";
                 ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
             }
         }
         HasNoBlocks = BlockRows.Count == 0;
         var display = LibreSolvE.Core.Session.DisplayDirectives.Of(res);
-        RemarksText = string.Join("\n", res.Succeeded && !display.Hidden.Contains("Warnings") ? res.Remarks : Array.Empty<string>());
 
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
@@ -951,8 +896,8 @@ public partial class MainWindowViewModel : ViewModelBase
             ErrorBanner = res.DiagramConflict ?? "";
             int blk = res.SolveReport?.BlockCount ?? 0;
             double maxR = res.SolveReport?.MaxResidual ?? 0.0;
-            string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
-            KpiSummary = $"Solved in {res.ElapsedMs:F2} ms · {blk} block(s) · Res {maxR:E2}{uStr}";
+            string uStr = res.UnitReport?.IsConsistent == false ? (res.UnitReport.Issues.Count == 1 ? " · 1 unit warning" : $" · {res.UnitReport.Issues.Count} unit warnings") : " · units OK";
+            KpiSummary = $"Solved in {Took(res.ElapsedMs)}" + (blk > 0 ? $" · largest residual {maxR:0.0E+0}" : "") + uStr;
             StatusText = KpiSummary;
             var outSb = new StringBuilder();
             var piSb = new StringBuilder();
@@ -1030,7 +975,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StylePlot(plt, $"Curve Fit: {fit.Equation}", "X", "Y");
             plt.Axes.AutoScale();
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"Curve Fit ({fit.Model})" });
-            OnPropertyChanged(nameof(PlotsTabHeader));
+            WindowOf("Plots").Title = PlotsTabHeader;
             StatusText = $"Curve fit ({fit.Model}): R² = {fit.RSquared:F6}, RMSE = {fit.Rmse:G4}. Check Plots tab!";
         }
         catch (Exception ex)
@@ -1267,8 +1212,8 @@ public partial class MainWindowViewModel : ViewModelBase
         plt.XLabel(tbl.Columns[0]);
         plt.YLabel(tbl.Columns[1]);
         PlotViewModels.Insert(0, new ScottPlotViewModel { Title = tbl.Name, Plot = plt });
-        OnPropertyChanged(nameof(PlotsTabHeader));
-        SelectedTabIndex = 1;
+        WindowOf("Plots").Title = PlotsTabHeader;
+        Show("Plots");
     }
 
     private void UpdateGuessesFromSolution()
@@ -1376,6 +1321,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private void LoadDocument(EesDocument doc, string path, bool solve = true)
     {
         if (File.Exists(path)) Core.Session.RecentFiles.Add(path);
+        IsSidebarVisible = false; // room for the user's own model
         _filePath = path;
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
         _activeLookupTables = new LookupTableStore();
@@ -1567,7 +1513,7 @@ public partial class MainWindowViewModel : ViewModelBase
             plt.Axes.AutoScale();
             PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "ODE Trajectory" });
         }
-        OnPropertyChanged(nameof(PlotsTabHeader));
+        WindowOf("Plots").Title = PlotsTabHeader;
         DrawDiagram();
     }
 
@@ -1813,36 +1759,36 @@ public partial class MainWindowViewModel : ViewModelBase
         BuilderPreview = $"{lhs} = {BuilderProperty}({BuilderFluid}, {args})";
     }
 
+    private static string Took(double ms) => ms < 1000 ? $"{ms:F0} ms" : $"{ms / 1000:F1} s";
+
+    /// <summary>Check/Format: errors, the number of equations and variables, and units, without solving.</summary>
     private void RunCheckEquations()
     {
-        string source = EquationsVM.EquationText ?? "";
-        if (string.IsNullOrWhiteSpace(source))
+        if (string.IsNullOrWhiteSpace(EquationsVM.EquationText)) { KpiSummary = StatusText = "No equations to check."; return; }
+        InBackground("Checking", (doc, path, options) =>
         {
-            StatusText = "Check Equations: empty model.";
-            return;
-        }
-        try
+            options.CheckOnly = true;
+            return LseEngine.RunDocument(doc, path, options);
+        }, result =>
         {
-            var pp = LibreSolvE.Core.IO.EesPreprocessor.Process(source, new LibreSolvE.Core.IO.EesPreprocessContext
+            _lastChecked = result;
+            ShowFormulas();
+            ShowChecks(result);
+            if (result.FailureMessage is { Length: > 0 } wrong)
             {
-                BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath)
-            });
-            var ast = LseEngine.ParseToAst(pp.ExpandedSource);
-            int eqCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.EquationNode);
-            int dupCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.DuplicateNode);
-            int callCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.CallStatementNode);
-            int fnCount = ast.Functions.Count + ast.Procedures.Count + ast.Subprograms.Count;
-            ErrorBanner = "";
-            KpiSummary = $"Check OK · {eqCount} eqns, {dupCount} DUPLICATE, {callCount} CALL, {fnCount} sub/fn · 0 syntax errors";
-            StatusText = KpiSummary;
-        }
-        catch (Exception ex)
-        {
-            ErrorBanner = $"Check Equations Syntax Error: {ex.Message}";
-            KpiSummary = "Check Failed (Syntax Error)";
-            StatusText = KpiSummary;
-        }
+                ErrorBanner = wrong;
+                KpiSummary = StatusText = result.ParseSucceeded ? "The equations cannot be solved as they are" : "Syntax error";
+                return;
+            }
+            var check = ModelCheck.Of(result);
+            KpiSummary = StatusText = check == null ? "No syntax errors" : $"No syntax errors · {check.Equations} equations, {check.Variables} variables"
+                + (check.Open.Count == 0 && check.Surplus.Count == 0 ? "" : check.Equations == check.Variables ? ", but not all are determined" : check.Equations < check.Variables ? $": {check.Variables - check.Equations} more needed" : $": {check.Equations - check.Variables} too many");
+            if (check is { Open.Count: > 0 } or { Surplus.Count: > 0 }) Show("Debug");
+        });
     }
+
+    /// <summary>What Check/Format read, which the Formatted Equations window shows until the model is solved.</summary>
+    private LseExecutionResult? _lastChecked;
 
     private double[] ApplyLogYIfEnabled(double[] ys)
     {
@@ -2034,8 +1980,8 @@ public partial class MainWindowViewModel : ViewModelBase
             plt.Axes.AutoScale();
 
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt });
-            OnPropertyChanged(nameof(PlotsTabHeader));
-            SelectedTabIndex = 1;
+            WindowOf("Plots").Title = PlotsTabHeader;
+            Show("Plots");
             KpiSummary = StatusText = $"Contour of {zv}: {grid.ConvergedCells} of {grid.TotalCells} points solved";
         });
     }
@@ -2116,8 +2062,8 @@ public partial class MainWindowViewModel : ViewModelBase
             StylePlot(plt, pd.Settings.Title, pd.Settings.XLabel, pd.Settings.YLabel);
             plt.Axes.AutoScale();
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"{SelectedFluid} {diag}" });
-            OnPropertyChanged(nameof(PlotsTabHeader));
-            SelectedTabIndex = 1;
+            WindowOf("Plots").Title = PlotsTabHeader;
+            Show("Plots");
             StatusText = $"Generated {SelectedFluid} {diag} Property Diagram.";
         }
         catch (Exception ex)

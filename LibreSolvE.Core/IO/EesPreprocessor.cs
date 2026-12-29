@@ -408,6 +408,7 @@ public static partial class EesPreprocessor
     }
 
     /// <summary>Directives that are carried out, or that need nothing done because LibreSolvE always works that way.</summary>
+    public static IReadOnlyCollection<string> Directives => KnownDirectives;
     private static readonly HashSet<string> KnownDirectives = new(StringComparer.OrdinalIgnoreCase)
     {
         "Allow", "Arrays", "Attributes", "AutoSetUnits", "AutoUnits", "Bookmark", "CheckUnits", "ClearLookup", "ClearParametric", "Common", "Complex", "Constant", "ConvertEESREFPROPUnits", "CopyToLookup",
