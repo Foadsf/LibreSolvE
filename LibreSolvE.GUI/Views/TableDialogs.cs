@@ -140,7 +140,7 @@ public static class TableDialogs
     {
         var by = Choice(column, Enumerable.Range(0, table.ColumnCount).Select(c => table.Heading(c).Name).ToArray());
         var order = Choice(0, "Increasing", "Decreasing");
-        var what = Choice(0, "All columns (the rows stay together)", "This column only");
+        var what = Choice(0, "Whole rows", "This column only");
         TextBox from = Box("First row", $"{first + 1}"), to = Box("Last row", $"{last + 1}");
         return SmallDialog.Build("Sort", 420, new (string, Control)[] { ("Column", by), ("Order", order), ("Apply to", what), ("Rows", Side(from, Word("to"), to)) }, () =>
         {
