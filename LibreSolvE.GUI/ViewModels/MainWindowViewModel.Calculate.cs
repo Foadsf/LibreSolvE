@@ -115,6 +115,7 @@ public partial class MainWindowViewModel
             if (_lastResult is not { NeedsTable: { } table } waiting) { ShowRequestedWindow(_lastResult!); return; }
             ErrorBanner = "";
             if (ParametricTableNames.Contains(table)) SelectedParametricTable = table;
+            SolutionVM.WaitsFor = table;
             KpiSummary = "Opened";
             StatusText = $"This model is solved with its table {table}: press F3.";
             ShowRequestedWindow(waiting);

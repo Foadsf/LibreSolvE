@@ -90,7 +90,7 @@ public class SolutionViewModel : ViewModelBase
 
     public void UpdateResults(VariableStore? store, bool withArrays = true, Func<string, LibreSolvE.Core.Session.VariableLook>? looks = null, bool failed = false)
     {
-        _failed = failed;
+        (_failed, _waitsFor) = (failed, null);
         int hidden = 0;
         var items = new List<VariableResultItem>();
         if (store != null)
@@ -164,10 +164,14 @@ public class SolutionViewModel : ViewModelBase
     /// <summary>In place of the values when there are none.</summary>
     public string EmptyNote => Variables.Count > 0 ? ""
         : _allVariables.Count > 0 ? "No variable matches the filter."
+        : WaitsFor != null ? $"This model is solved with its table {WaitsFor}: press F3."
         : _failed ? "No solution. The message at the top says why; Residuals (F11) shows how far each equation got."
         : "Solve with F2 to see the values here.";
     public bool IsEmpty => Variables.Count == 0;
     private bool _failed;
+    private string? _waitsFor;
+    /// <summary>The table that a model without a solution of its own is solved with.</summary>
+    public string? WaitsFor { get => _waitsFor; set { _waitsFor = value; OnPropertyChanged(nameof(EmptyNote)); } }
 
     /// <summary>A comma belongs to names of matrices: T[1,2].</summary>
     private static string Cell(string text) => text.AsSpan().IndexOfAny(",\"\n") < 0 ? text : "\"" + text.Replace("\"", "\"\"") + "\"";
