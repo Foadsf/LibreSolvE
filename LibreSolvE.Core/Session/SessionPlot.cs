@@ -39,6 +39,7 @@ public sealed partial class SessionPlot
     {
         change(Data, _session);
         _changes.Add(change);
+        _undone.Clear();
     }
 
     /// <summary>Makes the plot again from the tables as they are now. Curves without "automatic update" keep their points.</summary>

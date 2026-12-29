@@ -31,6 +31,7 @@ public sealed partial class LookupTable
     public Dictionary<(int Row, int Column), string> Text { get; } = new();
     /// <summary>How the numbers of a column are shown, by its name, where that is not the automatic format.</summary>
     public Dictionary<string, string> Formats { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public IO.TableLook Look { get; } = new();
 
     public LookupTable(string name) => Name = name;
 

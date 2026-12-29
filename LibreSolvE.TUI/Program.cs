@@ -796,7 +796,7 @@ internal sealed partial class WorkbenchWindow : Window
         if (res.SolveReport is { } report)
         {
             sb.AppendLine($"{report.BlockCount} blocks, largest {report.MaxBlockSize}, largest residual {report.MaxResidual:E2}\n");
-            foreach (var e in report.Residuals) sb.AppendLine($"block {(e.BlockIndex >= 0 ? e.BlockIndex.ToString() : "0"),4}  residual {e.Residual,9:E1}  relative {e.RelativeResidual,8:E1}  {e.Equation}");
+            foreach (var e in report.Residuals) sb.AppendLine($"block {(e.BlockIndex >= 0 ? e.BlockIndex.ToString() : "0"),4}  residual {e.Residual,9:E1}  relative {e.RelativeResidual,8:E1}  units {res.UnitReport?.StatusOf(e.Line) ?? "",-2}  {e.Equation}");
             if (report.Blocks.Count > 0) sb.AppendLine("\nBlock  Size  Iterations   Residual  Variables");
             foreach (var b in report.Blocks) sb.AppendLine($"{b.BlockIndex,5} {b.Size,5} {b.Iterations,11} {b.MaxResidual,10:E1}  {string.Join(", ", b.Variables.Take(8))}{(b.Variables.Count > 8 ? ", ..." : "")}");
         }
@@ -833,7 +833,7 @@ internal sealed partial class WorkbenchWindow : Window
         if (!display.Hidden.Contains("Warnings")) foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
         if (sb.Length > 0) sb.AppendLine();
         var looks = VariableLook.In(res, _doc);
-        var keys = res.Store!.GetAllVariableNames().Select(n => (Name: n, Look: looks(n))).Where(k => k.Look.Key != null).ToList();
+        var keys = res.Store!.GetAllVariableNames().Select(n => (Name: n, Look: looks(n))).Where(k => k.Look.Key != null).OrderBy(k => k.Look.KeyOrder).ToList();
         foreach (var (name, look) in keys)
             sb.AppendLine($"KEY {name,-18} = {look.Value ?? TextGrid.Number(res.Store.GetVariable(name)),-14} {(res.Store.GetUnit(name) is { Length: > 0 } u ? "[" + u + "]" : ""),-14} {look.Key}");
         if (keys.Count > 0) sb.AppendLine();
@@ -869,7 +869,8 @@ internal sealed partial class WorkbenchWindow : Window
             var now = info.Entries("-infinity", "infinity");
             // What a $VarInfo line says counts and is changed in the equations, so it is not offered here.
             var told = LibreSolvE.Core.Evaluation.VariableDirective.For(info.Name, directives);
-            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units), ("Format (F2 N5 E3 G4 T1 D1 H)", info.Display, told?.Display) };
+            const string KeyField = "Key variable: comment, - for none";
+            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units), ("Format (F2 N5 E3 G4 T1 D1 H)", info.Display, told?.Display), (KeyField, info.KeyOrder > 0 ? info.KeyComment : "-", told?.Key) };
             var open = fields.Where(f => f.Item3 == null).Select(f => (f.Item1, f.Item2)).ToArray();
             if (open.Length == 0) { MessageBox.Query("Variable Information", $"A $VarInfo line in the equations sets everything about {info.Name}.", "OK"); return; }
             Ask(info.Name, open, values =>
@@ -878,6 +879,13 @@ internal sealed partial class WorkbenchWindow : Window
                 info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
                 info.Display = Entry("Format (F2 N5 E3 G4 T1 D1 H)", info.Display);
                 info.Units = Entry("Units", info.Units);
+                if (told?.Key == null)
+                {
+                    string key = Entry(KeyField, "").Trim();
+                    info.KeyComment = key == "-" ? "" : key;
+                    if (key == "-") info.KeyOrder = 0;
+                    else if (info.KeyOrder == 0) info.KeyOrder = _doc.Variables.Max(v => v.KeyOrder) + 1;
+                }
                 if (_lastResult is { Succeeded: true } solved) ShowSolution(solved);
             });
             list.SetSource(names.Select(Row).ToList());

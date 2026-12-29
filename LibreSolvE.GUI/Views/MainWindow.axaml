@@ -472,6 +472,7 @@
                                            FontSize="11.5"
                                            Foreground="{DynamicResource TextMuted}"
                                            VerticalAlignment="Center" />
+                                <Button Classes="subtle" Content="Protected" Command="{Binding UnprotectCommand}" IsVisible="{Binding EquationsProtected}" Padding="7,1" FontSize="11" ToolTip.Tip="The equations cannot be changed. Choose this to change them again." />
                             </StackPanel>
 
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
@@ -581,6 +582,7 @@
                                              AutomationProperties.Name="Equations Editor"
                                              AutomationProperties.AutomationId="EquationsEditor"
                                              Text="{Binding EquationsVM.EquationText}"
+                                             IsReadOnly="{Binding EquationsProtected}"
                                              ErrorLine="{Binding ErrorLine, Mode=OneWay}"
                                              FontFamily="Cascadia Code,JetBrains Mono,Consolas,Monospace"
                                              FontSize="{Binding EditorFontSize}" />
@@ -646,6 +648,8 @@
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
+                                            <ToggleButton Content="{Binding SolutionVM.KeysLabel}" IsChecked="{Binding SolutionVM.KeysOnly}" IsVisible="{Binding SolutionVM.HasKeys}" FontSize="11.5" Padding="9,4" CornerRadius="7"
+                                                          ToolTip.Tip="Only the key variables, with their comments. A right click on a variable makes it one." />
                                             <Button Classes="subtle" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
                                             <ComboBox
                                                       ItemsSource="{Binding SolutionVM.PrecisionOptions}"
@@ -802,7 +806,7 @@
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
 
-                                            <TextBlock Text="RESIDUALS (LEFT SIDE MINUS RIGHT SIDE)" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
+                                            <TextBlock Text="LINE, BLOCK, RESIDUAL (LEFT SIDE MINUS RIGHT SIDE), RELATIVE, UNITS, EQUATION" FontSize="10.5" FontWeight="SemiBold" LetterSpacing="0.6" Foreground="{DynamicResource TextMuted}" Margin="0,6,0,0" />
                                             <ItemsControl ItemsSource="{Binding ResidualRows}">
                                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                                 <ItemsControl.ItemTemplate>
@@ -813,13 +817,15 @@
                                                                 <ColumnDefinition Width="42" />
                                                                 <ColumnDefinition Width="82" />
                                                                 <ColumnDefinition Width="72" />
+                                                                <ColumnDefinition Width="30" />
                                                                 <ColumnDefinition Width="*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Grid.Column="0" Text="{Binding Line, StringFormat='L{0}'}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11.5" />
                                                             <TextBlock Grid.Column="1" Text="{Binding BlockLabel}" Foreground="{DynamicResource AccentPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" />
                                                             <TextBlock Grid.Column="2" Text="{Binding Residual}" Classes="residual" Classes.fails="{Binding Fails}" FontFamily="Consolas,Monospace" FontSize="11.5" />
                                                             <TextBlock Grid.Column="3" Text="{Binding RelResidual}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11" />
-                                                            <TextBlock Grid.Column="4" Text="{Binding Equation}" Foreground="{DynamicResource TextPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Grid.Column="4" Text="{Binding Units}" Classes="residual" Classes.fails="{Binding UnitsWrong}" FontFamily="Consolas,Monospace" FontSize="11" ToolTip.Tip="Units: OK, ? for a problem, X for an equation that is not checked" />
+                                                            <TextBlock Grid.Column="5" Text="{Binding Equation}" Foreground="{DynamicResource TextPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
                                                         </Grid></Button>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
@@ -978,9 +984,23 @@
                                                                     <Button DockPanel.Dock="Right" Classes="subtle" Content="Plot ▾" Click="OnPlotMenu" Padding="10,2" FontSize="11.5" AutomationProperties.Name="{Binding Name, StringFormat='Commands for {0}'}" />
                                                                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimary}" />
                                                                 </DockPanel>
+                                                                <WrapPanel DockPanel.Dock="Top" IsVisible="{Binding IsEdited}" Margin="4,0,0,2">
+                                                                    <Button Classes="subtle" Content="Text" Tag="Text" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Line" Tag="Line" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Arrow" Tag="Arrow" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Box" Tag="Box" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Ellipse" Tag="Ellipse" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Properties..." Tag="Properties" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="To front" Tag="ToFront" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="To back" Tag="ToBack" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Delete" Tag="Delete" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Undo" Tag="Undo" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Redo" Tag="Redo" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                    <Button Classes="subtle" Content="Done" Tag="Done" Click="OnPlotItem" Padding="8,2" Margin="0,0,5,5" FontSize="11.5" />
+                                                                </WrapPanel>
                                                                 <Panel>
                                                                     <views:ScottPlotView PlotSource="{Binding Plot}" Height="400" IsVisible="{Binding IsInteractive}" />
-                                                                    <views:PlotSceneView Plot="{Binding Drawing}" IsVisible="{Binding !IsInteractive}" HorizontalAlignment="Center" DoubleTapped="OnPlotDoubleTapped" ContextRequested="OnPlotContext" />
+                                                                    <views:PlotSceneView Plot="{Binding Drawing}" Edited="{Binding Edited}" ItemsChanged="{Binding ItemsChanged}" IsVisible="{Binding !IsInteractive}" HorizontalAlignment="Center" DoubleTapped="OnPlotDoubleTapped" ContextRequested="OnPlotContext" />
                                                                 </Panel>
                                                             </DockPanel>
                                                         </Border>

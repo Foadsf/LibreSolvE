@@ -104,6 +104,8 @@ public sealed class EditorLines : Control
     /// <summary>Of the font, so that the marks move with the zoom.</summary>
     public double LineSize { get => GetValue(LineSizeProperty); set => SetValue(LineSizeProperty, value); }
     public TextPresenter? Presenter { get; set; }
+    /// <summary>The highlighted lines, from 1.</summary>
+    public IReadOnlyCollection<int> Marked { get; set; } = Array.Empty<int>();
 
     static EditorLines() => AffectsRender<EditorLines>(ErrorLineProperty, CaretProperty, TextProperty, LineSizeProperty);
 
@@ -117,6 +119,7 @@ public sealed class EditorLines : Control
         string all = Text ?? "";
         int line = all.AsSpan(0, Math.Min(Caret, all.Length)).Count('\n');
         context.FillRectangle(SceneDrawing.BrushOf(dark ? "#1A2436" : "#F3F7FC"), new Rect(0, text.Bounds.Top + line * height, Bounds.Width, height));
+        foreach (int marked in Marked) context.FillRectangle(SceneDrawing.BrushOf(dark ? "#4A4215" : "#FFF3A3"), new Rect(0, text.Bounds.Top + (marked - 1) * height, Bounds.Width, height));
         if (ErrorLine < 1) return;
         var wrong = new Rect(0, text.Bounds.Top + (ErrorLine - 1) * height, Bounds.Width, height);
         context.FillRectangle(SceneDrawing.BrushOf(dark ? "#4A1D24" : "#FDE4E4"), wrong);
@@ -139,6 +142,8 @@ public sealed class EquationEditor : TextBox
     private readonly ListBox _choices = new() { MaxHeight = 210, MinWidth = 260, Focusable = false, BorderThickness = new Thickness(0), Padding = new Thickness(2) };
     private readonly Popup _popup = new() { Placement = PlacementMode.AnchorAndGravity, PlacementAnchor = Avalonia.Controls.Primitives.PopupPositioning.PopupAnchor.BottomLeft, PlacementGravity = Avalonia.Controls.Primitives.PopupPositioning.PopupGravity.BottomRight, IsLightDismissEnabled = false };
     private TextPresenter? _text;
+    private EditorLines? _lines;
+    private readonly SortedSet<int> _marked = new();
 
     public EquationEditor()
     {
@@ -159,7 +164,7 @@ public sealed class EquationEditor : TextBox
     {
         base.OnApplyTemplate(e);
         _text = e.NameScope.Find<TextPresenter>("PART_TextPresenter");
-        if (e.NameScope.Find<EditorLines>("PART_Lines") is { } lines) lines.Presenter = _text;
+        if (e.NameScope.Find<EditorLines>("PART_Lines") is { } lines) (_lines, lines.Presenter, lines.Marked) = (lines, _text, _marked);
         if (e.NameScope.Find<Panel>("PART_Room") is { } room)
         {
             (_popup.Parent as Panel)?.Children.Remove(_popup);
@@ -178,7 +183,9 @@ public sealed class EquationEditor : TextBox
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == TextProperty) ErrorLine = 0;
+        if (change.Property != TextProperty) return;
+        ErrorLine = 0;
+        if (_marked.Count > 0) MoveMarks(change.GetOldValue<string?>() ?? "", change.GetNewValue<string?>() ?? "");
     }
 
     protected override void OnLostFocus(Avalonia.Interactivity.RoutedEventArgs e)
@@ -220,6 +227,7 @@ public sealed class EquationEditor : TextBox
 
     private void OnKeysOfChoices(object? sender, KeyEventArgs e)
     {
+        if (IsReadOnly && e.Key is Key.Z or Key.Y && e.KeyModifiers == KeyModifiers.Control) { e.Handled = IsReadOnly; return; }
         if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Offer(1); e.Handled = true; return; }
         if (!_popup.IsOpen)
         {
@@ -267,6 +275,49 @@ public sealed class EquationEditor : TextBox
             : open + chosen + close;
         SelectedText = changed;
         (SelectionStart, SelectionEnd) = (start, start + changed.Length);
+    }
+
+    /// <summary>Highlights the lines of the selection, or takes that away when all of them are highlighted.</summary>
+    public void Highlight()
+    {
+        var text = (Text ?? "").AsSpan();
+        int start = Math.Min(SelectionStart, SelectionEnd), end = Math.Max(SelectionStart, SelectionEnd);
+        if (end > start && text[end - 1] == '\n') end--;
+        int first = text[..start].Count('\n') + 1;
+        var lines = Enumerable.Range(first, text[start..end].Count('\n') + 1).ToList();
+        if (!lines.All(_marked.Remove)) _marked.UnionWith(lines);
+        _lines?.InvalidateVisual();
+    }
+
+    public void ClearHighlights()
+    {
+        _marked.Clear();
+        _lines?.InvalidateVisual();
+    }
+
+    /// <summary>Keeps the highlight on its lines when lines are added or taken away before them.</summary>
+    private void MoveMarks(string old, string now)
+    {
+        int same = old.AsSpan().CommonPrefixLength(now), tail = 0, most = Math.Min(old.Length, now.Length) - same;
+        while (tail < most && old[^(tail + 1)] == now[^(tail + 1)]) tail++;
+        int before = old.AsSpan(0, same).Count('\n') + 1, removed = old.AsSpan(same, old.Length - same - tail).Count('\n'), added = now.AsSpan(same, now.Length - same - tail).Count('\n');
+        if (removed == added) return;
+        // A line break typed at the start of a line moves that line down.
+        bool moves = same == 0 || old[same - 1] == '\n';
+        var kept = _marked.Where(m => m <= before || m > before + removed).Select(m => m < before || m == before && !(moves && removed == 0) ? m : m + added - removed).ToList();
+        _marked.Clear();
+        _marked.UnionWith(kept);
+        _lines?.InvalidateVisual();
+    }
+
+    /// <summary>Puts another text in place of all, as one step that can be undone.</summary>
+    public void Replace(string text)
+    {
+        string old = Text ?? "";
+        int same = old.AsSpan().CommonPrefixLength(text), tail = 0, most = Math.Min(old.Length, text.Length) - same;
+        while (tail < most && old[^(tail + 1)] == text[^(tail + 1)]) tail++;
+        (SelectionStart, SelectionEnd) = (same, old.Length - tail);
+        SelectedText = text[same..(text.Length - tail)];
     }
 
     private void Indent(bool back)

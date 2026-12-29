@@ -51,6 +51,7 @@ public class SvgPlotRenderer
                     foreach (ScenePoint p in path.Points) svg.Append(N(p.X)).Append(',').Append(N(p.Y)).Append(' ');
                     svg.Length--;
                     svg.Append($"\" fill=\"{path.Fill ?? "none"}\"");
+                    if (path.SeesThrough) svg.Append(" style=\"mix-blend-mode:multiply\"");
                     if (path.Stroke != null) svg.Append($" stroke=\"{path.Stroke}\" stroke-width=\"{N(path.Width)}\"");
                     if (DashOf(path.Dash, path.Width) is { } dash) svg.Append($" stroke-dasharray=\"{string.Join(' ', dash.Select(N))}\"");
                     if (path.Clipped) svg.Append($" clip-path=\"url(#{id})\"");

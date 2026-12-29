@@ -40,15 +40,31 @@ public sealed class TableGrid : Grid
     private readonly ScrollBar _across = new() { Orientation = Orientation.Horizontal, AllowAutoHide = false }, _down = new() { Orientation = Orientation.Vertical, AllowAutoHide = false };
     private readonly TextBox _entry = new() { IsVisible = false, Padding = new Thickness(4, 1), MinHeight = 0, BorderThickness = new Thickness(1), VerticalContentAlignment = VerticalAlignment.Center, FontSize = 12 };
 
+    /// <summary>The value of the chosen cell with all its digits, or the statistics of several cells.</summary>
+    private readonly TextBlock _about = new()
+    {
+        FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis,
+        [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("TextMuted")
+    };
+
     public TableGrid()
     {
-        (ColumnDefinitions, RowDefinitions) = (new ColumnDefinitions("*,Auto"), new RowDefinitions("*,Auto"));
+        (ColumnDefinitions, RowDefinitions) = (new ColumnDefinitions("*,Auto"), new RowDefinitions("*,Auto,Auto"));
         _surface = new Surface(this) { ClipToBounds = true };
         var canvas = new Canvas { ClipToBounds = true, Children = { _entry } };
         canvas.Background = null; // the pointer goes through to the cells
         SetColumn(_down, 1);
         SetRow(_across, 1);
-        Children.AddRange(new Control[] { _surface, canvas, _down, _across });
+        var foot = new Border
+        {
+            Child = _about, Padding = new Thickness(8, 3), BorderThickness = new Thickness(0, 1, 0, 0),
+            [!Border.BackgroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("CardAltBg"),
+            [!Border.BorderBrushProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderHairline")
+        };
+        SetRow(foot, 2);
+        SetColumnSpan(foot, 2);
+        AutomationProperties.SetName(_about, "Statistics of the chosen cells");
+        Children.AddRange(new Control[] { _surface, canvas, _down, _across, foot });
         _down.ValueChanged += (_, _) => { Leave(keep: true); _surface.InvalidateVisual(); };
         _across.ValueChanged += (_, _) => { Leave(keep: true); _surface.InvalidateVisual(); };
         _entry.KeyDown += OnEntryKey;
@@ -231,6 +247,30 @@ public sealed class TableGrid : Grid
         }
     }
 
+    /// <summary>EES's colours are strong; over the background of the window they are light enough to read numbers on, in the light and in the dark theme.</summary>
+    private static IBrush Tint(int colour) => Tints[colour];
+    private static readonly IBrush[] Tints = Core.IO.TableLook.Colours.Select((c, i) => (IBrush)new Avalonia.Media.Immutable.ImmutableSolidColorBrush(Color.Parse(c.Colour), i == 0 ? 0 : i == 7 ? 0.55 : 0.32)).ToArray();
+
+    private static List<MenuItem> Colours(int now, bool ofRow, Action<int> choose)
+    {
+        var items = new List<MenuItem>();
+        for (int i = ofRow ? -1 : 0; i < Core.IO.TableLook.Colours.Count; i++)
+        {
+            int colour = i;
+            string name = i < 0 ? "None (as the columns)" : i == 0 && !ofRow ? "None" : Core.IO.TableLook.Colours[i].Name;
+            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = i == now };
+            if (i > 0) item.Header = new StackPanel
+            {
+                Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
+                Children = { new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(1), BorderBrush = Brushes.Gray, Background = Tint(i) }, new TextBlock { Text = name } }
+            };
+            AutomationProperties.SetName(item, name);
+            item.Click += (_, _) => choose(colour);
+            items.Add(item);
+        }
+        return items;
+    }
+
     private void OpenMenu(bool onHeading, bool onNumber)
     {
         MenuItem Item(string header, Action run) { var item = new MenuItem { Header = header }; item.Click += (_, _) => run(); return item; }
@@ -247,6 +287,20 @@ public sealed class TableGrid : Grid
             var (_, c1, _, c2) = _surface.Selection;
             items.Add(new Separator());
             items.Add(new MenuItem { Header = "Format", ItemsSource = Formats(table.FormatOf(c1), f => Change(t => { for (int c = c1; c <= c2; c++) t.SetFormat(c, f); })).ToList() });
+        }
+        if (Table is { Look: { } look } shown && shown.RowCount > 0 && shown.ColumnCount > 0)
+        {
+            var (r1, c1, r2, c2) = _surface.Selection;
+            c2 = Math.Min(c2, shown.ColumnCount - 1);
+            void Rows(int? colour, bool? line) => Change(_ => { for (int r = r1; r <= r2; r++) look.SetRow(r, colour ?? look.RowColour(r), line ?? look.HasLine(r)); });
+            if (onNumber || onHeading) items.Add(new Separator());
+            if (!onNumber) items.Add(new MenuItem { Header = "Column color", ItemsSource = Colours(look.ColumnColour(shown.Heading(c1).Name), false, i => Change(t => { for (int c = c1; c <= c2; c++) look.SetColumn(t.Heading(c).Name, i); })) });
+            if (!onHeading)
+            {
+                items.Add(new MenuItem { Header = "Row color", ItemsSource = Colours(look.RowColour(r1), true, i => Rows(i, null)) });
+                bool has = look.HasLine(r1);
+                items.Add(Item(has ? "Remove line below row" : "Add line below row", () => Rows(null, !has)));
+            }
         }
         var menu = new ContextMenu { ItemsSource = items };
         menu.Open(_surface);
@@ -310,6 +364,8 @@ public sealed class TableGrid : Grid
 
         private void Describe()
         {
+            var (r1, c1, r2, c2) = Selection;
+            _owner._about.Text = Table?.About(r1, c1, r2, c2) ?? "";
             if (Table is not { RowCount: > 0, ColumnCount: > 0 } table) { AutomationProperties.SetName(this, "Empty table"); return; }
             string value = table.Text(Row, Column);
             AutomationProperties.SetName(this, $"{table.Name}, {table.Heading(Column).Name}, row {Row + 1}, {(value.Length == 0 ? "empty" : value)}");
@@ -333,6 +389,7 @@ public sealed class TableGrid : Grid
                     for (int r = FirstRow; r <= last; r++)
                     {
                         var cell = CellAt(r, c);
+                        if (table.Look?.At(r, table.Heading(c).Name) is > 0 and var colour) d.FillRectangle(Tint(colour), cell);
                         if (r >= r1 && r <= r2 && c >= c1 && c <= c2) d.FillRectangle(chosen, cell);
                         d.DrawLine(line, cell.BottomLeft, cell.BottomRight);
                         d.DrawLine(line, cell.TopRight, cell.BottomRight);
@@ -362,6 +419,8 @@ public sealed class TableGrid : Grid
                 var number = Say((r + 1).ToString(CultureInfo.InvariantCulture), muted, size: 11);
                 d.DrawText(number, new Point(cell.Right - 8 - number.Width, cell.Y + (RowHeight - number.Height) / 2));
             }
+            for (int r = FirstRow; table.Look is { HasRows: true } look && r <= last; r++)
+                if (look.HasLine(r) && HeadingHeight + (r - FirstRow + 1) * RowHeight is var y) d.DrawLine(new Pen(ink, 1.5), new Point(NumberWidth, y), new Point(Math.Min(Bounds.Width, NumberWidth + _left[^1] - _owner._across.Value), y));
             d.FillRectangle(head, new Rect(0, 0, NumberWidth, HeadingHeight));
             d.DrawLine(line, new Point(0, HeadingHeight), new Point(Bounds.Width, HeadingHeight));
             d.DrawLine(line, new Point(NumberWidth, 0), new Point(NumberWidth, Bounds.Height));

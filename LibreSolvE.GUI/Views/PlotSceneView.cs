@@ -9,7 +9,7 @@ using LibreSolvE.Core.Plotting;
 namespace LibreSolvE.GUI.Views;
 
 /// <summary>Draws a plot as the plot window of EES does. A plot in three dimensions turns when it is dragged.</summary>
-public sealed class PlotSceneView : Control
+public sealed partial class PlotSceneView : Control
 {
     public static readonly StyledProperty<PlotData?> PlotProperty = AvaloniaProperty.Register<PlotSceneView, PlotData?>(nameof(Plot));
 
@@ -29,6 +29,7 @@ public sealed class PlotSceneView : Control
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
+        if (change.Property == EditedProperty) BeginEditing();
         if (change.Property != PlotProperty) return;
         Cursor = new Cursor(Plot is { IsThreeDimensional: true } ? StandardCursorType.SizeAll : StandardCursorType.Arrow);
         Rebuild();
@@ -65,6 +66,7 @@ public sealed class PlotSceneView : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        if (Edited != null && _scene != null) { PressedWhileEditing(e); return; }
         if (Plot is not { IsThreeDimensional: true } || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
         _dragged = e.GetPosition(this);
         e.Pointer.Capture(this);
@@ -74,6 +76,7 @@ public sealed class PlotSceneView : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        if (Edited != null && _scene != null) { MovedWhileEditing(e); return; }
         if (_dragged is not { } from || Plot is not { } plot) return;
         Point to = e.GetPosition(this);
         plot.Settings.Azimuth = (plot.Settings.Azimuth - (to.X - from.X) * 0.5 + 720) % 360;
@@ -85,6 +88,7 @@ public sealed class PlotSceneView : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (Edited != null) ReleasedWhileEditing();
         _dragged = null;
         e.Pointer.Capture(null);
     }
@@ -93,7 +97,7 @@ public sealed class PlotSceneView : Control
     {
         if (_scene == null) return;
         double scale = Scale(Bounds.Width);
-        using (context.PushTransform(Matrix.CreateScale(scale, scale))) Draw(context, _scene);
+        using (context.PushTransform(Matrix.CreateScale(scale, scale))) { Draw(context, _scene); DrawSelection(context); }
     }
 
     private void Draw(DrawingContext context, PlotScene scene)

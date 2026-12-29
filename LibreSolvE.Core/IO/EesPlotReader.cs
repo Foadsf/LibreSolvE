@@ -254,7 +254,7 @@ public static class EesPlotReader
         }
         for (int i = 0; i < plot.Curves.Count; i++) plot.Curves[i].Index = i;
         plot.Texts.AddRange(stored.Texts.Select(t => TextOf(t)));
-        plot.Shapes.AddRange(stored.Shapes.Select(s => ShapeOf(s.Record)).OfType<PlotShape>());
+        plot.Shapes.AddRange(stored.Shapes.Select(ShapeOf).OfType<PlotShape>());
         return plot;
     }
 
@@ -340,7 +340,7 @@ public static class EesPlotReader
             int shapeCount = U16();
             NeedSize(ShapeSize);
             for (int i = 0; i < shapeCount; i++)
-                if (ShapeOf(Take(ShapeSize)) is { } shape) shapes.Add(shape);
+                if (ShapeOf(new EesSections.Shape { Record = Take(ShapeSize).ToArray() }) is { Kind: < PlotShapeKind.Polygon } shape) shapes.Add(shape);
 
             while (!TakeSize(WindowSize))
             {
@@ -418,19 +418,26 @@ public static class EesPlotReader
         };
     }
 
-    internal static PlotShape? ShapeOf(ReadOnlySpan<byte> r)
+    internal static PlotShape? ShapeOf(EesSections.Shape stored)
     {
+        byte[] r = stored.Record;
         PlotShapeKind kind;
         switch (r[0])
         {
-            case 0: kind = r[53] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
+            case 0: kind = r[0x35] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
             case 1: kind = PlotShapeKind.Box; break;
             case 2: kind = PlotShapeKind.Ellipse; break;
+            case 3: kind = PlotShapeKind.Picture; break;
+            case 9: kind = PlotShapeKind.Polygon; break;
             default: return null;
         }
         return new PlotShape(kind, I16(r, 5), I16(r, 7), I16(r, 9), I16(r, 11))
         {
-            Fill = kind == PlotShapeKind.Ellipse ? $"#{r[0x12]:X2}{r[0x13]:X2}{r[0x14]:X2}" : null
+            Color = $"#{r[0x0D]:X2}{r[0x0E]:X2}{r[0x0F]:X2}",
+            Fill = kind is PlotShapeKind.Box or PlotShapeKind.Ellipse or PlotShapeKind.Polygon && r[0x41] != 0 ? $"#{r[0x11]:X2}{r[0x12]:X2}{r[0x13]:X2}" : null,
+            SeesThrough = kind is PlotShapeKind.Box or PlotShapeKind.Ellipse or PlotShapeKind.Polygon && r[0x4D] != 0,
+            LineType = I16(r, 1),
+            Stored = stored
         };
     }
 }

@@ -135,11 +135,19 @@ public sealed record PlotText
     public (double X, double Y)? Within { get; init; }
 }
 
-public enum PlotShapeKind { Line, Arrow, Box, Ellipse }
+public enum PlotShapeKind { Line, Arrow, Box, Ellipse, Polygon, Picture }
 
 public sealed record PlotShape(PlotShapeKind Kind, int X1, int Y1, int X2, int Y2)
 {
+    /// <summary>Null for an outline only.</summary>
     public string? Fill { get; init; }
+    /// <summary>What lies under the area stays to be seen.</summary>
+    public bool SeesThrough { get; init; }
+    public string Color { get; init; } = "#000000";
+    /// <summary>1 thin, 2 thick, 3 dotted; lines also 4 dashed, 5 and 6 dotted and dashed but thick, 7 and 8 dash-dotted; other drawings 4 for no line.</summary>
+    public int LineType { get; init; } = 1;
+    /// <summary>The record of the .EES file, for what LibreSolvE does not know of it.</summary>
+    internal IO.EesSections.Shape? Stored { get; init; }
 }
 
 /// <summary>z on an even grid, z[i, j] at x number i and y number j: a contour plot, or a surface.</summary>

@@ -47,7 +47,6 @@ public sealed partial class EesPreprocessResult
     public string? ComplexUnit { get; set; }
     /// <summary>What the user should know about the text: directives that LibreSolvE does not know or cannot carry out.</summary>
     public List<string> Remarks { get; } = new();
-    public bool CheckUnitsEnabled { get; set; } = true;
     public bool WarningsEnabled { get; set; } = true;
 }
 
@@ -170,8 +169,6 @@ public static partial class EesPreprocessor
                 if (unit.Length > 0) result.ComplexModeRequested = true;
                 if (!inBody) result.ComplexUnit = unit.Length > 0 ? unit : null;
             }
-            else if (trimmed.StartsWith("$CheckUnits", StringComparison.OrdinalIgnoreCase))
-                result.CheckUnitsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
             else if (trimmed.StartsWith("$Warnings", StringComparison.OrdinalIgnoreCase))
                 result.WarningsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
             else if (conditionals <= 0 && trimmed.Contains('\'') && StringAssignRegex.Match(trimmed) is { Success: true } sm)

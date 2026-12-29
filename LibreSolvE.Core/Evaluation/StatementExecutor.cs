@@ -308,7 +308,7 @@ public partial class StatementExecutor
 
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;
-        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem);
+        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem, Session.UnitCheckLines.Unchecked(_directives));
         // Propagate inferred canonical units onto previously unannotated variables
         foreach (var kvp in LastUnitReport.InferredUnits)
         {

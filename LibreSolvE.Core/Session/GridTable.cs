@@ -11,6 +11,16 @@ public enum SeriesKind { LinearToLast, Increment, Multiplier, LogarithmicToLast 
 /// <summary>Whether a series of values starts again after some rows (1, 2, 3, 1, 2, 3) or stays for some rows (1, 1, 1, 2, 2, 2).</summary>
 public enum SeriesPattern { None, RepeatEvery, HoldFor }
 
+/// <param name="Deviation">The standard deviation of a sample, as STDDEV gives it.</param>
+public sealed record CellStatistics(int Count, double Sum, double Average, double Deviation, double Least, double Greatest)
+{
+    public override string ToString()
+    {
+        static string N(double x) => TextGrid.Number(x);
+        return $"Sum: {N(Sum)}   Average: {N(Average)}   Std. dev.: {N(Deviation)}   Min: {N(Least)}   Max: {N(Greatest)}   Count: {Count}";
+    }
+}
+
 /// <summary>
 /// A table that a user edits cell by cell: a Parametric table, a Lookup table or the values of an array. Rows and columns count from 0.
 /// </summary>
@@ -36,6 +46,9 @@ public abstract class GridTable
     public virtual bool TakesFormat => false;
     /// <exception cref="FormatException">There is no such format.</exception>
     public virtual void SetFormat(int column, string format) => throw new FormatException("The columns of this table have no format of their own.");
+
+    /// <summary>The colours of the columns and rows; null where a table has none.</summary>
+    public virtual TableLook? Look => null;
 
     public string Text(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? VariableLook.Format(cell.Number, FormatOf(column)) ?? TextGrid.Number(cell.Number);
 
@@ -84,6 +97,34 @@ public abstract class GridTable
         if (row + lines.Count > RowCount) InsertRows(RowCount, row + lines.Count - RowCount);
         for (int r = 0; r < lines.Count; r++)
             for (int c = 0; c < lines[r].Length; c++) Enter(row + r, column + c, lines[r][c]);
+    }
+
+    /// <summary>What EES's Format Table window tells of a column, for any cells: how many numbers they have, their sum, average, standard deviation, least and greatest.</summary>
+    /// <returns>Null when the cells have no number.</returns>
+    public CellStatistics? StatisticsOf(int row, int column, int lastRow, int lastColumn)
+    {
+        int count = 0;
+        double sum = 0, mean = 0, squares = 0, least = double.PositiveInfinity, greatest = double.NegativeInfinity;
+        for (int c = Math.Max(0, column); c <= Math.Min(lastColumn, ColumnCount - 1); c++)
+            for (int r = Math.Max(0, row); r <= Math.Min(lastRow, RowCount - 1); r++)
+            {
+                if (this[r, c] is not { Text: null, Number: var x } || !double.IsFinite(x)) continue;
+                double away = x - mean;
+                sum += x;
+                mean += away / ++count;
+                squares += away * (x - mean);
+                (least, greatest) = (Math.Min(least, x), Math.Max(greatest, x));
+            }
+        return count == 0 ? null : new(count, sum, mean, count > 1 ? Math.Sqrt(squares / (count - 1)) : 0, least, greatest);
+    }
+
+    /// <summary>One line on the chosen cells: the statistics of several, or the value of one with all its digits.</summary>
+    public string About(int row, int column, int lastRow, int lastColumn)
+    {
+        if (row >= RowCount || column >= ColumnCount) return "";
+        if (row != lastRow || column != lastColumn) return StatisticsOf(row, column, lastRow, lastColumn)?.ToString() ?? "No numbers in the chosen cells";
+        var (name, unit) = Heading(column);
+        return EditText(row, column) is { Length: > 0 } value ? $"{name}, row {row + 1}: {value}{(unit.Length > 0 && this[row, column].Text == null ? $" [{unit}]" : "")}" : $"{name}, row {row + 1}";
     }
 
     public void Clear(int row, int column, int lastRow, int lastColumn)
@@ -154,6 +195,10 @@ public abstract class GridTable
         var rows = order.Select(r => Enumerable.Range(0, ColumnCount).Select(c => (Cell: this[r, c], Entered: IsEntered(r, c))).ToArray()).ToList();
         for (int r = 0; r < rows.Count; r++)
             for (int c = 0; c < ColumnCount; c++) Put(r, c, rows[r][c].Cell, rows[r][c].Entered);
+        if (Look is not { HasRows: true } look) return;
+        var now = new Dictionary<int, int>();
+        for (int r = 0; r < order.Count; r++) now[order[r]] = r;
+        look.MoveRows(r => now.GetValueOrDefault(r, -1));
     }
 
     protected virtual void Put(int row, int column, DataCell cell, bool entered) => this[row, column] = cell;
@@ -169,6 +214,7 @@ public sealed class ParametricGrid : GridTable
     public ParametricGrid(EesParametricTable table, Func<string, string> unitOf, Func<string, string?>? formatOf = null) => (_table, _unitOf, _formatOf) = (table, unitOf, formatOf);
     public override string FormatOf(int column) => _formatOf?.Invoke(_table.Columns[column]) ?? "";
     public EesParametricTable Table => _table;
+    public override TableLook Look => _table.Look;
     public override object Source => _table;
     public override string Name => _table.Name;
     public override int RowCount => _table.Rows.Count;
@@ -234,6 +280,7 @@ public sealed class LookupGrid : GridTable
     public LookupGrid(LookupTable table) => _table = table;
     public override string FormatOf(int column) => _table.Formats.GetValueOrDefault(_table.Columns[column], "");
     public override bool TakesFormat => true;
+    public override TableLook Look => _table.Look;
     public override void SetFormat(int column, string format)
     {
         if (!Formatting.DisplayFormat.TryRead(format, out var known)) throw new FormatException($"'{format}' is no display format.");

@@ -904,6 +904,10 @@ public sealed class UnitCheckReport
     public Dictionary<string, DimensionVector> InferredDimensions { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> InferredUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int EquationsChecked { get; set; }
+    /// <summary>The lines of equations that a $CheckUnits Off leaves out.</summary>
+    public HashSet<int> UncheckedLines { get; } = new();
+    /// <summary>As the Units column of EES's Residuals window: OK, ? for a problem, X for an equation that is not checked.</summary>
+    public string StatusOf(int line) => UncheckedLines.Contains(line) ? "X" : Issues.Any(i => i.Line == line) ? "?" : "OK";
     public bool HasDimensionErrors => Issues.Any(i => i.Severity == UnitIssueSeverity.Error);
     public bool HasScaleWarnings => Issues.Any(i => i.Severity == UnitIssueSeverity.Warning);
     public bool IsConsistent => Issues.Count == 0;
@@ -923,7 +927,8 @@ public static class UnitChecker
     public static UnitCheckReport Check(
         IEnumerable<EquationNode> equations,
         IReadOnlyDictionary<string, string> variableUnits,
-        UnitSystemConfig? unitSystem = null)
+        UnitSystemConfig? unitSystem = null,
+        Func<int, bool>? isUnchecked = null)
     {
         unitSystem ??= new UnitSystemConfig();
         var report = new UnitCheckReport();
@@ -993,6 +998,7 @@ public static class UnitChecker
 
         foreach (var eq in eqList)
         {
+            if (isUnchecked?.Invoke(eq.Line) == true) { report.UncheckedLines.Add(eq.Line); continue; }
             report.EquationsChecked++;
             var localIssues = new List<UnitCheckIssue>();
             var lhs = InferDimension(eq.LeftHandSide, dims, unitSystem, localIssues, eq);

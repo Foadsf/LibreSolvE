@@ -20,6 +20,8 @@ public sealed partial class SessionPlot
         "Filled circle", "Filled square", "Filled triangle", "Filled butterfly", "Filled triangle down", "Filled hourglass", "Filled diamond", "Cross", "Bar"
     };
     public static IReadOnlyList<string> Colors => ColorNames;
+    /// <summary>The colour with a number in <see cref="Colors"/>, as #RRGGBB.</summary>
+    public static string ColorOf(int number) => EesPlot.Colors[number];
 
     // Easy to tell apart on white, the darkest first.
     private static readonly int[] ColorOrder = { 1, 2, 3, 4, 14, 12, 5, 10, 11, 9, 7, 8, 0, 6 };

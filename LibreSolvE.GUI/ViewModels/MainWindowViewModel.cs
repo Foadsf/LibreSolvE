@@ -38,6 +38,10 @@ public class ScottPlotViewModel : ViewModelBase
     /// <summary>Which plot window of the model it is, from 0; -1 for one that is drawn from the solution by itself.</summary>
     public int Window { get; init; } = -1;
     public bool IsWindow => Window >= 0;
+    /// <summary>The same plot in the session while its texts and drawings are edited.</summary>
+    public LibreSolvE.Core.Session.SessionPlot? Edited { get; init; }
+    public bool IsEdited => Edited != null;
+    public Action? ItemsChanged { get; init; }
     /// <summary>The name on its tab in EES.</summary>
     public string Name { get; init; } = "";
 
@@ -51,8 +55,9 @@ public sealed record BlockRowItem(int Index, int Size, string Method, int Iterat
 {
     public string Steps => Iterations == 1 ? "1 step" : $"{Iterations} steps";
 }
-public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation, bool Holds = true)
+public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation, bool Holds = true, string Units = "")
 {
+    public bool UnitsWrong => Units == "?";
     public bool Fails => !Holds;
 }
 public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
@@ -106,7 +111,14 @@ public sealed class VariableInfoRowItem : ViewModelBase
     public string Display { get => _display; set { if (SetProperty(ref _display, value ?? "")) { OnPropertyChanged(nameof(DisplayShown)); DisplayChanged?.Invoke(); } } }
     public bool DisplayIsTold => _directive?.Display != null;
     public string DisplayShown { get => _directive?.Display ?? _display; set { if (!DisplayIsTold) Display = value; } }
+    /// <summary>After the format or what makes a key variable of it was changed.</summary>
     public Action? DisplayChanged { get; set; }
+    private int _keyOrder;
+    /// <summary>The place among the key variables, from 1; 0 for other variables.</summary>
+    public int KeyOrder { get => _keyOrder; set { if (SetProperty(ref _keyOrder, value)) DisplayChanged?.Invoke(); } }
+    private string _keyComment = "";
+    public string KeyComment { get => _keyComment; set { if (SetProperty(ref _keyComment, value)) DisplayChanged?.Invoke(); } }
+    public bool KeyIsTold => _directive?.Key != null;
 
     private LibreSolvE.Core.Evaluation.VariableDirective? _directive;
     /// <summary>What $VarInfo lines in the equations say about the variable. That counts, and is changed there; what was entered here stays for when the line is gone.</summary>
@@ -796,6 +808,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ClearSolution();
         WindowTitle = "Untitled - LibreSolvE";
         EquationsVM.EquationText = _preferences.NewModelText();
+        EquationsProtected = false;
         MarkSaved();
         ErrorBanner = "";
         OpenDiagram(false);
@@ -914,10 +927,11 @@ public partial class MainWindowViewModel : ViewModelBase
                 BlockRows.Add(new BlockRowItem(b.BlockIndex, b.Size, b.Method, b.Iterations, b.MaxResidual.ToString("E2"),
                     string.Join(", ", b.Variables.Take(10)), string.Join(" · ", metaParts)));
             }
+            var unitsWrong = res.UnitReport?.Issues.Select(i => i.Line).ToHashSet() ?? new();
             foreach (var er in res.SolveReport.Residuals)
             {
                 string blkLbl = er.BlockIndex >= 0 ? $"{er.BlockIndex}" : "–";
-                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation, er.RelativeResidual <= 1e-4));
+                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation, er.RelativeResidual <= 1e-4, res.UnitReport == null ? "" : unitsWrong.Contains(er.Line) && !res.UnitReport.UncheckedLines.Contains(er.Line) ? "?" : res.UnitReport.StatusOf(er.Line)));
             }
         }
         HasNoBlocks = BlockRows.Count == 0;
@@ -1151,7 +1165,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void OnParameterSliderChanged(string varName, double newVal)
     {
-        if (_suppressSliderSolve) return;
+        if (_suppressSliderSolve || !MayEditEquations()) return;
         string src = EquationsVM.EquationText ?? "";
         var rx = new System.Text.RegularExpressions.Regex($@"(?m)^(\s*{System.Text.RegularExpressions.Regex.Escape(varName)}\s*=\s*)([+\-]?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)");
         string updated = rx.Replace(src, $"$1{newVal.ToString("G6", CultureInfo.InvariantCulture)}", 1);
@@ -1180,8 +1194,23 @@ public partial class MainWindowViewModel : ViewModelBase
         FindCountText = count == 0 ? "0 matches" : $"{count} match(es)";
     }
 
+    private bool _equationsProtected;
+    /// <summary>No typing in the equations until this is switched off again, as Protected in EES. It is not kept in the file.</summary>
+    public bool EquationsProtected { get => _equationsProtected; set => SetProperty(ref _equationsProtected, value); }
+
+    private ICommand? _unprotectCommand;
+    public ICommand UnprotectCommand => _unprotectCommand ??= new RelayCommand(() => EquationsProtected = false);
+
+    /// <summary>False, with the reason on the screen, when the equations may not be changed.</summary>
+    public bool MayEditEquations()
+    {
+        if (EquationsProtected) StatusText = "The equations are protected. A right click on them switches that off.";
+        return !EquationsProtected;
+    }
+
     private void ExecuteReplaceAll()
     {
+        if (!MayEditEquations()) return;
         string q = _findText ?? "";
         if (string.IsNullOrEmpty(q)) return;
         string src = EquationsVM.EquationText ?? "";
@@ -1401,6 +1430,7 @@ public partial class MainWindowViewModel : ViewModelBase
             WindowTitle = $"{Path.GetFileName(path)} - LibreSolvE";
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
+        EquationsProtected = false;
         MarkSaved();
         OpenDiagram(solve);
         if (solve) SolveOpened();
@@ -1464,7 +1494,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var (name, drawing) in stored)
         {
             string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title), shown = name.Length > 0 ? name : title.Length > 0 ? title : $"Plot {window + 1}";
-            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : shown, Name = shown, Window = window++ });
+            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : shown, Name = shown, Window = window++, Edited = _editedPlot != null && ReferenceEquals(_editedPlot.Data, drawing) ? _editedPlot : null, ItemsChanged = () => _tablesChanged = true });
         }
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
@@ -1610,6 +1640,8 @@ public partial class MainWindowViewModel : ViewModelBase
         UpperText = v.Entries("-inf", "+inf").Upper,
         Units = v.Units,
         Display = v.Display,
+        KeyOrder = v.KeyOrder,
+        KeyComment = v.KeyComment,
         ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
     };
 
@@ -1649,7 +1681,7 @@ public partial class MainWindowViewModel : ViewModelBase
         return doc;
     }
 
-    private static LibreSolvE.Core.Session.VariableEntries EntriesOf(VariableInfoRowItem row, string guess) => new(row.Name, guess, row.InitialGuessText, row.LowerText, row.UpperText, row.Display);
+    private static LibreSolvE.Core.Session.VariableEntries EntriesOf(VariableInfoRowItem row, string guess) => new(row.Name, guess, row.InitialGuessText, row.LowerText, row.UpperText, row.Display, row.KeyOrder, row.KeyComment);
 
     /// <summary>Writes the model as .EES. False, with the reason on the screen, when an entry is wrong or the file cannot be written.</summary>
     private bool WriteEes(string path, out string note)

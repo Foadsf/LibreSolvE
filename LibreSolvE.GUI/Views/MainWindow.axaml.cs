@@ -88,7 +88,7 @@ public partial class MainWindow : Window
             (ctrlShift, Key.S) => Run(vm.SaveAsCommand),
             (ctrl, Key.P) => Run(vm.PrintCommand),
             (ctrl, Key.Q) => Close,
-            (ctrlShift, Key.Z) => Editor.Redo,
+            (ctrlShift, Key.Z) => () => { if (!Editor.IsReadOnly) Editor.Redo(); },
             (ctrl, Key.F) => () => OpenFind(vm, FindBox),
             (ctrl, Key.R) => () => OpenFind(vm, ReplaceBox),
             (ctrl, Key.OemQuestion) or (ctrlShift, Key.OemOpenBrackets) => () => Editor.Comment('{', '}'),
@@ -111,6 +111,7 @@ public partial class MainWindow : Window
             (ctrlShift, Key.R) => Run(vm.ExportHtmlReportCommand),
             (ctrlShift, Key.V) => () => ShowVariable(vm),
             (ctrlShift, Key.U) => () => InsertUnits(vm),
+            (ctrlShift, Key.H) => Editor.Highlight,
             (ctrlShift, Key.P) => () => vm.PrintText(Editor.SelectedText),
             (ctrlShift, Key.W) => () => _floating.Float(vm.ActiveWindow),
             (ctrl, Key.H) => () => (_editedCells ?? ParametricCells).Edit("CopyHeadings"),
@@ -321,7 +322,7 @@ public partial class MainWindow : Window
     private MenuFlyout CommandsFor(ScottPlotViewModel plot)
     {
         var menu = new MenuFlyout();
-        foreach (var (header, command) in new[] { ("_Modify Plot...", "Modify"), ("Modify _Axes...", "Axes"), ("_Overlay Plot...", "Overlay"), ("Curve _Fit...", "Fit"), ("-", ""), ("_Rename...", "Rename"), ("D_uplicate", "Duplicate"), ("_Save as Picture...", "Save"), ("_Copy", "Copy"), ("Save _Template...", "SaveTemplate"), ("A_pply Template...", "ApplyTemplate"), ("-", ""), ("_Delete...", "DeleteOne") })
+        foreach (var (header, command) in new[] { ("_Modify Plot...", "Modify"), ("Modify _Axes...", "Axes"), ("_Overlay Plot...", "Overlay"), ("Curve _Fit...", "Fit"), (plot.IsEdited ? "Done with _Texts and Drawings" : "Edit _Texts and Drawings", plot.IsEdited ? "Done" : "Items"), ("-", ""), ("_Rename...", "Rename"), ("D_uplicate", "Duplicate"), ("_Save as Picture...", "Save"), ("_Copy", "Copy"), ("Save _Template...", "SaveTemplate"), ("A_pply Template...", "ApplyTemplate"), ("-", ""), ("_Delete...", "DeleteOne") })
         {
             if (header == "-") { menu.Items.Add(new Separator()); continue; }
             var item = new MenuItem { Header = header };
@@ -336,16 +337,24 @@ public partial class MainWindow : Window
         if (sender is Control button && PlotOf(sender) is { } plot) CommandsFor(plot).ShowAt(button);
     }
 
+    /// <summary>A button of the tool bar above a plot whose items are edited.</summary>
+    private void OnPlotItem(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string command } button || PlotOf(sender) is not { } plot) return;
+        if (command == "Done") { (DataContext as MainWindowViewModel)?.PlotCommand("Done", plot.Window); return; }
+        button.FindAncestorOfType<DockPanel>()?.GetVisualDescendants().OfType<PlotSceneView>().FirstOrDefault()?.Command(command);
+    }
+
     private void OnPlotContext(object? sender, ContextRequestedEventArgs e)
     {
-        if (sender is not Control view || PlotOf(sender) is not { } plot) return;
+        if (sender is not Control view || PlotOf(sender) is not { IsEdited: false } plot) return;
         CommandsFor(plot).ShowAt(view, true);
         e.Handled = true;
     }
 
     private void OnPlotDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (sender is not PlotSceneView view || PlotOf(sender) is not { } plot) return;
+        if (sender is not PlotSceneView view || PlotOf(sender) is not { IsEdited: false } plot) return;
         var axis = view.AxisAt(e.GetPosition(view));
         (DataContext as MainWindowViewModel)?.PlotCommand(axis == null ? "Modify" : "Axes", plot.Window, axis);
     }
@@ -387,8 +396,8 @@ public partial class MainWindow : Window
         box.Focus();
         switch ((sender as Control)?.Tag)
         {
-            case "Undo": box.Undo(); break;
-            case "Redo": box.Redo(); break;
+            case "Undo" when !box.IsReadOnly: box.Undo(); break;
+            case "Redo" when !box.IsReadOnly: box.Redo(); break;
             case "Cut": box.Cut(); break;
             case "Copy": box.Copy(); break;
             case "Paste": box.Paste(); break;
@@ -469,8 +478,17 @@ public partial class MainWindow : Window
         Add("Function Info", "Ctrl+Alt+F", () => vm.ToggleFuncInfoCommand.Execute(null));
         Add("Show in Formatted Equations", "", () => ShowFormula(vm));
         menu.Items.Add(new Separator());
+        Add("Highlight", "Ctrl+Shift+H", Editor.Highlight);
+        Add("Remove Highlights", "", Editor.ClearHighlights);
+        var guard = Add("Protected", "", () => vm.EquationsProtected = !vm.EquationsProtected);
+        guard.ToggleType = MenuItemToggleType.CheckBox;
+        menu.Items.Add(new Separator());
         Add("Print Selection...", "Ctrl+Shift+P", () => vm.PrintText(Editor.SelectedText), true);
-        menu.Opening += (_, _) => needSelection.ForEach(i => i.IsEnabled = Editor.SelectionStart != Editor.SelectionEnd);
+        menu.Opening += (_, _) =>
+        {
+            needSelection.ForEach(i => i.IsEnabled = Editor.SelectionStart != Editor.SelectionEnd);
+            guard.IsChecked = Editor.IsReadOnly;
+        };
         return menu;
     }
 
@@ -479,6 +497,7 @@ public partial class MainWindow : Window
     /// <summary>Puts text where the caret is: on a line of its own when it is an equation.</summary>
     private void Insert(string text)
     {
+        if (DataContext is MainWindowViewModel model && !model.MayEditEquations()) return;
         string all = Editor.Text ?? "";
         int at = Editor.CaretIndex, start = at == 0 ? 0 : all.LastIndexOf('\n', at - 1) + 1;
         bool equation = text.Contains('=') && !text.StartsWith('(') || text.StartsWith("CALL", StringComparison.OrdinalIgnoreCase) || text.Contains('\n');
@@ -559,6 +578,18 @@ public partial class MainWindow : Window
         var items = new List<object>();
         if (row != null) items.Add(Command("Variable Info...", () => ShowRow(vm, row)));
         if (row is { DisplayIsTold: false } && item.Source != "String") items.Add(new MenuItem { Header = "Format", ItemsSource = TableGrid.Formats(row.DisplayShown, f => row.Display = f).ToList() });
+        if (row != null && item.IsKey && (row.KeyIsTold || row.KeyOrder > 0))
+        {
+            if (row.KeyIsTold) items.Add(new MenuItem { Header = "Key Variable (set by $VarInfo)", IsEnabled = false });
+            else
+            {
+                items.Add(Command("Comment...", async () => { if (await SmallDialog.Ask(this, $"Comment on {row.Name}", ("Comment", row.KeyComment)) is { } said) row.KeyComment = said[0].Trim(); }));
+                items.Add(Command("Move Up", () => vm.MoveKey(row, -1)));
+                items.Add(Command("Move Down", () => vm.MoveKey(row, 1)));
+                items.Add(Command("Remove from Key Variables", () => vm.SetKey(row, false)));
+            }
+        }
+        else if (row != null) items.Add(Command("Add to Key Variables", () => vm.SetKey(row, true)));
         if (vm.SolutionVM.HiddenCount > 0) items.Add(Command($"Show Hidden Variables ({vm.SolutionVM.HiddenCount})", vm.ShowHiddenVariables));
         if (items.Count > 0) items.Add(new Separator());
         items.Add(Command("Find in Equations", () => { OpenFind(vm, FindBox); vm.FindText = item.Name; FindNext(vm); }));
@@ -579,17 +610,29 @@ public partial class MainWindow : Window
         if (sender is Control { DataContext: VariableInfoRowItem row } at) new ContextMenu { ItemsSource = TableGrid.Formats(row.DisplayShown, f => row.Display = f).ToList() }.Open(at);
     }
 
+    /// <summary>Puts $CheckUnits lines around an equation, or takes them away, and solves again.</summary>
+    private void CheckUnitsOf(MainWindowViewModel vm, int line, bool on)
+    {
+        string text = Editor.Text ?? "", changed = Core.Session.UnitCheckLines.Set(text, line, on);
+        if (!vm.MayEditEquations()) return;
+        if (changed == text || text.Contains("$Include", StringComparison.OrdinalIgnoreCase)) { vm.StatusText = "Put $CheckUnits Off and $CheckUnits On around the equation"; return; }
+        Editor.Replace(changed);
+        vm.CheckUnitsCommand.Execute(null);
+    }
+
     private void OnResidualMenu(object? sender, ContextRequestedEventArgs e)
     {
         if (sender is not Control { DataContext: ResidualRowItem row } at || DataContext is not MainWindowViewModel vm) return;
         e.Handled = true;
         var go = Command("Jump to Equation", () => SelectLine(row.Line));
         go.IsEnabled = row.Line > 0;
+        var units = Command(row.Units == "X" ? "Enable Unit Checking" : "Disable Unit Checking", () => CheckUnitsOf(vm, row.Line, row.Units == "X"));
+        units.IsEnabled = row.Line > 0 && row.Units.Length > 0;
         new ContextMenu
         {
             ItemsSource = new object[]
             {
-                go, Command("Check Units", () => vm.CheckUnitsCommand.Execute(null)), new Separator(),
+                go, Command("Check Units", () => vm.CheckUnitsCommand.Execute(null)), units, new Separator(),
                 Command("Copy Equation", () => Copy(row.Equation)),
                 Command("Copy All", () => Copy("Line\tBlock\tResidual\tRelative\tEquation\n" + string.Join('\n', vm.ResidualRows.Select(r => $"{r.Line}\t{r.BlockLabel}\t{r.Residual}\t{r.RelResidual}\t{r.Equation}"))))
             }

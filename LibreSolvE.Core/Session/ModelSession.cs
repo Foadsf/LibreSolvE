@@ -713,6 +713,7 @@ internal static class ParametricEdit
     public static void DeleteColumn(EesParametricTable table, int column)
     {
         static T[] Without<T>(T[] row, int at) => row[..at].Concat(row[(at + 1)..]).ToArray();
+        table.Look.SetColumn(table.Columns[column], 0);
         table.Columns.RemoveAt(column);
         for (int r = 0; r < table.Rows.Count; r++) (table.Rows[r], table.IsInput[r], table.Text[r]) = (Without(table.Rows[r], column), Without(table.IsInput[r], column), Without(table.Text[r], column));
     }
@@ -720,6 +721,7 @@ internal static class ParametricEdit
     public static void InsertRows(EesParametricTable table, int after, int count)
     {
         after = Math.Clamp(after, 0, table.Rows.Count);
+        table.Look.InsertRows(after, count);
         int width = table.Columns.Count;
         for (int i = 0; i < count; i++)
         {
@@ -733,6 +735,7 @@ internal static class ParametricEdit
     {
         count = Math.Min(count, table.Rows.Count - first + 1);
         if (first < 1 || count < 1) return;
+        table.Look.DeleteRows(first - 1, count);
         table.Rows.RemoveRange(first - 1, count);
         table.IsInput.RemoveRange(first - 1, count);
         table.Text.RemoveRange(first - 1, count);

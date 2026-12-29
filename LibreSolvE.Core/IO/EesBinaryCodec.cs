@@ -116,6 +116,10 @@ public sealed partial class EesVariableInfo
             Format = format;
         }
     }
+    /// <summary>The place among the key variables, from 1; 0 for a variable that is not one of them.</summary>
+    public int KeyOrder { get; set; }
+    /// <summary>What the Solution window says beside a key variable.</summary>
+    public string KeyComment { get; set; } = string.Empty;
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
     internal int RecordIndex { get; set; } = -1;
 }
@@ -132,6 +136,7 @@ public sealed partial class EesParametricTable
     public List<bool[]> IsInput { get; } = new();
     /// <summary>Text of string-variable cells, null elsewhere.</summary>
     public List<string?[]> Text { get; } = new();
+    public TableLook Look { get; } = new();
 
     public IEnumerable<string> InputColumns => Columns.Where((_, c) => IsInput.Any(r => r[c]));
     public IEnumerable<string> ComputedColumns => Columns.Where((_, c) => IsInput.Any(r => !r[c]));
@@ -292,6 +297,7 @@ public sealed partial class EesDocument
             var (from, to) = (Variables[i], copy.Variables[i]);
             (to.GuessValue, to.HasNonDefaultGuess, to.LowerBound, to.UpperBound, to.Units) = (from.GuessValue, from.HasNonDefaultGuess, from.LowerBound, from.UpperBound, from.Units);
             (to.GuessFrom, to.LowerFrom, to.UpperFrom) = (from.GuessFrom, from.LowerFrom, from.UpperFrom);
+            (to.Format, to.KeyOrder, to.KeyComment) = (from.Format, from.KeyOrder, from.KeyComment);
         }
         return copy;
     }
@@ -667,6 +673,8 @@ public static partial class EesBinaryCodec
                     {
                         string? Source(int offset) => BitConverter.ToUInt16(data, trOff + layout.Records + v.RecordIndex * layout.RecordSize + offset) is > 0 and var number ? names.GetValueOrDefault(number - 1) : null;
                         (v.GuessFrom, v.LowerFrom, v.UpperFrom) = (Source(108), Source(110), Source(112));
+                        // Records of what EES made itself, such as (ITERATION$, have leftovers in this place.
+                        if (v.Name[0] != '(') v.KeyOrder = Math.Max(0, (int)BitConverter.ToInt16(data, trOff + layout.Records + v.RecordIndex * layout.RecordSize + 114));
                     }
                 }
 
@@ -680,6 +688,8 @@ public static partial class EesBinaryCodec
                     bool HoldsText(int n) => n >= 1 && n <= varCount && ReadShortString(data, trOff + layout.Records + (n - 1) * layout.RecordSize, 30).EndsWith('$');
                     doc.Sections = layout.IsOld ? EesSections.ReadOld(doc.RawPostVarTrailer, HoldsText) : EesSections.Read(doc.RawPostVarTrailer, HoldsText);
                     doc.IsOldLayout = layout.IsOld;
+                    if (!layout.IsOld && EesKeyComments.Read(doc.RawPostVarTrailer, varCount) is { Length: > 0 } comments)
+                        foreach (var v in doc.Variables) v.KeyComment = comments[v.RecordIndex];
                     if (doc.Sections != null) EesTableContent.Read(doc.Sections, doc);
                     else doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
                 }
@@ -770,7 +780,9 @@ public static partial class EesBinaryCodec
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
             if (v.Format != o.Format) (tail[r + 74], tail[r + 75]) = v.Format;
             if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
+            if (v.KeyOrder != o.KeyOrder && !layout.IsOld) BitConverter.GetBytes((short)v.KeyOrder).CopyTo(tail, r + 114);
         }
+        int variablesBefore = tail.Length >= layout.Records ? BitConverter.ToUInt16(tail, layout.Count) : 0;
         if (free.Count > 0)
         {
             // Records after the last one in use can go. The others have to stay, because tables, plots and the Diagram refer to records by number.
@@ -802,6 +814,12 @@ public static partial class EesBinaryCodec
             WriteContents(sections, doc, before, IndexOfVariables(tail));
             tail = tail[..start].Concat(sections.Write()).ToArray();
         }
+        if (!layout.IsOld && tail.Length >= layout.Records)
+        {
+            int count = BitConverter.ToUInt16(tail, layout.Count), start = layout.Records + count * layout.RecordSize;
+            if (count != variablesBefore || doc.Variables.Any(v => v.KeyComment != (oldByIndex.GetValueOrDefault(v.RecordIndex)?.KeyComment ?? "")))
+                tail = tail[..start].Concat(EesKeyComments.Replace(tail[start..], variablesBefore, CommentsByRecord(doc, tail, 0))).ToArray();
+        }
 
         byte[] result = new byte[HeaderSize + payload.Length + tail.Length];
         Buffer.BlockCopy(original, 0, result, 0, 16);
@@ -809,6 +827,14 @@ public static partial class EesBinaryCodec
         payload.CopyTo(result, HeaderSize);
         tail.CopyTo(result, HeaderSize + payload.Length);
         return result;
+    }
+
+    /// <summary>The comments of the key variables in the order of the records of a file.</summary>
+    private static List<string> CommentsByRecord(EesDocument doc, byte[] file, int start)
+    {
+        var comments = doc.Variables.Where(v => v.KeyComment.Length > 0).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().KeyComment, StringComparer.OrdinalIgnoreCase);
+        return Enumerable.Range(0, BitConverter.ToUInt16(file, start + TrailerVarCountOffset))
+            .Select(i => comments.GetValueOrDefault(ReadShortString(file, start + TrailerVarRecordsOffset + i * EesVarRecordSize, 30), "")).ToList();
     }
 
     /// <summary>Variables that only a Parametric table names; its columns refer to the variables of the file.</summary>
@@ -882,6 +908,7 @@ public static partial class EesBinaryCodec
         // Display: automatic format with 3 figures, shown.
         BitConverter.GetBytes((ushort)v.SolveBlock).CopyTo(buf, r + 72);
         (buf[r + 0x4A], buf[r + 0x4B]) = (v.Name?.EndsWith('$') == true ? (byte)4 : v.Format.Style, v.Format.Digits);
+        BitConverter.GetBytes((short)v.KeyOrder).CopyTo(buf, r + 114);
         buf[r + 0x74] = 2; buf[r + 0x75] = 0x80;
         buf[r + 0x78] = 1;
         buf[r + 0xBD] = 8; buf[r + 0xBE] = 0x80;
@@ -959,7 +986,7 @@ public static partial class EesBinaryCodec
         {
             EesSections sections = before?.Sections ?? EesSections.New();
             WriteContents(sections, doc, before ?? new EesDocument(), IndexOfVariables(buf[tr..]));
-            contents = sections.Write();
+            contents = EesKeyComments.Replace(sections.Write(), 0, CommentsByRecord(doc, buf, tr));
         }
         return buf.Concat(contents).ToArray();
     }

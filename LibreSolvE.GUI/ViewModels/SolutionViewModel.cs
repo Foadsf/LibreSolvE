@@ -24,8 +24,9 @@ public class VariableResultItem : ObservableObject
     public FontStyle Style => Look?.Italic == true ? FontStyle.Italic : FontStyle.Normal;
     public Avalonia.Thickness Box => new(Look?.Boxed == true ? 1 : 0);
     /// <summary>The comment of a key variable and the value in the alternate units.</summary>
-    public string? More => string.Join("   ", new[] { Look?.Key is { } key ? $"Key variable{(key.Length > 0 ? ": " + key : "")}" : null, Look?.Alternate is { } other ? "= " + other : null }.OfType<string>()) is { Length: > 0 } text ? text : null;
+    public string? More => string.Join("   ", new[] { Look?.Key is { Length: > 0 } key ? key : null, Look?.Alternate is { } other ? "= " + other : null }.OfType<string>()) is { Length: > 0 } text ? text : null;
     public bool HasMore => More != null;
+    public bool IsKey => Look?.Key != null;
 }
 
 public class SolutionViewModel : ViewModelBase
@@ -118,6 +119,7 @@ public class SolutionViewModel : ViewModelBase
                 {
                     Name = kvp.Key,
                     ValueFormatted = $"'{kvp.Value}'",
+                    Look = looks?.Invoke(kvp.Key),
                     Units = "-",
                     Source = "String"
                 });
@@ -125,7 +127,7 @@ public class SolutionViewModel : ViewModelBase
         }
 
         HiddenCount = hidden;
-        _allVariables = items.OrderBy(i => i.Look?.Key == null).ToList(); // key variables first
+        _allVariables = items.OrderBy(i => !i.IsKey).ThenBy(i => i.Look?.KeyOrder ?? 0).ToList(); // key variables first
         Dispatcher.UIThread.Post(ApplyFilter);
     }
 
@@ -133,8 +135,13 @@ public class SolutionViewModel : ViewModelBase
     {
         Variables.Clear();
         string q = (_filterText ?? "").Trim();
+        if (KeyCount == 0 && _keysOnly) KeysOnly = false;
+        OnPropertyChanged(nameof(KeyCount));
+        OnPropertyChanged(nameof(HasKeys));
+        OnPropertyChanged(nameof(KeysLabel));
         foreach (var item in _allVariables)
         {
+            if (_keysOnly && !item.IsKey) continue;
             if (string.IsNullOrEmpty(q)
                 || item.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
                 || item.Units.Contains(q, StringComparison.OrdinalIgnoreCase)
@@ -146,6 +153,13 @@ public class SolutionViewModel : ViewModelBase
         OnPropertyChanged(nameof(EmptyNote));
         OnPropertyChanged(nameof(IsEmpty));
     }
+
+    private bool _keysOnly;
+    /// <summary>What the Key Variables tab of the Solution window is in EES: only those, in their order and with their comments.</summary>
+    public bool KeysOnly { get => _keysOnly; set { if (SetProperty(ref _keysOnly, value)) ApplyFilter(); } }
+    public int KeyCount => _allVariables.Count(v => v.IsKey);
+    public bool HasKeys => KeyCount > 0;
+    public string KeysLabel => $"Key Variables ({KeyCount})";
 
     /// <summary>In place of the values when there are none.</summary>
     public string EmptyNote => Variables.Count > 0 ? ""

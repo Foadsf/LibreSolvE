@@ -210,7 +210,9 @@ public sealed class PdfWriter
                 case ScenePath { Points.Count: > 1 } path:
                     bool cut = path.Clipped && axes != null;
                     if (cut) Clip(axes!.Value.Left, axes.Value.Top, axes.Value.Right, axes.Value.Bottom);
+                    if (path.SeesThrough) to.Append("q /Tint gs\n");
                     Paint(path.Stroke, path.Width, path.Fill, path.Dash, true, () => Outline(path.Points, path.Closed));
+                    if (path.SeesThrough) to.Append("Q\n");
                     if (cut) to.Append("Q\n");
                     break;
                 case SceneFigures figures:
@@ -292,7 +294,7 @@ public sealed class PdfWriter
         {
             int content = Data("", Encoding.Latin1.GetBytes(page.Content.ToString()));
             pages.Add(Begin());
-            Raw($"<</Type/Page/Parent 2 0 R/MediaBox[0 0 {N(page.Width)} {N(page.Height)}]/Contents {content} 0 R/Resources<</Font<<{fonts}>>/XObject<<{string.Concat(page.Images.Select(i => $"/I{i} {pictures[i]} 0 R"))}>>>>>>\nendobj\n");
+            Raw($"<</Type/Page/Parent 2 0 R/MediaBox[0 0 {N(page.Width)} {N(page.Height)}]/Contents {content} 0 R/Resources<</ExtGState<</Tint<</BM/Multiply>>>>/Font<<{fonts}>>/XObject<<{string.Concat(page.Images.Select(i => $"/I{i} {pictures[i]} 0 R"))}>>>>>>\nendobj\n");
         }
         int info = Begin();
         Raw($"<</Producer(LibreSolvE)/Title<FEFF{Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(title))}>>>\nendobj\n");

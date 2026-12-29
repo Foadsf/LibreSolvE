@@ -179,6 +179,7 @@ internal static class TableEdit
         after = Math.Clamp(after, 0, table.Rows.Count);
         for (int i = 0; i < count; i++) table.Rows.Insert(after, Resized(Array.Empty<double>(), table.Columns.Count));
         if (count > 0) MoveText(table, (r, c) => (r >= after ? r + count : r, c));
+        table.Look.InsertRows(after, count);
     }
 
     public static void DeleteRows(LookupTable table, int first, int count)
@@ -186,6 +187,7 @@ internal static class TableEdit
         int last = Math.Min(first + count - 1, table.Rows.Count);
         if (first < 1 || last < first) return;
         table.Rows.RemoveRange(first - 1, last - first + 1);
+        table.Look.DeleteRows(first - 1, last - first + 1);
         MoveText(table, (r, c) => r < first - 1 ? (r, c) : r >= last ? (r - (last - first + 1), c) : null);
     }
 
@@ -208,6 +210,7 @@ internal static class TableEdit
     public static void DeleteColumn(LookupTable table, int column)
     {
         for (int r = 0; r < table.Rows.Count; r++) table.Rows[r] = Resized(table.Rows[r], table.Columns.Count).Where((_, c) => c != column).ToArray();
+        table.Look.SetColumn(table.Columns[column], 0);
         table.Columns.RemoveAt(column);
         if (column < table.Units.Count) table.Units.RemoveAt(column);
         MoveText(table, (r, c) => c == column ? null : (r, c > column ? c - 1 : c));

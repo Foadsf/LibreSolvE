@@ -54,6 +54,7 @@ internal static class EesTableContent
                 table.IsInput.Add(from.Columns.Select(c => c.Status[r] == 1).ToArray());
                 table.Text.Add(from.Columns.Select((c, k) => IsText(table.Columns[k]) ? c.Text != null ? CellText(c.Text[r]) : "" : null).ToArray());
             }
+            ReadLook(from, table.Columns, table.Look);
             document.ParametricTables.Add(table);
             document.EmbeddedLookupTables.AddTable(AsLookup(table)); // TableValue('Table 1', row, 'Col')
         }
@@ -72,8 +73,24 @@ internal static class EesTableContent
             for (int c = 0; c < from.Columns.Count; c++)
                 if (from.Columns[c].Text is { } cells)
                     for (int r = 0; r < cells.Count; r++) if (CellText(cells[r]) is { Length: > 0 } text) table.Text[(r, c)] = text;
+            ReadLook(from, table.Columns, table.Look);
             document.EmbeddedLookupTables.AddTable(table);
         }
+    }
+
+    /// <summary>The colour of a column is a character after the one for its width. A row has a byte for a line under it and the number of its colour.</summary>
+    private static void ReadLook(Table from, IReadOnlyList<string> columns, TableLook look)
+    {
+        for (int c = 0; c < columns.Count; c++) look.SetColumn(columns[c], ColourOf(from.Columns[c].Header));
+        if (from.RowHeights is { } rows)
+            for (int r = 0; r < from.Rows; r++) look.SetRow(r, BinaryPrimitives.ReadInt16LittleEndian(rows.AsSpan(4 * r + 2)), rows[4 * r] != 0);
+    }
+
+    private static int ColourOf(byte[] header)
+    {
+        int last = header[0];
+        while (last > 0 && header[last] == 0) last--;
+        return last > 0 && header[last] < TableLook.Colours.Count ? header[last] : 0;
     }
 
     private static LookupTable AsLookup(EesParametricTable table)
@@ -93,14 +110,15 @@ internal static class EesTableContent
     {
         /// <summary>The format of a column of its own; null where the table has none.</summary>
         public Func<int, string>? FormatOf { get; init; }
+        public TableLook? Look { get; init; }
     }
 
     private static Content Of(EesParametricTable t) => new(t.Name, t.Columns.ConvertAll(c => (c, "")), t.Rows.Count,
-        (r, c) => IsText(t.Columns[c]) ? new DataCell(double.NaN, t.Text[r][c] ?? "") : new DataCell(t.Rows[r][c]), (r, c) => t.IsInput[r][c]);
+        (r, c) => IsText(t.Columns[c]) ? new DataCell(double.NaN, t.Text[r][c] ?? "") : new DataCell(t.Rows[r][c]), (r, c) => t.IsInput[r][c]) { Look = t.Look };
 
     private static Content Of(LookupTable t) => new(t.Name, t.Columns.Select((c, i) => (c, i < t.Units.Count ? t.Units[i] : "")).ToList(), t.Rows.Count,
         (r, c) => t.Text.TryGetValue((r, c), out string? text) ? new DataCell(double.NaN, text) : c < t.Rows[r].Length ? new DataCell(t.Rows[r][c]) : DataCell.Empty, (_, _) => true)
-        { FormatOf = c => t.Formats.GetValueOrDefault(t.Columns[c], "") };
+        { FormatOf = c => t.Formats.GetValueOrDefault(t.Columns[c], ""), Look = t.Look };
 
     private static Content Of(DataTable t) => new(t.Name, t.Columns, t.Rows.Count, (r, c) => t.Rows[r][c], (_, _) => true);
 
@@ -108,8 +126,11 @@ internal static class EesTableContent
     private static bool Same(Content a, Content b)
     {
         if (a.Name != b.Name || a.Rows != b.Rows || a.Columns.Count != b.Columns.Count) return false;
+        if (a.Look is { } one && b.Look is { } other && (one.HasRows || other.HasRows))
+            for (int r = 0; r < a.Rows; r++) if (one.RowColour(r) != other.RowColour(r) || one.HasLine(r) != other.HasLine(r)) return false;
         for (int c = 0; c < a.Columns.Count; c++)
         {
+            if (a.Look?.ColumnColour(a.Columns[c].Name) != b.Look?.ColumnColour(b.Columns[c].Name)) return false;
             if (a.Columns[c] != b.Columns[c] || a.FormatOf?.Invoke(c) != b.FormatOf?.Invoke(c)) return false;
             for (int r = 0; r < a.Rows; r++) if (a.IsTyped(r, c) != b.IsTyped(r, c) || !SameCell(a.Cell(r, c), b.Cell(r, c))) return false;
         }
@@ -197,10 +218,14 @@ internal static class EesTableContent
         SetNumber(4, now.Rows); SetNumber(8, now.Columns.Count);
         SetNumber(12, now.Rows + 1); SetNumber(16, now.Columns.Count + 1);
         if (NameOf(table) != now.Name) EesBinaryCodec.WriteShortString(now.Name, table.Settings, 0x30, 255);
-        if (old?.RowHeights is { } heights && now.Rows <= short.MaxValue)
+        if ((old?.RowHeights != null || now.Look is { HasRows: true }) && now.Rows <= short.MaxValue)
         {
             table.RowHeights = new byte[4 * now.Rows];
-            for (int r = 0; r < now.Rows; r++) heights.AsSpan(4 * Math.Min(r, old.Rows - 1), 4).CopyTo(table.RowHeights.AsSpan(4 * r));
+            for (int r = 0; r < now.Rows; r++)
+            {
+                table.RowHeights[4 * r] = now.Look?.HasLine(r) == true ? (byte)1 : (byte)0;
+                BinaryPrimitives.WriteInt16LittleEndian(table.RowHeights.AsSpan(4 * r + 2), (short)(now.Look?.RowColour(r) ?? -1));
+            }
         }
         if (kind == TableKind.Parametric) table.Variables = now.Columns.Select(c => indexOf(c.Name)).ToArray();
 
@@ -233,11 +258,15 @@ internal static class EesTableContent
         bool isText = kind == TableKind.Parametric ? IsText(now.Columns[c].Name) : Enumerable.Range(0, now.Rows).Any(r => now.Cell(r, c).Text != null) || source?.Text != null && Enumerable.Range(0, now.Rows).All(r => now.Cell(r, c).IsEmpty);
         var column = new Column { Header = source != null ? (byte[])source.Header.Clone() : NewHeader(), Values = new byte[10 * now.Rows], Status = new byte[now.Rows], Format = kind == TableKind.Parametric ? null : (byte[]?)source?.Format?.Clone() ?? new byte[] { 3, 3, 0 } };
         var (name, unit) = now.Columns[c];
-        if (source == null || was!.Columns[sourceIndex] != now.Columns[c])
+        int colour = now.Look?.ColumnColour(name) ?? (source == null ? 0 : ColourOf(source.Header));
+        if (source == null || was!.Columns[sourceIndex] != now.Columns[c] || ColourOf(source.Header) != colour)
         {
             string old = source == null ? "" : EesBinaryCodec.ReadShortString(source.Header, 0, 255);
             char width = old.LastIndexOf('\n') is >= 0 and var end && end + 1 < old.Length ? old[end + 1] : UsualWidth;
-            if (kind != TableKind.Parametric || source == null) EesBinaryCodec.WriteShortString(name + (unit.Length > 0 ? $"\r[{unit}]" : "") + "\n" + width, column.Header, 0, 255);
+            // The caption of a column of a Parametric table can have the units of the variable in it.
+            string caption = kind == TableKind.Parametric && source != null ? old.Split('\n')[0].TrimEnd((char)ColourOf(source.Header), '\0') : name + (unit.Length > 0 ? $"\r[{unit}]" : "");
+            if (width < 8) width = UsualWidth;
+            EesBinaryCodec.WriteShortString(caption + "\n" + width + (colour > 0 ? ((char)colour).ToString() : ""), column.Header, 0, 255);
         }
         if (isText) column.Text = new List<byte[]>(now.Rows);
         if (column.Format is { } format && isText != (format[0] == TypedText)) format[0] = isText ? TypedText : (byte)3;

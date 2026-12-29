@@ -15,6 +15,8 @@ public sealed record VariableLook(string? Value, string? Alternate, bool Bold, b
 {
     /// <summary>True for a variable with the format H, which the Solution window leaves out.</summary>
     public bool Hidden { get; init; }
+    /// <summary>The place among the key variables.</summary>
+    public int KeyOrder { get; init; }
 
     private static readonly VariableLook Plain = new(null, null, false, false, false, null);
 
@@ -22,21 +24,26 @@ public sealed record VariableLook(string? Value, string? Alternate, bool Bold, b
     public static Func<string, VariableLook> In(LseExecutionResult result, EesDocument? document)
     {
         var formats = document?.Variables.Where(v => v.Display.Length > 0).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Display, StringComparer.OrdinalIgnoreCase);
-        return WithFormats(result, name => formats?.GetValueOrDefault(name));
+        var keys = document?.Variables.Where(v => v.KeyOrder > 0).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => ((int, string)?)(g.First().KeyOrder, g.First().KeyComment), StringComparer.OrdinalIgnoreCase);
+        return WithFormats(result, name => formats?.GetValueOrDefault(name), name => keys?.GetValueOrDefault(name));
     }
 
     /// <param name="format">The display format of a variable in the Variable Info window, such as F2; null or empty for the automatic one.</param>
-    public static Func<string, VariableLook> WithFormats(LseExecutionResult result, Func<string, string?> format)
+    /// <param name="key">The place among the key variables and the comment of one; null for other variables. A $VarInfo line counts before it.</param>
+    public static Func<string, VariableLook> WithFormats(LseExecutionResult result, Func<string, string?> format, Func<string, (int Order, string Comment)?>? key = null)
     {
         var directives = VariableDirective.In(result.Ast);
         return name =>
         {
             var told = directives.Count == 0 ? null : VariableDirective.For(name, directives);
-            if (result.Store is not { } store || !store.HasVariable(name)) return told == null ? Plain : Styled(told, null, null);
+            VariableLook WithKey(VariableLook look)
+                => told?.Key != null ? look with { KeyOrder = key?.Invoke(name)?.Order ?? short.MaxValue + directives.TakeWhile(d => d.Key == null || !d.Names(name)).Count() }
+                : key?.Invoke(name) is { } own ? look with { Key = own.Comment, KeyOrder = own.Order } : look;
+            if (result.Store is not { } store || !store.HasVariable(name)) return WithKey(told == null ? Plain : Styled(told, null, null));
             double value = store.GetVariable(name);
             string? display = told?.Display ?? format(name), text = display != null ? Format(value, display) : null;
             var look = told == null ? text == null ? Plain : Plain with { Value = text } : Styled(told, text, InOtherUnits(value, store.GetUnit(name), told.AltUnits));
-            return display?.Trim().ToUpperInvariant() == "H" ? look with { Hidden = true } : look;
+            return WithKey(display?.Trim().ToUpperInvariant() == "H" ? look with { Hidden = true } : look);
         };
     }
 

@@ -228,6 +228,9 @@ public sealed partial class Diagram
     /// <summary>The Diagram was in front when the file was saved.</summary>
     public bool IsInFront => IsShown && _sections.AfterWindows == 7;
 
+    /// <summary>Stands behind the drawings on a plot, which no variables change.</summary>
+    internal static Diagram OnPlot { get; } = new(new EesSections(), new(), Array.Empty<DiagramWindow>());
+
     private Diagram(EesSections sections, List<DiagramItem> items, IReadOnlyList<DiagramWindow> windows) => (_sections, _items, Windows) = (sections, items, windows);
 
     /// <summary>Null when there is nothing on the Diagram window of this model.</summary>

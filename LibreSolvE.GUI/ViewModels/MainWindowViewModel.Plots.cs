@@ -14,6 +14,9 @@ public partial class MainWindowViewModel
 {
     /// <param name="plot">For which plot window, from 0; null for the one that the user then chooses.</param>
     /// <param name="axis">The axis next to which the mouse was.</param>
+    private SessionPlot? _editedPlot;
+    private int _changesBefore, _changesPlaced;
+
     public void PlotCommand(string command, int? plot = null, PlotAxisName? axis = null)
     {
         if (_window == null || IsSolving) return;
@@ -72,6 +75,21 @@ public partial class MainWindowViewModel
                 if (await AskAsync("Delete plot", $"Delete '{chosen.Name}'?", "Delete", "Cancel") != 0) return;
                 session.Plots.Remove(chosen);
                 break;
+            case "Items":
+                if (!chosen.HasItems) { ErrorBanner = "The texts of a plot in three dimensions stand where its axes are."; return; }
+                (_editedPlot, _changesBefore) = (chosen, chosen.Changes);
+                chosen.PlaceItems();
+                _changesPlaced = chosen.Changes;
+                RebuildPlots(_lastResult, _lastSweepPlot);
+                StatusText = "Drag items, double-click them for their properties, and use the right mouse button for their order";
+                return;
+            case "Done":
+                // A plot that was only looked at stays as it was, with the layout that LibreSolvE gives it.
+                if (_editedPlot is { } done && done.Changes == _changesPlaced) while (done.Undo(_changesBefore)) { }
+                _editedPlot = null;
+                RebuildPlots(_lastResult, _lastSweepPlot);
+                StatusText = "";
+                return;
             case "SaveTemplate": await PlotTemplateAsync(chosen, save: true); return;
             case "ApplyTemplate": await PlotTemplateAsync(chosen, save: false); return;
             case "Copy": session.Clipboard.Picture = new Core.Plotting.SvgPlotRenderer().RenderToSvg(chosen.Data); StatusText = $"Copied '{chosen.Name}' as an SVG drawing"; return;

@@ -19,6 +19,8 @@ internal sealed class CellGrid : View
     private const int RowHeading = 6, Gap = 1;
     private readonly Attribute _given = Application.Driver.MakeAttribute(Color.BrightYellow, Color.Black), _found = Application.Driver.MakeAttribute(Color.BrightCyan, Color.Black),
         _chosen = Application.Driver.MakeAttribute(Color.White, Color.Blue), _typing = Application.Driver.MakeAttribute(Color.Black, Color.BrightCyan), _head = Application.Driver.MakeAttribute(Color.Black, Color.Gray);
+    /// <summary>The colours that <see cref="Core.IO.TableLook"/> has, as near as a terminal comes.</summary>
+    private readonly Attribute[] _tints = new[] { Color.Gray, Color.BrightCyan, Color.Gray, Color.BrightYellow, Color.Cyan, Color.BrightMagenta, Color.BrightGreen, Color.Brown }.Select(c => Application.Driver.MakeAttribute(Color.Black, c)).ToArray();
     private int _top, _left, _anchorRow, _anchorColumn;
     private string? _typed;
 
@@ -104,7 +106,8 @@ internal sealed class CellGrid : View
             {
                 bool here = r == Row && c == Column, typing = here && _typed != null;
                 string text = typing ? (_typed!.Length >= width ? _typed[^(width - 1)..] : _typed) + "_" : Table.Text(r, c);
-                Put(x, r - _top + 2, Fit(text, width, !typing && Table is not ArrayGrid), typing || here && HasFocus ? _typing : r >= r1 && r <= r2 && c >= c1 && c <= c2 ? _chosen : Table.IsEntered(r, c) ? _given : _found);
+                Attribute? tint = Table.Look?.At(r, name) is > 0 and var colour ? _tints[colour] : null;
+                Put(x, r - _top + 2, Fit(text, width, !typing && Table is not ArrayGrid), typing || here && HasFocus ? _typing : r >= r1 && r <= r2 && c >= c1 && c <= c2 ? _chosen : tint is { } on ? on : Table.IsEntered(r, c) ? _given : _found);
             }
             x += width + Gap;
         }
@@ -426,7 +429,9 @@ internal sealed partial class WorkbenchWindow
 
         void Say(string? message)
         {
-            head.Text = $" {table.Name}   {table.RowCount} rows, {table.ColumnCount} columns" + (table.RowCount > 0 && table.ColumnCount > 0 ? $"   {table.Heading(grid.Column).Name}, row {grid.Row + 1}: {table.EditText(grid.Row, grid.Column)}" : "");
+            var (r1, c1, r2, c2) = grid.Chosen;
+            string about = table.About(r1, c1, r2, c2);
+            head.Text = $" {table.Name}   {(r1 == r2 && c1 == c2 || about.Length == 0 ? $"{table.RowCount} rows, {table.ColumnCount} columns   " : "")}{about}";
             foot.Text = " " + (message ?? (array ? "F2 puts the array into the equations · Esc leaves it as it was · Enter edits · F9 more"
                 : $"Enter edits · {(table is ParametricGrid ? "F3 Solve Table · " : "")}F4 Alter Values · Ins/Del rows, copy, sort: F9 · Esc closes"));
             foot.SetNeedsDisplay();
@@ -544,6 +549,23 @@ internal sealed partial class WorkbenchWindow
             {
                 var formats = Core.Formatting.DisplayFormat.Choices;
                 if (Choose($"Format of {table.Heading(grid.Column).Name}", formats.Select(f => f.Name).ToList(), "OK") is int f) Edit("Format", () => table.SetFormat(grid.Column, formats[f].Format));
+            }));
+            if (table.Look is { } look && table.RowCount > 0) actions.Add(("Color and line of rows and columns", () =>
+            {
+                var (r1, c1, r2, c2) = grid.Chosen;
+                var colours = Core.IO.TableLook.Colours.Select(c => c.Name).ToList();
+                bool has = look.HasLine(r1);
+                var what = new List<string> { "Color of the columns", "Color of the rows", has ? "Remove the line below the rows" : "Line below the rows" };
+                if (Choose("Colors", what, "OK") is not int chosen) return;
+                if (chosen == 2) { Edit("Line", () => { for (int r = r1; r <= r2; r++) look.SetRow(r, look.RowColour(r), !has); }); return; }
+                colours[0] = chosen == 0 ? "None" : "White";
+                if (chosen == 1) colours.Insert(0, "None (as the columns)");
+                if (Choose(what[chosen], colours, "OK") is not int i) return;
+                Edit("Color", () =>
+                {
+                    if (chosen == 0) for (int c = c1; c <= c2; c++) look.SetColumn(table.Heading(c).Name, i);
+                    else for (int r = r1; r <= r2; r++) look.SetRow(r, i - 1, look.HasLine(r));
+                });
             }));
             actions.Add(("Select all                 Ctrl+A", () => grid.Handle(Key.CtrlMask | Key.A)));
             actions.Add(("Copy                       Ctrl+C", () => Copy(false)));

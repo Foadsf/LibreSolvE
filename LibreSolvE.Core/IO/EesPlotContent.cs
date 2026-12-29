@@ -87,17 +87,11 @@ internal static class EesPlotContent
             plot.Texts.Add(at >= 0 ? texts[at].Record : EncodeText(text.Within is { } place ? Placed(text, place, frame) : text));
             if (at >= 0) texts.RemoveAt(at);
         }
-        if (now.Frame == null) AddCaptions(plot, now, frame);
+        if (now.Frame == null) plot.Texts.AddRange(Captions(now, frame).Select(EncodeText));
         plot.Texts.AddRange(labels.Select(EncodeText));
 
-        var shapes = old == null ? new List<(PlotShape? Shape, Shape Record)>() : old.Shapes.Select(s => (Shape: EesPlotReader.ShapeOf(s.Record), Record: s)).ToList();
-        foreach (PlotShape shape in now.Shapes)
-        {
-            int at = shapes.FindIndex(s => s.Shape == shape);
-            if (at >= 0) { plot.Shapes.Add(shapes[at].Record); shapes.RemoveAt(at); }
-            else plot.Shapes.Add(EncodeShape(shape));
-        }
-        plot.Shapes.AddRange(shapes.Where(s => s.Shape == null).Select(s => s.Record)); // pictures and polygons
+        plot.Shapes.AddRange(now.Shapes.Select(EncodeShape));
+        if (old != null) plot.Shapes.AddRange(old.Shapes.Where(s => EesPlotReader.ShapeOf(s) == null)); // kinds that LibreSolvE does not know
         return plot;
     }
 
@@ -367,39 +361,76 @@ internal static class EesPlotContent
     internal static int Width(string text, int size) => (int)(PlotMarkup.Plain(text).Length * size * 0.55) + 4;
 
     /// <summary>The names of the axes and the legend, which a plot in LibreSolvE has without anyone placing them.</summary>
-    private static void AddCaptions(Plot plot, PlotData data, PlotFrame frame)
+    private static IEnumerable<PlotText> Captions(PlotData data, PlotFrame frame)
     {
         PlotSettings s = data.Settings;
         const int size = 14;
         int middle = (frame.Left + frame.Right) / 2, center = (frame.Top + frame.Bottom) / 2;
-        if (s.XLabel.Length > 0) Add(s.XLabel, middle - Width(s.XLabel, size) / 2, frame.Bottom + 28, 0, 1);
-        if (s.YLabel.Length > 0) Add(s.YLabel, frame.Left - 62, center - Width(s.YLabel, size) / 2, 90, 2);
-        if (s.RightAxis is { Label.Length: > 0 } right) Add(right.Label, frame.Right + 40, center - Width(right.Label, size) / 2, 90, 3);
-        if (!s.ShowLegend || data.Series.Count < 2 && !s.LegendForOne) return;
-        for (int i = 0; i < data.Series.Count; i++)
-            if (data.Series[i].Label.Length > 0) Add(data.Series[i].Label, frame.Left + 50, frame.Top + 10 + 20 * i, 0, 0, i + 1);
+        if (s.XLabel.Length > 0) yield return At(s.XLabel, middle - Width(s.XLabel, size) / 2, frame.Bottom + 28, 0, 1);
+        if (s.YLabel.Length > 0) yield return At(s.YLabel, frame.Left - 62, center - Width(s.YLabel, size) / 2, 90, 2);
+        if (s.RightAxis is { Label.Length: > 0 } right) yield return At(right.Label, frame.Right + 40, center - Width(right.Label, size) / 2, 90, 3);
+        if (s.TopAxis is { Label.Length: > 0 } above) yield return At(above.Label, middle - Width(above.Label, size) / 2, frame.Top - 46, 0, 4);
+        if (!s.ShowLegend || data.Series.Count < 2 && !s.LegendForOne) yield break;
+        for (int i = 0, line = 0; i < data.Series.Count; i++)
+            if (data.Series[i].Label.Length > 0) yield return At(data.Series[i].Label, frame.Left + 50, frame.Top + 10 + 20 * line++, 0, 0, i + 1);
 
-        void Add(string text, int left, int top, int angle, int axis, int curve = 0)
+        PlotText At(string text, int left, int top, int angle, int axis, int curve = 0)
         {
             int width = Width(text, size), height = size + 4;
-            plot.Texts.Add(EncodeText(new PlotText { Text = text, Left = left, Top = top, Right = left + (angle == 0 ? width : height), Bottom = top + (angle == 0 ? height : width), Size = size, Angle = angle, Axis = axis, Curve = curve }));
+            return new PlotText { Text = text, Left = left, Top = top, Right = left + (angle == 0 ? width : height), Bottom = top + (angle == 0 ? height : width), Size = size, Angle = angle, Axis = axis, Curve = curve };
         }
     }
 
-    private static Shape EncodeShape(PlotShape shape)
+    /// <summary>Makes texts with a place of their own of what a plot shows by itself.</summary>
+    internal static void PlaceCaptions(PlotData data)
     {
-        var r = new byte[ShapeSize];
-        r[0] = (byte)(shape.Kind switch { PlotShapeKind.Box => 1, PlotShapeKind.Ellipse => 2, _ => 0 });
-        Put16(r, 1, 1);
-        Put16(r, 5, shape.X1); Put16(r, 7, shape.Y1); Put16(r, 9, shape.X2); Put16(r, 11, shape.Y2);
-        if (shape.Kind == PlotShapeKind.Arrow) r[0x35] = 1;
-        if (shape.Fill is { Length: 7 } fill)
+        if (data.Frame != null) return;
+        PlotFrame frame = data.Settings.Size is { } size ? UsualFrame with { Right = UsualFrame.Left + size.Width, Bottom = UsualFrame.Top + size.Height } : UsualFrame;
+        for (int i = 0; i < data.Texts.Count; i++) if (data.Texts[i].Within is { } at) data.Texts[i] = Placed(data.Texts[i], at, frame);
+        data.Texts.AddRange(Captions(data, frame));
+        if (data.Settings.Title is { Length: > 0 } title && data.Settings.TopAxis == null)
         {
-            int color = int.Parse(fill.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            (r[0x12], r[0x13], r[0x14]) = ((byte)(color >> 16), (byte)(color >> 8), (byte)color);
+            const int large = 16;
+            int left = (frame.Left + frame.Right) / 2 - Width(title, large) / 2;
+            data.Texts.Add(new PlotText { Text = @"\b" + title, Left = left, Top = frame.Top - 30, Right = left + Width(title, large), Bottom = frame.Top - 30 + large + 4, Size = large });
         }
-        r[0x38] = 1;
-        return new Shape { Record = r };
+        data.Frame = frame;
+    }
+
+    /// <summary>The record of a drawing. What was not changed stays as the file has it.</summary>
+    internal static Shape EncodeShape(PlotShape shape)
+    {
+        PlotShape? was = shape.Stored == null ? null : EesPlotReader.ShapeOf(shape.Stored);
+        bool isLine = shape.Kind is PlotShapeKind.Line or PlotShapeKind.Arrow;
+        byte[] r;
+        if (shape.Stored != null) r = (byte[])shape.Stored.Record.Clone();
+        else
+        {
+            r = new byte[ShapeSize];
+            r[0] = (byte)(shape.Kind switch { PlotShapeKind.Box => 1, PlotShapeKind.Ellipse => 2, _ => 0 });
+            r[0x38] = 1;
+            if (isLine) Put16(r, 0x3B, 3);
+        }
+        Put16(r, 1, shape.LineType);
+        Put16(r, 5, shape.X1); Put16(r, 7, shape.Y1); Put16(r, 9, shape.X2); Put16(r, 11, shape.Y2);
+        void Paint(int at, string color)
+        {
+            int rgb = int.Parse(color.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            (r[at], r[at + 1], r[at + 2]) = ((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        }
+        Paint(0x0D, shape.Color);
+        if (isLine && (was == null || was.Kind != shape.Kind)) r[0x35] = (byte)(shape.Kind == PlotShapeKind.Arrow ? 1 : 0);
+        if (!isLine && (was == null || was.Fill != shape.Fill))
+        {
+            if (shape.Fill == null) Put16(r, 0x41, 0);
+            else
+            {
+                Paint(0x11, shape.Fill);
+                if (r[0x41] == 0) Put16(r, 0x41, 1);
+            }
+        }
+        if (!isLine && (was == null || was.SeesThrough != shape.SeesThrough)) r[0x4D] = (byte)(shape.SeesThrough ? 1 : 0);
+        return new Shape { Record = r, Data = shape.Stored?.Data };
     }
 
     // ------------------------------------------------------------------ what EES has in new records

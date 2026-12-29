@@ -19,7 +19,11 @@ public sealed record SceneFigures(IReadOnlyList<SceneFigure> Figures, string? St
 public sealed record SceneFigure(IReadOnlyList<ScenePoint> Points, bool Closed);
 
 /// <summary>A line through points, or a filled outline. <paramref name="Clipped"/>: only the part inside the axes is drawn.</summary>
-public sealed record ScenePath(IReadOnlyList<ScenePoint> Points, string? Stroke, double Width = 1, string? Fill = null, bool Closed = false, string Dash = "solid", bool Clipped = false) : SceneItem;
+public sealed record ScenePath(IReadOnlyList<ScenePoint> Points, string? Stroke, double Width = 1, string? Fill = null, bool Closed = false, string Dash = "solid", bool Clipped = false) : SceneItem
+{
+    /// <summary>The area colours what lies under it, and white changes nothing, as Transparent does in EES.</summary>
+    public bool SeesThrough { get; init; }
+}
 
 public enum SceneAnchor { Start, Middle, End }
 
@@ -318,6 +322,8 @@ public sealed class PlotScene
     }
 
     private double _shiftX, _shiftY;
+    /// <summary>What comes to the places of texts and shapes to get those in the scene.</summary>
+    public ScenePoint Shift => new(_shiftX, _shiftY);
 
     private void Line(double x0, double y0, double x1, double y1, string ink, double width, string dash = "solid", bool clipped = false) =>
         Items.Add(new ScenePath(new ScenePoint[] { new(x0, y0), new(x1, y1) }, ink, width, Dash: dash, Clipped: clipped));
@@ -503,27 +509,7 @@ public sealed class PlotScene
     private void DrawPlaced(Scale? x = null, Scale? y = null)
     {
         foreach (PlotShape shape in _plot.Shapes)
-        {
-            double x0 = shape.X1 + _shiftX, y0 = shape.Y1 + _shiftY, x1 = shape.X2 + _shiftX, y1 = shape.Y2 + _shiftY;
-            switch (shape.Kind)
-            {
-                case PlotShapeKind.Box:
-                    Items.Add(new ScenePath(new ScenePoint[] { new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1) }, _ink, 1, shape.Fill ?? "#FFFFFF", true));
-                    break;
-                case PlotShapeKind.Ellipse:
-                    Items.Add(new ScenePath(Enumerable.Range(0, 36).Select(k => new ScenePoint((x0 + x1) / 2 + (x1 - x0) / 2 * Math.Cos(k * Math.PI / 18), (y0 + y1) / 2 + (y1 - y0) / 2 * Math.Sin(k * Math.PI / 18))).ToArray(), _ink, 1, shape.Fill, true));
-                    break;
-                default:
-                    Line(x0, y0, x1, y1, _ink, 1.2);
-                    if (shape.Kind == PlotShapeKind.Arrow)
-                    {
-                        double a = Math.Atan2(y1 - y0, x1 - x0);
-                        ScenePoint Barb(double turn) => new(x1 - 9 * Math.Cos(a + turn), y1 - 9 * Math.Sin(a + turn));
-                        Items.Add(new ScenePath(new[] { new ScenePoint(x1, y1), Barb(0.35), Barb(-0.35) }, _ink, 1, _ink, true));
-                    }
-                    break;
-            }
-        }
+            Items.AddRange(SceneTransform.Apply(Diagrams.DiagramScene.Of(IO.EesPlotContent.EncodeShape(shape)), p => new(p.X + _shiftX, p.Y + _shiftY), 1, 1, 1, 0));
         foreach (PlotText t in _plot.Texts.Where(t => t.Within == null))
         {
             double l = Math.Min(t.Left, t.Right) + _shiftX, r = Math.Max(t.Left, t.Right) + _shiftX, top = Math.Min(t.Top, t.Bottom) + _shiftY, bottom = Math.Max(t.Top, t.Bottom) + _shiftY;

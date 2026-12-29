@@ -5,7 +5,7 @@ namespace LibreSolvE.Core.Session;
 
 /// <summary>What stands in the row of one variable in a Variable Info window, as it was typed.</summary>
 /// <param name="InitialGuess">The guess as it was shown first. While it is unchanged the solver uses the one it has, with all its figures.</param>
-public sealed record VariableEntries(string Name, string Guess, string InitialGuess, string Lower, string Upper, string Display)
+public sealed record VariableEntries(string Name, string Guess, string InitialGuess, string Lower, string Upper, string Display, int KeyOrder = 0, string KeyComment = "")
 {
     /// <summary>Puts the entries in a document. A lenient one takes each by itself and leaves out the wrong ones.</summary>
     /// <exception cref="FormatException">An entry is wrong; the message names the variable.</exception>
@@ -13,6 +13,7 @@ public sealed record VariableEntries(string Name, string Guess, string InitialGu
 
     private void GiveTo(EesVariableInfo to, bool lenient, bool mindsGuess)
     {
+        (to.KeyOrder, to.KeyComment) = (KeyOrder, KeyComment);
         try { to.SetEntries(Guess, Lower, Upper, mindsGuess); to.Display = Display; }
         catch (FormatException wrong)
         {

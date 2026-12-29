@@ -19,6 +19,7 @@ public static class VariableFile
         Say("Upper", v.UpperFrom, v.UpperBound);
         if (v.Units.Length > 0) words.Add($"Units='{v.Units}'");
         if (v.Display.Length > 0) words.Add($"Display={v.Display}");
+        if (v.KeyOrder > 0) words.Add($"Key='{v.KeyComment.Replace('\'', '\u2019')}'");
         return words.Count == 0 ? null : $"$VarInfo {v.Name} {string.Join(' ', words)}";
     }
 
@@ -49,6 +50,7 @@ public static class VariableFile
             {
                 v.SetEntries(Plain(said.Guess) ?? now.Guess, Plain(said.Lower) ?? now.Lower, Plain(said.Upper) ?? now.Upper);
                 if (said.Display != null) v.Display = said.Display;
+                if (said.Key != null) (v.KeyOrder, v.KeyComment) = (v.KeyOrder > 0 ? v.KeyOrder : known, said.Key);
             }
             catch (FormatException wrong) { throw new FormatException($"{v.Name}: {wrong.Message}", wrong); }
             if (said.Units != null) v.Units = said.Units;

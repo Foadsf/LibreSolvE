@@ -59,6 +59,7 @@ public partial class MainWindowViewModel
             var (guess, lower, upper) = v.Entries("-inf", "+inf");
             (row.GuessText, row.LowerText, row.UpperText, row.Display) = (guess, lower, upper, v.Display);
             if (!row.UnitsAreTold) row.Units = v.Units;
+            (row.KeyOrder, row.KeyComment) = (v.KeyOrder, v.KeyComment);
         }
         StatusText = known == 0 ? $"{Path.GetFileName(path)} has none of the variables of this model" : $"Took {known} variables from {Path.GetFileName(path)}";
     });
@@ -85,11 +86,30 @@ public partial class MainWindowViewModel
         foreach (var row in VariableInfoRows.Where(r => r.Display.Trim().Equals("H", StringComparison.OrdinalIgnoreCase)).ToList()) row.Display = "";
     }
 
+    /// <summary>Makes a variable the last of the key variables, or an ordinary one again.</summary>
+    public void SetKey(VariableInfoRowItem row, bool on)
+    {
+        int was = row.KeyOrder;
+        if (on == was > 0) return;
+        row.KeyOrder = on ? VariableInfoRows.Max(r => r.KeyOrder) + 1 : 0;
+        if (!on) foreach (var other in VariableInfoRows.Where(r => r.KeyOrder > was).ToList()) other.KeyOrder--;
+    }
+
+    /// <summary>Changes the places of a key variable and of the one before or after it.</summary>
+    public void MoveKey(VariableInfoRowItem row, int by)
+    {
+        var keys = VariableInfoRows.Where(r => r.KeyOrder > 0).OrderBy(r => r.KeyOrder).ToList();
+        int at = keys.IndexOf(row), to = at + by;
+        if (at < 0 || to < 0 || to >= keys.Count) return;
+        (row.KeyOrder, keys[to].KeyOrder) = (keys[to].KeyOrder, row.KeyOrder);
+    }
+
     /// <summary>Shows the solution in the formats of Variable Info.</summary>
     private void ShowValues(LseExecutionResult result)
     {
         var formats = VariableInfoRows.Where(r => !string.IsNullOrWhiteSpace(r.Display)).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Display, StringComparer.OrdinalIgnoreCase);
-        SolutionVM.UpdateResults(result.Succeeded ? result.Store : null, withArrays: DisplayDirectives.Of(result).ArraysInSolution != false, VariableLook.WithFormats(result, name => formats.GetValueOrDefault(name)), !result.Succeeded);
+        var keys = VariableInfoRows.Where(r => r.KeyOrder > 0).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => ((int, string)?)(g.First().KeyOrder, g.First().KeyComment), StringComparer.OrdinalIgnoreCase);
+        SolutionVM.UpdateResults(result.Succeeded ? result.Store : null, withArrays: DisplayDirectives.Of(result).ArraysInSolution != false, VariableLook.WithFormats(result, name => formats.GetValueOrDefault(name), name => keys.GetValueOrDefault(name)), !result.Succeeded);
     }
 
     // ----- Uncertainty information (.UNC) -----

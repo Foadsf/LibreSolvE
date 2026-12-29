@@ -69,6 +69,15 @@ public sealed class DiagramScene
         return scene;
     }
 
+    /// <summary>What a drawing looks like that stands on a plot; EES has the same records there.</summary>
+    internal static IReadOnlyList<SceneItem> Of(EesSections.Shape shape)
+    {
+        DiagramKind kind = shape.Record[0] switch { 0 => DiagramKind.Line, 1 => DiagramKind.Box, 2 => DiagramKind.Ellipse, 9 => DiagramKind.Polygon, _ => DiagramKind.Picture };
+        var scene = new DiagramScene(Diagram.OnPlot, new DiagramValues(_ => null, _ => null, _ => null), null) { _showHidden = true };
+        scene.Add(new DiagramItem { Shape = shape, Kind = kind });
+        return scene.Items;
+    }
+
     private static string Color(double bgr) => Metafile.Color((uint)Math.Clamp(bgr, 0, 0xFFFFFF));
     private const double Points = 96.0 / 72;
 
@@ -188,6 +197,7 @@ public sealed class DiagramScene
             else Items.Add(new ScenePath(outline, "#707070", 1.5, null, true));
             return;
         }
+        if (style == 1 && clear && color != "#FFFFFF") Items.Add(new ScenePath(outline, null, 0, color, true) { SeesThrough = true });
         Items.Add(new ScenePath(outline, style > 1 ? null : ink, width, style == 1 && !clear ? color : null, true, dash));
         if (style <= 1) return;
         foreach (double direction in style switch { 2 => new[] { 45.0 }, 3 => new[] { -45.0 }, 4 => new[] { 0.0, 90 }, 5 => new[] { 45.0, -45 }, 6 => new[] { 90.0 }, _ => new[] { 0.0 } })
