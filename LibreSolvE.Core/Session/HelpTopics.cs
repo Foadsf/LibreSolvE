@@ -4,7 +4,8 @@ using LibreSolvE.Core.Properties;
 namespace LibreSolvE.Core.Session;
 
 /// <param name="Usage">What to write in the equations; empty for a topic that is only read.</param>
-public sealed record HelpTopic(string Name, string Group, string Usage, string Text);
+/// <param name="File">A help file that says more; null without one.</param>
+public sealed record HelpTopic(string Name, string Group, string Usage, string Text, string? File = null);
 
 /// <summary>The Help Index: every function, directive, statement and constant with what it does, and how the program works.</summary>
 public static class HelpTopics
@@ -77,7 +78,7 @@ public static class HelpTopics
         ("Debug", "", "Press Ctrl+B to see which variables the equations leave open, which equations are too many and which names stand in only one equation."),
         ("Windows", "", "The row above the results has the windows of EES. The button at its right end opens the one in front on its own; Tile and Cascade in the Windows menu arrange them."),
         ("Variable information files", "$Include 'inputs.var'", "Save and Open above the Variable Info window keep guesses, limits, units and formats in a .VAR file for other models, or as another set of guesses. $Include reads such a file too."),
-        ("Display format", "", "In the Format column of Variable Info (F9), F2 shows two decimals, E3 a power of ten with three decimals and A5 five figures. An empty field chooses by itself."),
+        ("Display format", "", "In the Format column of Variable Info (F9), F2 shows two decimals, N5 five figures, E3 a power of ten with three decimals, G4 a power of a thousand with four figures. T1 shows hours as hours and minutes, T2 with seconds. D1 to D9 show a number of days since 30 December 1899 as a date. H hides the variable. An empty field chooses by itself."),
         ("Sensitivity of an optimum", "", "Give a percentage in the Min/Max window (F4). Each variable is then moved by that part of its range to both sides of the optimum, which shows which of them matters most."),
         ("Libraries", "", "Files in a Userlib folder next to the model or the program, and in the folders of Preferences, are there for every model. The Library Manager in the Options menu lists them and switches single files off."),
         ("Textbook menu", "", "Load Textbook in the File menu reads a .TXB index and shows its problems in a menu of their own. An index in a library folder is loaded at the start."),
@@ -86,7 +87,15 @@ public static class HelpTopics
         ("Files", "", "LibreSolvE opens and saves .EES files as they are, with tables, plots and the Diagram window, and its own .lse text files. It reads .LIB, .LKT, .CSV, .EMF macros and .RIS references.")
     };
 
-    public static IReadOnlyList<HelpTopic> All()
+    /// <summary>The word that finds all of <see cref="OfLibraries"/>.</summary>
+    public const string ExternalLibraries = "External library";
+
+    /// <summary>What the libraries of the user and of the model define.</summary>
+    public static IReadOnlyList<HelpTopic> OfLibraries(string? modelFolder) => IO.UserlibLoader.Definitions(modelFolder).OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+        .Select(d => new HelpTopic(d.Name, $"{ExternalLibraries} {Path.GetFileName(d.File)}", d.Usage, (d.Comment.Length > 0 ? d.Comment + "\n\n" : "") + d.File, d.Help)).ToList();
+
+    /// <param name="modelFolder">The folder of the model, which can have libraries of its own.</param>
+    public static IReadOnlyList<HelpTopic> All(string? modelFolder = null)
     {
         var topics = new List<HelpTopic>();
         topics.AddRange(Statements.Select(s => new HelpTopic(s.Name, "How to", s.Usage, s.Text)));
@@ -99,6 +108,7 @@ public static class HelpTopics
         // A substance can be in several lists, such as those that are used most and the refrigerants.
         topics.AddRange(ThermophysicalProperties.FluidCatalog.SelectMany(c => c.Value.Select(f => (Fluid: f, List: c.Key))).GroupBy(f => f.Fluid, StringComparer.OrdinalIgnoreCase)
             .Select(g => new HelpTopic(g.Key, "Substances", g.Key.Split(' ')[0], string.Join("\n", g.Select(f => f.List).Distinct()))));
+        topics.AddRange(OfLibraries(modelFolder));
         return topics;
     }
 

@@ -215,6 +215,22 @@ public sealed class TableGrid : Grid
 
     private void Sort(bool descending) { int c = _surface.Column; Change(t => t.Sort(c, descending)); }
 
+    /// <summary>The formats that EES has, to choose from; the one that counts is marked.</summary>
+    public static IEnumerable<object> Formats(string now, Action<string> choose)
+    {
+        char kind = '\0';
+        foreach (var (format, name) in Core.Formatting.DisplayFormat.Choices)
+        {
+            char first = format.Length > 0 ? format[0] : 'A';
+            if (kind != '\0' && first is 'T' or 'D' or 'H' && first != kind) yield return new Separator();
+            kind = first;
+            bool isIt = now.Equals(format, StringComparison.OrdinalIgnoreCase) || now.Length > 0 && format.Length > 0 && first is not ('T' or 'D') && char.ToUpperInvariant(now[0]) == first;
+            var item = new MenuItem { Header = name, InputGesture = null, ToggleType = MenuItemToggleType.Radio, IsChecked = isIt };
+            item.Click += (_, _) => choose(format);
+            yield return item;
+        }
+    }
+
     private void OpenMenu(bool onHeading, bool onNumber)
     {
         MenuItem Item(string header, Action run) { var item = new MenuItem { Header = header }; item.Click += (_, _) => run(); return item; }
@@ -226,6 +242,12 @@ public sealed class TableGrid : Grid
             Item("Cut", () => Edit("Cut")), Item("Copy", () => Copy(false)), Item("Copy with headings", () => Copy(true)), Item("Paste", Paste), Item("Clear", Clear), new Separator(),
             Item("Alter values...", AlterValues), Item("Insert rows...", InsertRows), Item("Delete rows", DeleteRows), Item("Insert column...", InsertColumns), Item("Delete columns", DeleteColumns)
         });
+        if (!onNumber && Table is { TakesFormat: true } table)
+        {
+            var (_, c1, _, c2) = _surface.Selection;
+            items.Add(new Separator());
+            items.Add(new MenuItem { Header = "Format", ItemsSource = Formats(table.FormatOf(c1), f => Change(t => { for (int c = c1; c <= c2; c++) t.SetFormat(c, f); })).ToList() });
+        }
         var menu = new ContextMenu { ItemsSource = items };
         menu.Open(_surface);
     }

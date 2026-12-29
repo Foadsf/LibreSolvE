@@ -28,7 +28,7 @@ public static class PlotTemplate
                 Say($"{name}.Log", axis.IsLog ? 1 : 0, "1 for a logarithmic axis");
                 Say($"{name}.Grid", axis.Grid ? 1 : 0, "1 for grid lines");
                 Say($"{name}.MinorTicks", axis.MinorTicks, "small ticks between two numbers");
-                Say($"{name}.Format", axis.Format, "Automatic, Fixed, Scientific, Date or Hidden");
+                Say($"{name}.Format", axis.Format, "Automatic, Significant, Fixed, Scientific, Engineering, Time, Date or Hidden");
                 Say($"{name}.Decimals", axis.Decimals, "digits after the point");
             }
         for (int i = 0; i < plot.Data.Series.Count; i++)
@@ -68,7 +68,7 @@ public static class PlotTemplate
         {
             bool? log = Flag($"{name}.Log"), grid = Flag($"{name}.Grid");
             int? ticks = Number($"{name}.MinorTicks", 0, 20), decimals = Number($"{name}.Decimals", 0, 12);
-            PlotNumberFormat? format = !given.TryGetValue($"{name}.Format", out string? f) ? null : Enum.TryParse(f, true, out PlotNumberFormat known) && Enum.IsDefined(known) ? known : throw new FormatException($"{name}.Format is Automatic, Fixed, Scientific, Date or Hidden.");
+            PlotNumberFormat? format = !given.TryGetValue($"{name}.Format", out string? f) ? null : Enum.TryParse(f, true, out PlotNumberFormat known) && Enum.IsDefined(known) ? known : throw new FormatException($"{name}.Format is Automatic, Significant, Fixed, Scientific, Engineering, Time, Date or Hidden.");
             changes.Add(() =>
             {
                 if (SessionPlot.AxisIn(plot.Data, name, true) is not { } axis) return;

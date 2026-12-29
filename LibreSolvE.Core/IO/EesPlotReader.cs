@@ -373,7 +373,7 @@ public static class EesPlotReader
         double F(int at) => EesBinaryCodec.ReadFloat80(r, at);
         PlotNumberFormat Format(int code) => code switch
         {
-            0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
+            0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 5 => PlotNumberFormat.Engineering, 6 => PlotNumberFormat.Time, 7 => PlotNumberFormat.Significant, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
         };
         return new EesPlotCurve
         {

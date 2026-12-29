@@ -250,6 +250,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("Too_ls", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
             ("_Help", "_Keys and Syntax", Key.F1, "F1", ShowHelp),
             ("_Help", "Help _Index...", Key.Null, "", ShowHelpIndex),
+            ("_Help", "Help for _External Libraries", Key.Null, "", () => ShowHelpIndex(HelpTopics.ExternalLibraries)),
             ("_Help", "_Functions and Fluids", Key.Null, "", ShowFunctions),
         };
         var examples = new MenuBarItem("E_xamples", new[]
@@ -836,7 +837,7 @@ internal sealed partial class WorkbenchWindow : Window
         foreach (var (name, look) in keys)
             sb.AppendLine($"KEY {name,-18} = {look.Value ?? TextGrid.Number(res.Store.GetVariable(name)),-14} {(res.Store.GetUnit(name) is { Length: > 0 } u ? "[" + u + "]" : ""),-14} {look.Key}");
         if (keys.Count > 0) sb.AppendLine();
-        foreach (string v in res.Store.GetAllVariableNames().Where(n => display.ArraysInSolution == true || !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+        foreach (string v in res.Store.GetAllVariableNames().Where(n => (display.ArraysInSolution == true || !n.Contains('[')) && !looks(n).Hidden).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             sb.AppendLine($"{v,-22} = {looks(v).Value ?? TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(looks(v).Alternate is { } other ? " = " + other : "")}{(outside.Contains(v) ? " not set by the equations" : "")}");
         foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
             sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
@@ -868,14 +869,14 @@ internal sealed partial class WorkbenchWindow : Window
             var now = info.Entries("-infinity", "infinity");
             // What a $VarInfo line says counts and is changed in the equations, so it is not offered here.
             var told = LibreSolvE.Core.Evaluation.VariableDirective.For(info.Name, directives);
-            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units), ("Format (F2 E3 A5)", info.Display, told?.Display) };
+            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units), ("Format (F2 N5 E3 G4 T1 D1 H)", info.Display, told?.Display) };
             var open = fields.Where(f => f.Item3 == null).Select(f => (f.Item1, f.Item2)).ToArray();
             if (open.Length == 0) { MessageBox.Query("Variable Information", $"A $VarInfo line in the equations sets everything about {info.Name}.", "OK"); return; }
             Ask(info.Name, open, values =>
             {
                 string Entry(string label, string kept) => Array.FindIndex(open, f => f.Item1 == label) is >= 0 and var i ? values[i] : kept;
                 info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
-                info.Display = Entry("Format (F2 E3 A5)", info.Display);
+                info.Display = Entry("Format (F2 N5 E3 G4 T1 D1 H)", info.Display);
                 info.Units = Entry("Units", info.Units);
                 if (_lastResult is { Succeeded: true } solved) ShowSolution(solved);
             });

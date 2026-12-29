@@ -30,7 +30,14 @@ public abstract class GridTable
     public abstract void InsertColumn(int at, string name, string unit = "");
     public abstract void DeleteColumn(int column);
 
-    public string Text(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? TextGrid.Number(cell.Number);
+    /// <summary>How the numbers of a column are shown, as <see cref="Formatting.DisplayFormat"/> says it; empty for the automatic format.</summary>
+    public virtual string FormatOf(int column) => "";
+    /// <summary>True where <see cref="SetFormat"/> works.</summary>
+    public virtual bool TakesFormat => false;
+    /// <exception cref="FormatException">There is no such format.</exception>
+    public virtual void SetFormat(int column, string format) => throw new FormatException("The columns of this table have no format of their own.");
+
+    public string Text(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? VariableLook.Format(cell.Number, FormatOf(column)) ?? TextGrid.Number(cell.Number);
 
     /// <summary>What an editor shows for a cell that the user is about to change: all digits.</summary>
     public string EditText(int row, int column) => this[row, column] is var cell && cell.IsEmpty ? "" : cell.Text ?? ModelFiles.Number(cell.Number);
@@ -157,7 +164,10 @@ public sealed class ParametricGrid : GridTable
 {
     private readonly EesParametricTable _table;
     private readonly Func<string, string> _unitOf;
-    public ParametricGrid(EesParametricTable table, Func<string, string> unitOf) => (_table, _unitOf) = (table, unitOf);
+    private readonly Func<string, string?>? _formatOf;
+    /// <param name="formatOf">The format of a variable, which its column has as well.</param>
+    public ParametricGrid(EesParametricTable table, Func<string, string> unitOf, Func<string, string?>? formatOf = null) => (_table, _unitOf, _formatOf) = (table, unitOf, formatOf);
+    public override string FormatOf(int column) => _formatOf?.Invoke(_table.Columns[column]) ?? "";
     public EesParametricTable Table => _table;
     public override object Source => _table;
     public override string Name => _table.Name;
@@ -222,6 +232,13 @@ public sealed class LookupGrid : GridTable
 {
     private readonly LookupTable _table;
     public LookupGrid(LookupTable table) => _table = table;
+    public override string FormatOf(int column) => _table.Formats.GetValueOrDefault(_table.Columns[column], "");
+    public override bool TakesFormat => true;
+    public override void SetFormat(int column, string format)
+    {
+        if (!Formatting.DisplayFormat.TryRead(format, out var known)) throw new FormatException($"'{format}' is no display format.");
+        if (Formatting.DisplayFormat.Say(known) is { Length: > 0 } said) _table.Formats[_table.Columns[column]] = said; else _table.Formats.Remove(_table.Columns[column]);
+    }
     public override object Source => _table;
     public override string Name => _table.Name;
     public override int RowCount => _table.Rows.Count;
@@ -411,7 +428,7 @@ public sealed class ArrayGrid : GridTable
 /// </summary>
 public static class ParametricTableFile
 {
-    private static readonly Regex Header = new(@"^\s*(\S+?)\s*(?:\(([ADEFGNST])(\d+)\))?\s*$", RegexOptions.IgnoreCase);
+    private static readonly Regex Header = new(@"^\s*(\S+?)\s*(?:\(([ADEFGHNST])(\d+)\))?\s*$", RegexOptions.IgnoreCase);
 
     public static string Write(EesParametricTable table, EesDocument document)
     {
@@ -419,7 +436,7 @@ public static class ParametricTableFile
         string Format(string column)
         {
             var (style, digits) = variables.TryGetValue(column, out var v) ? v.Format : ((byte)3, (byte)3);
-            return ModelScope.IsText(column) ? "S0" : style switch { 1 => $"F{digits}", 2 => $"E{digits}", _ => $"A{digits}" };
+            return ModelScope.IsText(column) ? "S0" : Formatting.DisplayFormat.Say((style, digits)) is { Length: > 0 } said ? said.Length == 1 ? said + "0" : said : "A3";
         }
         var text = new StringBuilder();
         void Line(IEnumerable<string> cells) => text.Append(string.Join('\t', cells)).Append("\r\n");
@@ -455,7 +472,8 @@ public static class ParametricTableFile
             if (variable != null) { if (variable.Units.Length == 0) variable.Units = unit; continue; }
             var added = new EesVariableInfo { Name = table.Columns[c], Units = unit, IsStringVariable = ModelScope.IsText(table.Columns[c]) };
             byte digits = byte.TryParse(heads[c].Groups[3].Value, out byte d) ? d : (byte)3;
-            added.Format = heads[c].Groups[2].Value.ToUpperInvariant() switch { "F" => (1, digits), "E" => (2, digits), "S" => (4, digits), _ => (3, 3) };
+            if (added.IsStringVariable) added.Format = (Formatting.DisplayFormat.Text, digits);
+            else if (Formatting.DisplayFormat.TryRead(heads[c].Groups[2].Value + digits, out var format)) added.Format = format;
             document.Variables.Add(added);
         }
         return table;

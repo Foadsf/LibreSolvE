@@ -165,13 +165,8 @@ public sealed class DiagramScene
         List<ScenePoint> outline;
         if (item.Kind == DiagramKind.Polygon)
         {
-            // The points stand in the file as they were drawn; the rectangle around them tells how they were moved since.
-            byte[] data = item.Shape!.Data ?? Array.Empty<byte>();
-            var points = Enumerable.Range(0, Math.Min(item.I16(0x1D), data.Length / 8)).Select(i => new ScenePoint(BitConverter.ToInt32(data, 8 * i), BitConverter.ToInt32(data, 8 * i + 4))).ToList();
-            if (points.Count < 2) return;
-            SceneBox was = SceneTransform.Around(points);
-            double sx = was.Right > was.Left ? r.Width / (was.Right - was.Left) : 1, sy = was.Bottom > was.Top ? r.Height / (was.Bottom - was.Top) : 1;
-            outline = points.ConvertAll(p => new ScenePoint(r.Left + (p.X - was.Left) * sx, r.Top + (p.Y - was.Top) * sy));
+            outline = Diagram.PointsOf(item, r).ToList();
+            if (outline.Count == 0) return;
         }
         else if (item.Kind == DiagramKind.Ellipse) outline = Arc(r.Left + r.Width / 2, r.Top + r.Height / 2, r.Width / 2, r.Height / 2, 0, 360, 60);
         else
@@ -413,18 +408,8 @@ public sealed class DiagramScene
         Items.Insert(at < 0 ? Items.Count : at, new ScenePath(new ScenePoint[] { new(r.Left - 2, r.Top - 1), new(r.Right + 2, r.Top - 1), new(r.Right + 2, r.Bottom + 1), new(r.Left - 2, r.Bottom + 1) }, item.Framed ? "#000000" : null, 1, fill, true));
     }
 
-    /// <summary>A number in the format of its variable. The automatic format shows one figure more than its number, as EES does.</summary>
-    internal static string Number(double value, (byte Style, byte Digits) format)
-    {
-        int digits = Math.Clamp((int)format.Digits, 0, 12);
-        if (format.Style == 1) return value.ToString("F" + digits, CultureInfo.InvariantCulture);
-        if (format.Style == 2) return value.ToString("0." + new string('0', digits) + "E+00", CultureInfo.InvariantCulture);
-        double size = Math.Abs(value);
-        if (value == Math.Round(value) && size < 1e6) return value.ToString("0", CultureInfo.InvariantCulture);
-        if (size is >= 1e6 or < 1e-4) return value.ToString("0." + new string('0', Math.Max(2, digits)) + "E+00", CultureInfo.InvariantCulture);
-        int decimals = Math.Clamp(digits - (int)Math.Floor(Math.Log10(size)), 0, 10);
-        return value.ToString("F" + decimals, CultureInfo.InvariantCulture);
-    }
+    /// <summary>A number in the format of its variable.</summary>
+    internal static string Number(double value, (byte Style, byte Digits) format) => Formatting.DisplayFormat.Show(value, format);
 
     // ------------------------------------------------------------------ controls on paper
 

@@ -264,7 +264,7 @@ internal static class EesPlotContent
         if (axis.IsLog != was?.IsLog) r[isX ? 0x0C : 0x0D] = (byte)(axis.IsLog ? 1 : 0);
         if (axis.Grid != was?.Grid) r[isX ? 0x0E : 0x0F] = (byte)(axis.Grid ? 1 : 0);
         if (axis.Decimals != was?.Decimals) r[isX ? 0x9B : 0x9D] = (byte)Math.Clamp(axis.Decimals, 0, 12);
-        if (axis.Format != was?.Format) r[isX ? 0x9F : 0xA0] = axis.Format switch { PlotNumberFormat.Scientific => 0, PlotNumberFormat.Fixed => 1, PlotNumberFormat.Hidden => 2, PlotNumberFormat.Date => 8, _ => 3 };
+        if (axis.Format != was?.Format) r[isX ? 0x9F : 0xA0] = axis.Format switch { PlotNumberFormat.Scientific => 0, PlotNumberFormat.Fixed => 1, PlotNumberFormat.Hidden => 2, PlotNumberFormat.Engineering => 5, PlotNumberFormat.Time => 6, PlotNumberFormat.Significant => 7, PlotNumberFormat.Date => 8, _ => 3 };
         if (axis.MinorTicks != was?.MinorTicks) r[isX ? 0xA1 : 0xA3] = (byte)Math.Clamp(axis.MinorTicks, 0, 20);
     }
 

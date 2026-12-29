@@ -630,6 +630,7 @@ internal static class Program
             foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 if (name.EndsWith(']') && arrays.ContainsKey(name[..name.IndexOf('[')])) continue;
+                if (looks(name).Hidden) continue;
                 double val = result.Store.GetVariable(name);
                 string unit = result.Store.GetUnit(name);
                 string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";

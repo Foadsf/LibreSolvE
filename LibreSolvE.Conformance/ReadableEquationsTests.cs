@@ -165,4 +165,22 @@ public sealed class ReadableEquationsTests
         Assert.Equal("%PDF-", System.Text.Encoding.ASCII.GetString(pdf, 0, 5));
         Assert.True(System.Text.Encoding.Latin1.GetString(pdf).Split("/Type /Page").Length > 3 || pdf.Length > 5000);
     }
+
+    [Fact]
+    public void The_help_index_has_what_the_libraries_define()
+    {
+        string folder = Directory.CreateTempSubdirectory("lse-help-").FullName, libraries = Directory.CreateDirectory(Path.Combine(folder, "Userlib")).FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(libraries, "fins.lib"), "FUNCTION FinEff(m,\r\n   L)\r\n{Efficiency of a fin}\r\n\"m in 1/m\"\r\nFinEff := tanh(m*L)/(m*L)\r\nEND\r\n\r\nPROCEDURE Two(a : b, c)\r\nb := a\r\nc := 2*a\r\nEND\r\n");
+            File.WriteAllText(Path.Combine(libraries, "fins.htm"), "<html></html>");
+            var found = HelpTopics.OfLibraries(folder).Where(t => t.Group.EndsWith("fins.lib")).ToList();
+            Assert.Equal(new[] { "FinEff", "Two" }, found.Select(t => t.Name));
+            Assert.Equal(("FinEff(m, L)", "CALL Two(a : b, c)"), (found[0].Usage, found[1].Usage));
+            Assert.StartsWith("Efficiency of a fin\nm in 1/m", found[0].Text);
+            Assert.EndsWith("fins.htm", found[0].File);
+            Assert.Contains(HelpTopics.Find(HelpTopics.All(folder), HelpTopics.ExternalLibraries), t => t.Name == "Two");
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
 }

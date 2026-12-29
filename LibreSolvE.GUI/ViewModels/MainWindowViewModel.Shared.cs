@@ -75,8 +75,14 @@ public partial class MainWindowViewModel
     private static EesVariableInfo Taken(VariableInfoRowItem row, string guess)
     {
         var v = new EesVariableInfo { Name = row.Name, Units = row.Units == "-" ? "" : row.Units };
-        TakeEntries(v, row, guess, lenient: false);
+        EntriesOf(row, guess).GiveTo(v, lenient: false);
         return v;
+    }
+
+    /// <summary>Gives the variables that are hidden the automatic format again.</summary>
+    public void ShowHiddenVariables()
+    {
+        foreach (var row in VariableInfoRows.Where(r => r.Display.Trim().Equals("H", StringComparison.OrdinalIgnoreCase)).ToList()) row.Display = "";
     }
 
     /// <summary>Shows the solution in the formats of Variable Info.</summary>

@@ -337,4 +337,31 @@ public sealed class EesSavingTests : IDisposable
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void The_formats_of_variables_columns_and_axes_are_kept()
+    {
+        Played(Model, "NewLookup 'Days' Rows=2 Cols=2\nLookup['Days',1,1]=46385\nLookup['Days',2,1]=46386\nLookup['Days',1,2]=8.5\nLookup['Days',2,2]=9\nNewPlot Name='When' Table='Days' X=Column1 Y=Column2 Line=1\nSave 'plain.ees'");
+        var doc = Reopened("plain.ees");
+        var session = new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true };
+        Assert.True(doc.EmbeddedLookupTables.TryGetTable("Days", out var days));
+        var grid = new LookupGrid(days);
+        grid.SetFormat(0, "D1");
+        grid.SetFormat(1, "T1");
+        Assert.Equal(("29/12/2026", "8:30"), (grid.Text(0, 0), grid.Text(0, 1)));
+        Assert.Throws<FormatException>(() => grid.SetFormat(0, "Q"));
+        doc.Variables.Single(v => v.Name == "y").Display = "E3";
+        doc.Variables.Single(v => v.Name == "z").Display = "H";
+        var plot = Assert.Single(session.Plots);
+        plot.SetAxis(PlotAxisName.X, plot.AxisOf(PlotAxisName.X)! with { Format = PlotNumberFormat.Date, Decimals = 7 });
+        var runner = new MacroRunner(session);
+        Assert.True(runner.Run("Save 'shown.ees'"), runner.Error);
+
+        var again = Reopened("shown.ees");
+        Assert.Equal(("E3", "H"), (again.Variables.Single(v => v.Name == "y").Display, again.Variables.Single(v => v.Name == "z").Display));
+        Assert.True(again.EmbeddedLookupTables.TryGetTable("Days", out var kept));
+        Assert.Equal(("D1", "T1"), (kept.Formats["Column1"], kept.Formats["Column2"]));
+        Assert.Equal(new byte[] { 8, 1 }, again.Sections![TableKind.Lookup].Tables[0].Columns[0].Format![..2]);
+        Assert.Equal((PlotNumberFormat.Date, 7), (again.CurrentPlots().Single().Settings.XAxis!.Format, again.CurrentPlots().Single().Settings.XAxis!.Decimals));
+    }
 }

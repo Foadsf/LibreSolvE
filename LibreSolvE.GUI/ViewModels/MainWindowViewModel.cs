@@ -663,7 +663,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
         ExitCommand = new RelayCommand(() => _window?.Close());
 
-        _showFormats = () => { if (_lastResult is { Succeeded: true } shown) ShowValues(shown); };
+        _showFormats = () => { if (_lastResult is { Succeeded: true } shown) ShowValues(shown); ShowParametricGrid(); };
         PopulateFunctionRefs();
         PopulateExamples();
         TakePreferences();
@@ -852,11 +852,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var row in VariableInfoRows)
         {
             if (string.IsNullOrWhiteSpace(row.Name)) continue;
-            var entered = new EesVariableInfo { Name = row.Name };
-            TakeEntries(entered, row, row.GuessText == row.InitialGuessText ? entered.Entries("", "").Guess : row.GuessText, lenient);
-            if (entered.HasNonDefaultGuess && entered.GuessFrom == null) ss.SetGuessValue(row.Name, entered.GuessValue);
-            ss.SetBounds(row.Name, entered.LowerBound, entered.UpperBound);
-            ss.SetSources(row.Name, entered.GuessFrom, entered.LowerFrom, entered.UpperFrom);
+            EntriesOf(row, row.GuessText).GiveTo(ss, lenient);
         }
         return ss;
     }
@@ -1385,6 +1381,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             _useCustomUnitConfig = true;
             ShowUnitSystem(doc.UnitSystem);
+            UnitSystemSummary = doc.UnitSystem.ToString();
             StopResidTol = doc.ResidualTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopChangeTol = doc.ChangeTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopMaxIter = doc.MaxIterations.ToString(CultureInfo.InvariantCulture);
@@ -1406,7 +1403,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         MarkSaved();
         OpenDiagram(solve);
-        if (solve) RunFile();
+        if (solve) SolveOpened();
     }
 
     private void StylePlot(Plot plt, string title, string xLbl, string yLbl)
@@ -1646,27 +1643,13 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (!byName.TryGetValue(row.Name, out var v))
                 doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
-            TakeEntries(v, row, row.GuessText, lenient);
+            EntriesOf(row, row.GuessText).GiveTo(v, lenient);
             v.Units = row.Units;
         }
         return doc;
     }
 
-    /// <summary>Gives a variable what the user typed for it. A lenient one takes each entry by itself and leaves out the wrong ones.</summary>
-    /// <exception cref="FormatException">An entry is wrong; the message names the variable.</exception>
-    private static void TakeEntries(EesVariableInfo to, VariableInfoRowItem row, string guess, bool lenient)
-    {
-        try { to.SetEntries(guess, row.LowerText, row.UpperText); to.Display = row.Display; }
-        catch (FormatException wrong)
-        {
-            if (!lenient) throw new FormatException($"Variable Info of {row.Name}: {wrong.Message}", wrong);
-            if (row.Display.Trim().Length > 0) try { to.Display = row.Display; } catch (FormatException) { }
-            void Try(string g, string l, string u) { try { to.SetEntries(g, l, u); } catch (FormatException) { } }
-            Try(to.Entries("", "").Guess, row.LowerText, to.Entries("", "").Upper);
-            Try(to.Entries("", "").Guess, to.Entries("", "").Lower, row.UpperText);
-            Try(guess, to.Entries("", "").Lower, to.Entries("", "").Upper);
-        }
-    }
+    private static LibreSolvE.Core.Session.VariableEntries EntriesOf(VariableInfoRowItem row, string guess) => new(row.Name, guess, row.InitialGuessText, row.LowerText, row.UpperText, row.Display);
 
     /// <summary>Writes the model as .EES. False, with the reason on the screen, when an entry is wrong or the file cannot be written.</summary>
     private bool WriteEes(string path, out string note)

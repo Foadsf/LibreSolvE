@@ -1,4 +1,6 @@
 // LibreSolvE.Core/Plotting/PlotData.cs
+using LibreSolvE.Core.Formatting;
+
 namespace LibreSolvE.Core.Plotting;
 
 /// <summary>One curve. X and Y have the same length; a point that is not finite interrupts the line.</summary>
@@ -37,7 +39,8 @@ public class PlotSeries
     public List<string>? PointLabels { get; set; }
 }
 
-public enum PlotNumberFormat { Automatic, Fixed, Scientific, Date, Hidden }
+/// <summary>How the numbers of an axis are written; <see cref="PlotAxis.Decimals"/> says how precisely, as <see cref="Formatting.DisplayFormat"/> has it.</summary>
+public enum PlotNumberFormat { Automatic, Fixed, Scientific, Date, Hidden, Engineering, Time, Significant }
 
 /// <summary>The scale of an axis that is not chosen automatically.</summary>
 public sealed record PlotAxis
@@ -52,6 +55,19 @@ public sealed record PlotAxis
     public int Decimals { get; init; }
     public PlotNumberFormat Format { get; init; }
     public string Label { get; init; } = string.Empty;
+
+    /// <summary>What there is to choose from for the numbers. The number of figures is part of the choice for times and dates, and free for the others.</summary>
+    public static readonly IReadOnlyList<(PlotNumberFormat Format, int? Digits, string Name)> Formats = new (PlotNumberFormat, int?, string)[]
+        {
+            (PlotNumberFormat.Automatic, null, "Automatic"), (PlotNumberFormat.Significant, null, "Significant figures"), (PlotNumberFormat.Fixed, null, "Fixed"),
+            (PlotNumberFormat.Scientific, null, "Exponential"), (PlotNumberFormat.Engineering, null, "Engineering")
+        }
+        .Concat(DisplayFormat.Choices.Where(c => c.Format.Length > 0 && c.Format[0] is 'T' or 'D').Select(c => (c.Format[0] == 'T' ? PlotNumberFormat.Time : PlotNumberFormat.Date, (int?)(c.Format[1] - '0'), c.Name)))
+        .Append((PlotNumberFormat.Hidden, null, "No numbers")).ToArray();
+
+    /// <summary>Which of <see cref="Formats"/> the axis has.</summary>
+    public int FormatIndex => Enumerable.Range(0, Formats.Count).Cast<int?>().FirstOrDefault(i => Formats[i!.Value].Format == Format && (Formats[i.Value].Digits ?? Decimals) == Decimals)
+        ?? Math.Max(0, Formats.ToList().FindIndex(f => f.Format == Format));
 
     /// <summary>Limits that are chosen from the data. Where only one of them is NaN, only that one is chosen.</summary>
     public static readonly PlotAxis Automatic = new() { Min = double.NaN, Max = double.NaN, MinorTicks = 1 };

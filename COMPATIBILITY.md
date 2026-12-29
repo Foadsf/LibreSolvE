@@ -305,6 +305,7 @@ repeat each other and leave variables free, one solution is shown with a warning
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
+- Background colours of table columns are not shown.
 - EES's Report window, in which a report is composed by hand; LSE writes a finished report as HTML or LaTeX.
 - `.VAR`, `.EPT` and `.UNC` files written by EES. Their layout is not published; LSE writes and reads its own, which are text.
 - Distributable programs made by EES are not opened. LSE's own Make Distributable Program packs models together with LSE.

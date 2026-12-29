@@ -24,13 +24,17 @@ public partial class MainWindowViewModel
 
     private string ModelPath => string.IsNullOrEmpty(_filePath) ? Path.Combine(Directory.GetCurrentDirectory(), "model.lse") : _filePath;
 
+    /// <summary>The folder of the model; null while it has no file.</summary>
+    public string? ModelFolder => string.IsNullOrEmpty(_filePath) ? null : Path.GetDirectoryName(Path.GetFullPath(_filePath));
+
     /// <summary>The equations as edited with the Variable Info, unit system and tables shown, ready for the engine.</summary>
     private (EesDocument Doc, LseRunOptions Options) CurrentModel(CancellationToken cancel)
     {
         var doc = _loadedEesDocument != null ? EditedDocument() : new EesDocument { EquationsText = EquationsVM.EquationText ?? "" };
         var options = new LseRunOptions
         {
-            SolverSettings = BuildActiveSolverSettings(),
+            // What the user typed was checked with the document just now; what else is odd in it came with the file.
+            SolverSettings = BuildActiveSolverSettings(lenient: _loadedEesDocument != null),
             LookupTables = _activeLookupTables.HasTables ? _activeLookupTables.ShallowCopy() : null,
             AutoUnits = AutoUnitsEnabled,
             InitialUnitSystem = BuildCustomUnitSystem(),
@@ -100,6 +104,21 @@ public partial class MainWindowViewModel
         }
         var settings = BuildActiveSolverSettings(lenient: true); // a wrong entry is reported when the calculation starts
         WithSession("Solving", session => session.Solve(), res => { ShowSolution(res, settings); if (afterwards != null) afterwards(); else ShowRequestedWindow(res); });
+    }
+
+    /// <summary>Solves a model that was just opened. One that waits for its table is not wrong, so it gets a hint instead of an error.</summary>
+    private void SolveOpened()
+    {
+        Record("Solve");
+        Solve(() =>
+        {
+            if (_lastResult is not { NeedsTable: { } table } waiting) { ShowRequestedWindow(_lastResult!); return; }
+            ErrorBanner = "";
+            if (ParametricTableNames.Contains(table)) SelectedParametricTable = table;
+            KpiSummary = "Opened";
+            StatusText = $"This model is solved with its table {table}: press F3.";
+            ShowRequestedWindow(waiting);
+        });
     }
 
     private void CheckUnits() => Solve(() =>

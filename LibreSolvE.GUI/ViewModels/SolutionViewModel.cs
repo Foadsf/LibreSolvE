@@ -84,9 +84,13 @@ public class SolutionViewModel : ViewModelBase
         ApplyFilter();
     }
 
+    /// <summary>How many variables have the format that hides them.</summary>
+    public int HiddenCount { get; private set; }
+
     public void UpdateResults(VariableStore? store, bool withArrays = true, Func<string, LibreSolvE.Core.Session.VariableLook>? looks = null, bool failed = false)
     {
         _failed = failed;
+        int hidden = 0;
         var items = new List<VariableResultItem>();
         if (store != null)
         {
@@ -95,6 +99,7 @@ public class SolutionViewModel : ViewModelBase
                 double val = store.GetVariable(name);
                 string u = store.GetUnit(name);
                 var look = looks?.Invoke(name);
+                if (look?.Hidden == true) { hidden++; continue; }
                 string src = store.IsUserExplicitlySet(name) ? "Explicit"
                     : store.IsSolvedSet(name) ? "Solved" : "Calculated";
                 items.Add(new VariableResultItem
@@ -119,6 +124,7 @@ public class SolutionViewModel : ViewModelBase
             }
         }
 
+        HiddenCount = hidden;
         _allVariables = items.OrderBy(i => i.Look?.Key == null).ToList(); // key variables first
         Dispatcher.UIThread.Post(ApplyFilter);
     }

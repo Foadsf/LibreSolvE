@@ -308,7 +308,6 @@ internal sealed partial class WorkbenchWindow
     });
 
     private static readonly (PlotAxisName Axis, string Name)[] PlotAxes = { (PlotAxisName.X, "X"), (PlotAxisName.Y, "Y"), (PlotAxisName.Right, "Right Y"), (PlotAxisName.Top, "Top X") };
-    private static readonly (PlotNumberFormat Format, string Name)[] NumberFormats = { (PlotNumberFormat.Automatic, "Automatic"), (PlotNumberFormat.Fixed, "Fixed"), (PlotNumberFormat.Scientific, "Exponential"), (PlotNumberFormat.Date, "Date"), (PlotNumberFormat.Hidden, "No numbers") };
 
     private void ModifyAxes() => OnPlot((session, plot) =>
     {
@@ -317,12 +316,12 @@ internal sealed partial class WorkbenchWindow
         if (Choose("Axis", there.Select(a => a.Name).ToList(), "OK") is not int at) return;
         PlotAxis axis = plot.AxisOf(there[at].Axis)!;
         Field heading = Field.Typed("Name", plot.HeadingOf(there[at].Axis)), from = Field.Typed("Minimum (empty: automatic)", Short(axis.Min)), to = Field.Typed("Maximum (empty: automatic)", Short(axis.Max)), every = Field.Typed("Interval (empty: automatic)", axis.Step == 0 ? "" : Short(Math.Abs(axis.Step)));
-        Field format = Field.Pick("Numbers", NumberFormats.Select(f => f.Name), Math.Max(0, Array.FindIndex(NumberFormats, f => f.Format == axis.Format))), decimals = Field.Typed("Decimals", $"{axis.Decimals}"), numbers = Field.Typed("Size of the numbers", $"{plot.Data.Settings.NumberSize}");
+        Field format = Field.Pick("Numbers", PlotAxis.Formats.Select(f => f.Name), axis.FormatIndex), decimals = Field.Typed("Decimals", $"{axis.Decimals}"), numbers = Field.Typed("Size of the numbers", $"{plot.Data.Settings.NumberSize}");
         Field log = Field.Tick("Logarithmic", axis.IsLog), grid = Field.Tick("Grid lines", axis.Grid);
         Form($"{there[at].Name} Axis of {plot.Name}", "OK", new[] { heading, from, to, every, format, decimals, numbers, log, grid }, () =>
         {
             int digits = decimals.Text == "0" ? 0 : Count(decimals.Text, "The number of decimals", 2);
-            plot.SetAxis(there[at].Axis, session.AxisOf(from.Text, to.Text, every.Text, log.On, grid.On, NumberFormats[format.Index].Format, digits), heading.Text, Count(numbers.Text, "The size of the numbers", 13));
+            plot.SetAxis(there[at].Axis, session.AxisOf(from.Text, to.Text, every.Text, log.On, grid.On, PlotAxis.Formats[format.Index].Format, PlotAxis.Formats[format.Index].Digits ?? digits), heading.Text, Count(numbers.Text, "The size of the numbers", 13));
             return PlotsChanged(session);
         });
     });

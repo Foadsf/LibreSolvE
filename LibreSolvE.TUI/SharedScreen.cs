@@ -145,12 +145,15 @@ internal sealed partial class WorkbenchWindow
 
     // ----- Help Index -----
 
-    private void ShowHelpIndex()
+    private void ShowHelpIndex() => ShowHelpIndex("");
+
+    private void ShowHelpIndex(string find)
     {
-        var all = HelpTopics.All();
-        var shown = all.ToList();
+        var all = HelpTopics.All(_currentFile != null ? Path.GetDirectoryName(Path.GetFullPath(_currentFile)) : null);
+        if (!HelpTopics.Find(all, find).Any()) find = "Libraries";
+        var shown = HelpTopics.Find(all, find).ToList();
         var dialog = new Dialog("Help Index", Math.Min(100, Application.Driver.Cols - 2), Math.Min(30, Application.Driver.Rows - 2));
-        var word = new TextField("") { X = 1, Y = 0, Width = 28 };
+        var word = new TextField(find) { X = 1, Y = 0, Width = 28 };
         var list = new ListView(shown.Select(t => t.Name).ToList()) { X = 1, Y = 2, Width = 28, Height = Dim.Fill(1) };
         var text = new TextView { X = 31, Y = 0, Width = Dim.Fill(1), Height = Dim.Fill(1), ReadOnly = true, WordWrap = true };
         void Tell() => text.Text = list.SelectedItem is >= 0 and var i && i < shown.Count ? $"{shown[i].Name}  ({shown[i].Group})\n\n{shown[i].Usage}\n\n{shown[i].Text}".Replace("\r", "") : "Nothing has this word.";

@@ -261,7 +261,7 @@ internal sealed partial class WorkbenchWindow
         if ((tables.Count == 1 ? 0 : Choose("Lookup tables", tables.Select(t => $"{t.Name}  ({t.Rows.Count} rows, {t.Columns.Count} columns)").ToList())) is int i) run(tables[i]);
     }
 
-    private void EditParametric(EesParametricTable table) => ShowGrid(new ParametricGrid(table, UnitOf));
+    private void EditParametric(EesParametricTable table) => ShowGrid(new ParametricGrid(table, UnitOf, n => _doc.Variables.Find(v => v.Name.Equals(n, StringComparison.OrdinalIgnoreCase))?.Display));
     private void EditLookup(LookupTable table) => ShowGrid(new LookupGrid(table));
 
     private void DeleteParametric() => OnTable(table =>
@@ -540,6 +540,11 @@ internal sealed partial class WorkbenchWindow
                 actions.Add(("Sort decreasing", () => Edit("Sort", () => table.Sort(grid.Column, true))));
             }
             else actions.RemoveAt(0);
+            if (table.TakesFormat) actions.Add(("Format of the numbers", () =>
+            {
+                var formats = Core.Formatting.DisplayFormat.Choices;
+                if (Choose($"Format of {table.Heading(grid.Column).Name}", formats.Select(f => f.Name).ToList(), "OK") is int f) Edit("Format", () => table.SetFormat(grid.Column, formats[f].Format));
+            }));
             actions.Add(("Select all                 Ctrl+A", () => grid.Handle(Key.CtrlMask | Key.A)));
             actions.Add(("Copy                       Ctrl+C", () => Copy(false)));
             actions.Add(("Copy with headings", () => Copy(true)));

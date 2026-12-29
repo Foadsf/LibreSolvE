@@ -23,21 +23,25 @@ public interface IDiagramUser
     void Pressed(DiagramItem button);
     void OpenWindow(int number);
     void PickFile(DiagramItem item);
-    void Moved(DiagramItem item, DiagramRect to);
     void Edit(DiagramItem item);
-    void Deleted(DiagramItem item);
+    /// <summary>Changes the Diagram. With <paramref name="begins"/> this is a step of its own to take back. The result is null when it cannot be done.</summary>
+    IReadOnlyList<DiagramItem>? Arrange(Func<Diagram, IReadOnlyList<DiagramItem>?> change, bool begins);
+    void TakeBack(bool again);
     (double Low, double High) LimitsOf(DiagramItem item);
 }
 
 /// <summary>A Diagram window: the drawing, with controls on it that work. While it is edited its items can be moved instead.</summary>
-public sealed class DiagramView : UserControl
+public sealed partial class DiagramView : UserControl
 {
     public static readonly StyledProperty<DiagramScene?> SceneProperty = AvaloniaProperty.Register<DiagramView, DiagramScene?>(nameof(Scene));
     public static readonly StyledProperty<IDiagramUser?> UserProperty = AvaloniaProperty.Register<DiagramView, IDiagramUser?>(nameof(User));
     public static readonly StyledProperty<bool> IsEditingProperty = AvaloniaProperty.Register<DiagramView, bool>(nameof(IsEditing));
+    public static readonly StyledProperty<int> WindowProperty = AvaloniaProperty.Register<DiagramView, int>(nameof(Window));
     public static readonly StyledProperty<double> ZoomProperty = AvaloniaProperty.Register<DiagramView, double>(nameof(Zoom), 0);
 
     public DiagramScene? Scene { get => GetValue(SceneProperty); set => SetValue(SceneProperty, value); }
+    /// <summary>The number of the Diagram window that is shown.</summary>
+    public int Window { get => GetValue(WindowProperty); set => SetValue(WindowProperty, value); }
     public IDiagramUser? User { get => GetValue(UserProperty); set => SetValue(UserProperty, value); }
     public bool IsEditing { get => GetValue(IsEditingProperty); set => SetValue(IsEditingProperty, value); }
     /// <summary>1 is the size in EES; 0 fits the width of the window.</summary>
@@ -71,7 +75,7 @@ public sealed class DiagramView : UserControl
     }
 
     /// <summary>The sheet with the drawing, on which the controls stand.</summary>
-    private sealed class Sheet : Canvas
+    private sealed partial class Sheet : Canvas
     {
         private readonly DiagramView _view;
         private readonly SceneDrawing _drawing = new();
@@ -97,7 +101,7 @@ public sealed class DiagramView : UserControl
             _scene = scene;
             Children.Clear();
             Children.Add(_paper);
-            if (_selected != null && scene?.Places.All(p => p.Item != _selected) != false) _selected = null;
+            KeepSelection();
             (Width, Height) = (_paper.Width, _paper.Height) = (scene?.Width ?? 0, scene?.Height ?? 0);
             if (scene != null && !_view.IsEditing) foreach (DiagramControl c in scene.Controls) Place(c);
             _filling = false;
@@ -116,18 +120,15 @@ public sealed class DiagramView : UserControl
             if (_scene == null) return;
             _drawing.Draw(context, _scene.Items);
             if (!_view.IsEditing) return;
-            foreach (var (item, place) in _scene.Places)
+            foreach (var (item, _) in _scene.Places)
             {
-                var frame = new Rect(place.Left, place.Top, Math.Max(place.Width, 6), Math.Max(place.Height, 6)).Inflate(2);
                 if (_scene.Controls.FirstOrDefault(c => c.Item == item) is { } control)
                 {
                     context.DrawRectangle(SceneDrawing.BrushOf("#80DCE6F2"), new Pen(SceneDrawing.BrushOf("#94A3B8")), new Rect(control.Rect.Left, control.Rect.Top, control.Rect.Width, control.Rect.Height));
                     _drawing.Draw(context, new SceneItem[] { new SceneText(control.Rect.Left + 4, control.Rect.Top + control.Rect.Height / 2 + 4, new[] { new TextRun(control.Kind == ControlKind.RadioGroup && control.Text.Length == 0 ? string.Join(" / ", item.Choices) : control.Text, 0, false, false, false) }, Math.Min(12, control.FontSize)) });
                 }
-                if (item != _selected) continue;
-                context.DrawRectangle(null, new Pen(SceneDrawing.BrushOf("#DC2626"), 1, DashStyle.Dash), frame);
-                context.DrawRectangle(SceneDrawing.BrushOf("#DC2626"), null, Corner(place));
             }
+            DrawSelection(context);
         }
 
         // -------------------------------------------------------------- controls
@@ -166,8 +167,11 @@ public sealed class DiagramView : UserControl
                     Put(slider, c.Rect with { Top = c.Rect.Top + c.Rect.Height / 2 - 16, Height = 32 }, name);
                     return;
                 case ControlKind.CheckBox:
-                    var check = new CheckBox { Content = c.Text, IsChecked = item!.IsChecked, MinHeight = 0, Padding = new Thickness(5, 0, 0, 0) };
+                    var check = new CheckBox { Content = c.Text, IsChecked = item!.IsChecked, MinHeight = 0, Padding = new Thickness(5, 0, 0, 0), VerticalContentAlignment = VerticalAlignment.Center };
                     check.IsCheckedChanged += (_, _) => { if (!_filling) _view.User?.Checked(item, check.IsChecked == true); };
+                    check.Classes.Add("small");
+                    // The box is a little higher than a line of text.
+                    c = c with { Rect = c.Rect with { Top = c.Rect.Top + c.Rect.Height / 2 - 11, Height = 22 } };
                     control = check;
                     break;
                 case ControlKind.RadioGroup:
@@ -178,7 +182,8 @@ public sealed class DiagramView : UserControl
                     {
                         var radio = Styled(new RadioButton { Content = item!.Choices[choice], IsChecked = choice == item.Choice, GroupName = $"group{item.GetHashCode()}", MinHeight = 0, Padding = new Thickness(5, 0, 0, 0), Tag = (item, choice) }, c);
                         radio.IsCheckedChanged += (_, _) => { if (!_filling && radio.IsChecked == true) _view.User?.Chosen(item, choice); };
-                        Put(radio, place, item.Choices[choice]);
+                        radio.Classes.Add("small");
+                        Put(radio, place with { Top = place.Top + place.Height / 2 - 11, Height = 22 }, item.Choices[choice]);
                     }
                     return;
                 case ControlKind.HotArea:
@@ -219,72 +224,6 @@ public sealed class DiagramView : UserControl
             (control.Width, control.Height) = (Math.Max(r.Width, 12), Math.Max(r.Height, 10));
             if (name != null) AutomationProperties.SetName(control, name);
             Children.Add(control);
-        }
-
-        // -------------------------------------------------------------- editing
-
-        private DiagramItem? _selected;
-        private (Point From, DiagramRect Rect, bool Sizes)? _drag;
-
-        private static Rect Corner(DiagramRect r) => new(Math.Max(r.Left + 2, r.Right - 4), Math.Max(r.Top + 2, r.Bottom - 4), 8, 8);
-
-        protected override void OnPointerPressed(PointerPressedEventArgs e)
-        {
-            base.OnPointerPressed(e);
-            if (!_view.IsEditing || _scene == null) return;
-            Focus();
-            Point at = e.GetPosition(this);
-            if (_selected != null && _scene.Places.FirstOrDefault(p => p.Item == _selected) is { Item: not null } mine && Corner(mine.Rect).Inflate(2).Contains(at)) _drag = (at, mine.Rect, true);
-            else
-            {
-                // The smallest item under the pointer, so that what stands on a large box can be reached.
-                var hit = _scene.Places.Where(p => new Rect(p.Rect.Left, p.Rect.Top, Math.Max(p.Rect.Width, 6), Math.Max(p.Rect.Height, 6)).Inflate(3).Contains(at)).OrderBy(p => Math.Max(p.Rect.Width, 6) * Math.Max(p.Rect.Height, 6)).FirstOrDefault();
-                _selected = hit.Item;
-                _drag = hit.Item != null ? (at, hit.Rect, false) : null;
-                if (hit.Item != null && (e.ClickCount == 2 || e.GetCurrentPoint(this).Properties.IsRightButtonPressed)) { _drag = null; _view.User?.Edit(hit.Item); }
-            }
-            if (_drag != null) e.Pointer.Capture(this);
-            _paper.InvalidateVisual();
-            e.Handled = true;
-        }
-
-        protected override void OnPointerMoved(PointerEventArgs e)
-        {
-            base.OnPointerMoved(e);
-            if (_drag is not { } drag || _selected == null) return;
-            Point at = e.GetPosition(this);
-            double dx = at.X - drag.From.X, dy = at.Y - drag.From.Y;
-            if (Math.Abs(dx) + Math.Abs(dy) < 2) return;
-            _view.User?.Moved(_selected, Changed(_selected, drag.Rect, dx, dy, drag.Sizes));
-        }
-
-        protected override void OnPointerReleased(PointerReleasedEventArgs e)
-        {
-            base.OnPointerReleased(e);
-            _drag = null;
-            e.Pointer.Capture(null);
-        }
-
-        /// <summary>The new place in terms of the item itself: a line has ends, and what a variable places stays where it says.</summary>
-        private DiagramRect Changed(DiagramItem item, DiagramRect shown, double dx, double dy, bool sizes)
-        {
-            DiagramRect r = item.Rect;
-            if (item.Kind == DiagramKind.Line)
-                return sizes ? r with { Width = Math.Round(Math.Sign(r.Width == 0 ? 1 : r.Width) * Math.Max(0, shown.Width + dx)), Height = Math.Round(Math.Sign(r.Height == 0 ? 1 : r.Height) * Math.Max(0, shown.Height + dy)) }
-                    : r with { Left = Math.Round(shown.Left + dx + (r.Width < 0 ? -r.Width : 0)), Top = Math.Round(shown.Top + dy + (r.Height < 0 ? -r.Height : 0)) };
-            return sizes ? r with { Width = Math.Max(4, Math.Round(shown.Width + dx)), Height = Math.Max(4, Math.Round(shown.Height + dy)) } : r with { Left = Math.Round(shown.Left + dx), Top = Math.Round(shown.Top + dy) };
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            base.OnKeyDown(e);
-            if (!_view.IsEditing || _selected == null || _scene?.Places.FirstOrDefault(p => p.Item == _selected) is not { Item: not null } place) return;
-            var (dx, dy) = e.Key switch { Key.Left => (-1, 0), Key.Right => (1, 0), Key.Up => (0, -1), Key.Down => (0, 1), _ => (0, 0) };
-            if (dx != 0 || dy != 0) _view.User?.Moved(_selected, Changed(_selected, place.Rect, dx, dy, e.KeyModifiers.HasFlag(KeyModifiers.Control)));
-            else if (e.Key == Key.Delete) _view.User?.Deleted(_selected);
-            else if (e.Key == Key.Enter) _view.User?.Edit(_selected);
-            else return;
-            e.Handled = true;
         }
     }
 }

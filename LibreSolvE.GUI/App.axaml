@@ -265,6 +265,17 @@
             <Setter Property="Margin" Value="0,0,1,2" />
             <Setter Property="FontSize" Value="12" />
         </Style>
+        <Style Selector="CheckBox.small /template/ Grid &gt; Grid">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="RadioButton.small /template/ Grid &gt; Grid">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="ItemsControl.tight Button.window :is(Control).picture">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
         <Style Selector="Button.window:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
             <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />

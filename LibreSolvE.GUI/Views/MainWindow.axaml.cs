@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using LibreSolvE.GUI.ViewModels;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Input;
 
@@ -40,6 +41,8 @@ public partial class MainWindow : Window
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+        // In a narrow window the names stand without their pictures, so that they stay in one row.
+        WindowTabs.SizeChanged += (_, e) => WindowTabs.Classes.Set("tight", e.NewSize.Width < 780);
         AddHandler(KeyUpEvent, OnPreviewKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(GotFocusEvent, (_, e) => { if ((e.Source as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) is { } cells) (_edited, _editedCells) = (null, cells); else if (e.Source is TextBox box) (_edited, _editedCells) = (box, null); }, RoutingStrategies.Bubble);
         Closing += OnClosing;
@@ -111,7 +114,7 @@ public partial class MainWindow : Window
             (ctrlShift, Key.P) => () => vm.PrintText(Editor.SelectedText),
             (ctrlShift, Key.W) => () => _floating.Float(vm.ActiveWindow),
             (ctrl, Key.H) => () => (_editedCells ?? ParametricCells).Edit("CopyHeadings"),
-            (ctrlAlt, Key.H) => ShowHelp,
+            (ctrlAlt, Key.H) => () => ShowHelp(),
             (ctrlAlt, Key.T) => _floating.Tile,
             (ctrlAlt, Key.C) => _floating.Cascade,
             (ctrlAlt, Key.X) => () => vm.PlotCommand("New"),
@@ -538,6 +541,61 @@ public partial class MainWindow : Window
         if ((sender as Control)?.DataContext is ResidualRowItem { Line: > 0 } row) SelectLine(row.Line);
     }
 
+    private static MenuItem Command(string header, Action run)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => run();
+        return item;
+    }
+
+    private void Copy(string text) => _ = Clipboard?.SetTextAsync(text);
+
+    /// <summary>The menu of a variable in the Solution window: its format and units, as a click on it has in EES.</summary>
+    private void OnSolutionMenu(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control { DataContext: VariableResultItem item } at || DataContext is not MainWindowViewModel vm) return;
+        e.Handled = true;
+        var row = vm.VariableInfoRows.FirstOrDefault(r => r.Name.Equals(item.Name, StringComparison.OrdinalIgnoreCase));
+        var items = new List<object>();
+        if (row != null) items.Add(Command("Variable Info...", () => ShowRow(vm, row)));
+        if (row is { DisplayIsTold: false } && item.Source != "String") items.Add(new MenuItem { Header = "Format", ItemsSource = TableGrid.Formats(row.DisplayShown, f => row.Display = f).ToList() });
+        if (vm.SolutionVM.HiddenCount > 0) items.Add(Command($"Show Hidden Variables ({vm.SolutionVM.HiddenCount})", vm.ShowHiddenVariables));
+        if (items.Count > 0) items.Add(new Separator());
+        items.Add(Command("Find in Equations", () => { OpenFind(vm, FindBox); vm.FindText = item.Name; FindNext(vm); }));
+        items.Add(Command("Copy", () => Copy($"{item.Name} = {item.ValueFormatted}{(item.Units == "-" ? "" : " " + item.Units)}")));
+        items.Add(Command("Copy Value", () => Copy(item.Source == "String" ? item.ValueFormatted.Trim('\'') : item.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture))));
+        items.Add(Command("Copy All as CSV", () => vm.CopySolutionCsvCommand.Execute(null)));
+        new ContextMenu { ItemsSource = items }.Open(at);
+    }
+
+    private void ShowRow(MainWindowViewModel vm, VariableInfoRowItem row)
+    {
+        vm.Show("VariableInfo");
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => VariableInfoList.ScrollIntoView(vm.VariableInfoRows.IndexOf(row)), Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    private void OnFormatMenu(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: VariableInfoRowItem row } at) new ContextMenu { ItemsSource = TableGrid.Formats(row.DisplayShown, f => row.Display = f).ToList() }.Open(at);
+    }
+
+    private void OnResidualMenu(object? sender, ContextRequestedEventArgs e)
+    {
+        if (sender is not Control { DataContext: ResidualRowItem row } at || DataContext is not MainWindowViewModel vm) return;
+        e.Handled = true;
+        var go = Command("Jump to Equation", () => SelectLine(row.Line));
+        go.IsEnabled = row.Line > 0;
+        new ContextMenu
+        {
+            ItemsSource = new object[]
+            {
+                go, Command("Check Units", () => vm.CheckUnitsCommand.Execute(null)), new Separator(),
+                Command("Copy Equation", () => Copy(row.Equation)),
+                Command("Copy All", () => Copy("Line\tBlock\tResidual\tRelative\tEquation\n" + string.Join('\n', vm.ResidualRows.Select(r => $"{r.Line}\t{r.BlockLabel}\t{r.Residual}\t{r.RelResidual}\t{r.Equation}"))))
+            }
+        }.Open(at);
+    }
+
     /// <summary>A line of the Debug window that names a line of the equations goes there.</summary>
     private void OnDebugDoubleTapped(object? sender, TappedEventArgs e)
     {
@@ -597,10 +655,12 @@ public partial class MainWindow : Window
     private void OnTile(object? sender, RoutedEventArgs e) => _floating.Tile();
     private void OnCascade(object? sender, RoutedEventArgs e) => _floating.Cascade();
     private void OnHelp(object? sender, RoutedEventArgs e) => ShowHelp();
+    private void OnLibraryHelp(object? sender, RoutedEventArgs e) => ShowHelp(LibreSolvE.Core.Session.HelpTopics.ExternalLibraries);
+    private void OnWeb(object? sender, RoutedEventArgs e) { if (sender is Control { Tag: string page }) HelpWindow.Open(page); }
     private void OnAbout(object? sender, RoutedEventArgs e) => HelpWindow.About(this);
 
     private HelpWindow? _help;
-    private void ShowHelp()
+    private void ShowHelp(string? word = null)
     {
         if (_help == null)
         {
@@ -609,7 +669,8 @@ public partial class MainWindow : Window
             _help.Insert = text => { Activate(); Insert(text); };
             _help.Show(this);
         }
-        _help.Search(NameAtCaret());
+        _help.Load((DataContext as MainWindowViewModel)?.ModelFolder);
+        _help.Search(word ?? NameAtCaret());
         _help.Activate();
     }
 

@@ -30,9 +30,6 @@ public static class PlotDialogs
     /// <summary>A Button for <see cref="SmallDialog"/> with something of its own to do.</summary>
     private static Button Does(string text, Action action) => new() { Content = text, Tag = action };
 
-    private static readonly string[] Formats = { "Automatic", "Fixed", "Exponential", "Date", "No numbers" };
-    private static readonly PlotNumberFormat[] FormatCodes = { PlotNumberFormat.Automatic, PlotNumberFormat.Fixed, PlotNumberFormat.Scientific, PlotNumberFormat.Date, PlotNumberFormat.Hidden };
-
     /// <summary>Minimum, maximum and interval of an axis with its scale, grid lines and number format.</summary>
     private sealed class AxisFields
     {
@@ -45,23 +42,23 @@ public static class PlotDialogs
         public AxisFields(string axis)
         {
             (_min, _max, _step, _digits) = (Box($"{axis} minimum", hint: "auto"), Box($"{axis} maximum", hint: "auto"), Box($"{axis} interval", hint: "auto"), Box($"{axis} decimals", 44, "2"));
-            _format = Named(Choice(Formats), $"{axis} number format");
-            _format.Width = 130;
+            _format = Named(Choice(PlotAxis.Formats.Select(f => f.Name).ToArray()), $"{axis} number format");
+            _format.Width = 170;
             Named(_log, $"{axis} logarithmic");
             Named(_grid, $"{axis} grid lines");
-            _format.SelectionChanged += (_, _) => _digits.IsEnabled = _format.SelectedIndex is 1 or 2;
+            _format.SelectionChanged += (_, _) => _digits.IsEnabled = _format.SelectedIndex >= 0 && PlotAxis.Formats[_format.SelectedIndex] is { Digits: null, Format: not (PlotNumberFormat.Automatic or PlotNumberFormat.Hidden) };
             _digits.IsEnabled = false;
             Limits = Side(_min, Word("to"), _max, Word("every"), _step);
             Look = Side(_log, _grid, _format, _digits);
         }
 
-        public PlotAxis Read(ModelSession session) => session.AxisOf(_min.Text, _max.Text, _step.Text, _log.IsChecked == true, _grid.IsChecked == true, FormatCodes[_format.SelectedIndex], int.TryParse(_digits.Text, out int d) ? d : 2);
+        public PlotAxis Read(ModelSession session) => session.AxisOf(_min.Text, _max.Text, _step.Text, _log.IsChecked == true, _grid.IsChecked == true, PlotAxis.Formats[_format.SelectedIndex].Format, PlotAxis.Formats[_format.SelectedIndex].Digits ?? (int.TryParse(_digits.Text, out int d) ? d : 2));
 
         public void Show(PlotAxis axis)
         {
             (_min.Text, _max.Text, _step.Text) = (Text(axis.Min), Text(axis.Max), axis.Step == 0 ? "" : Text(Math.Abs(axis.Step)));
             (_log.IsChecked, _grid.IsChecked) = (axis.IsLog, axis.Grid);
-            _format.SelectedIndex = Math.Max(0, Array.IndexOf(FormatCodes, axis.Format));
+            _format.SelectedIndex = axis.FormatIndex;
             _digits.Text = axis.Decimals.ToString(CultureInfo.InvariantCulture);
         }
 

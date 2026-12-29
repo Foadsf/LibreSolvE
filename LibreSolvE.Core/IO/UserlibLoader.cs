@@ -74,6 +74,37 @@ public static partial class UserlibLoader
         return found;
     }
 
+    /// <summary>What the libraries define, for the help: how it is called, the comment at its beginning, and the help file that came with the library.</summary>
+    public static IReadOnlyList<(string Name, string File, string Usage, string Comment, string? Help)> Definitions(string? modelFolder)
+    {
+        var all = new List<(string, string, string, string, string?)>();
+        foreach (string path in Files(modelFolder))
+        {
+            string? help = null;
+            string? HelpFile() => help ??= new[] { ".chm", ".htm", ".html", ".pdf", ".hlp" }.SelectMany(e => new[] { e, e.ToUpperInvariant() }).Select(e => Path.ChangeExtension(path, e)).FirstOrDefault(File.Exists);
+            if (Path.GetExtension(path).ToLowerInvariant() is ".lib" or ".lse")
+            {
+                if (ReadLibrary(path, LseEngine.ParseToAst) is not { } library) continue;
+                foreach (Match m in DefinitionRegex.Matches(library.Source))
+                {
+                    string name = m.Groups[2].Value;
+                    if (!library.Public.Contains(name)) continue;
+                    int close = library.Source.IndexOf(')', m.Index);
+                    if (close < 0) continue;
+                    string call = Regex.Replace(library.Source[m.Groups[2].Index..(close + 1)], @"\s+", " ");
+                    string kind = m.Groups[1].Value.ToUpperInvariant();
+                    // The comments right after the heading say what it is for.
+                    string rest = library.Source[(close + 1)..Math.Min(library.Source.Length, close + 3000)];
+                    var comments = Regex.Match(rest, @"\A\s*(?:(?<c>\{[^{}]*\}|""[^""]*"")\s*)+").Groups["c"].Captures.Select(c => c.Value.Trim('{', '}', '"', '!', ' ', '\r', '\n', '\t'));
+                    all.Add((name, path, kind == "FUNCTION" ? call : $"CALL {call}", string.Join("\n", comments), HelpFile()));
+                }
+            }
+            else if (ExternalRoutine.IsLibrary(path))
+                foreach (var routine in ExternalRoutine.In(path)) all.Add((routine.Name, path, "", "", HelpFile()));
+        }
+        return all;
+    }
+
     /// <summary>All files in a folder and below. One that has gone, such as that of a memory stick, or that may not be read has none.</summary>
     private static IReadOnlyList<string> FilesIn(string folder)
     {

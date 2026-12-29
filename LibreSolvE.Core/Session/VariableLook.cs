@@ -1,6 +1,7 @@
 using System.Globalization;
 using LibreSolvE.Core.Diagrams;
 using LibreSolvE.Core.Evaluation;
+using LibreSolvE.Core.Formatting;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Units;
 
@@ -12,6 +13,9 @@ namespace LibreSolvE.Core.Session;
 /// <param name="Key">The comment of a key variable; null for other variables.</param>
 public sealed record VariableLook(string? Value, string? Alternate, bool Bold, bool Italic, bool Boxed, string? Key)
 {
+    /// <summary>True for a variable with the format H, which the Solution window leaves out.</summary>
+    public bool Hidden { get; init; }
+
     private static readonly VariableLook Plain = new(null, null, false, false, false, null);
 
     /// <summary>Gives the look of each variable of a solution.</summary>
@@ -30,8 +34,9 @@ public sealed record VariableLook(string? Value, string? Alternate, bool Bold, b
             var told = directives.Count == 0 ? null : VariableDirective.For(name, directives);
             if (result.Store is not { } store || !store.HasVariable(name)) return told == null ? Plain : Styled(told, null, null);
             double value = store.GetVariable(name);
-            string? text = (told?.Display ?? format(name)) is { } display ? Format(value, display) : null;
-            return told == null ? text == null ? Plain : Plain with { Value = text } : Styled(told, text, InOtherUnits(value, store.GetUnit(name), told.AltUnits));
+            string? display = told?.Display ?? format(name), text = display != null ? Format(value, display) : null;
+            var look = told == null ? text == null ? Plain : Plain with { Value = text } : Styled(told, text, InOtherUnits(value, store.GetUnit(name), told.AltUnits));
+            return display?.Trim().ToUpperInvariant() == "H" ? look with { Hidden = true } : look;
         };
     }
 
@@ -45,34 +50,7 @@ public sealed record VariableLook(string? Value, string? Alternate, bool Bold, b
         => other != null && double.IsFinite(value) && DimensionalUnits.TryParse(unit, out var from) && DimensionalUnits.TryParse(other, out var to) && from.HasSameDimensions(to)
             ? $"{to.FromSI(from.ToSI(value)).ToString("G5", CultureInfo.InvariantCulture)} [{other}]" : null;
 
-    /// <summary>
-    /// A value in one of EES's formats: F2 has two decimals, E3 is a power of ten with three decimals, G4 the same with four figures and an
-    /// exponent that is a multiple of three, T shows hours as hours, minutes and seconds. Null for the automatic format and for others.
-    /// </summary>
+    /// <summary>A value in one of the formats of <see cref="DisplayFormat"/>. Null for the automatic format, for a hidden value and for formats that there are not.</summary>
     public static string? Format(double value, string format)
-    {
-        format = format.Trim();
-        if (format.Length == 0 || !double.IsFinite(value)) return null;
-        bool chosen = int.TryParse(format.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int digits);
-        digits = Math.Clamp(chosen ? digits : 3, 0, 12);
-        switch (char.ToUpperInvariant(format[0]))
-        {
-            case 'F': return DiagramScene.Number(value, (1, (byte)digits));
-            case 'E': return DiagramScene.Number(value, (2, (byte)digits));
-            case 'A': return chosen ? DiagramScene.Number(value, (3, (byte)digits)) : null;
-            case 'G':
-                digits = Math.Max(1, digits);
-                if (value == 0) return "0E+00";
-                // Rounding first, so that 999.96 with four figures becomes 1.000E+03.
-                double rounded = double.Parse(value.ToString("E" + (digits - 1), CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
-                int power = int.Parse(rounded.ToString("E0", CultureInfo.InvariantCulture).Split('E')[1], CultureInfo.InvariantCulture);
-                int third = (int)Math.Floor(power / 3.0) * 3;
-                return (rounded / Math.Pow(10, third)).ToString("F" + Math.Max(0, digits - 1 - (power - third)), CultureInfo.InvariantCulture) + "E" + third.ToString("+00;-00;+00", CultureInfo.InvariantCulture);
-            case 'T':
-                if (Math.Abs(value) > 1e9) return null;
-                long seconds = (long)Math.Round(Math.Abs(value) * 3600);
-                return string.Create(CultureInfo.InvariantCulture, $"{(value < 0 && seconds > 0 ? "-" : "")}{seconds / 3600}:{seconds / 60 % 60:00}:{seconds % 60:00}");
-            default: return null;
-        }
-    }
+        => format.Trim().Length > 0 && format.Trim().ToUpperInvariant() != "A" && double.IsFinite(value) && DisplayFormat.TryRead(format, out var known) && known.Style != DisplayFormat.Hidden ? DisplayFormat.Show(value, known) : null;
 }

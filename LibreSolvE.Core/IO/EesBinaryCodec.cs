@@ -64,7 +64,8 @@ public sealed partial class EesVariableInfo
     /// reads as it was shown keeps its full precision.
     /// </summary>
     /// <exception cref="FormatException">An entry is neither a number nor the name of a variable, or the limits exclude the guess.</exception>
-    public void SetEntries(string guess, string lower, string upper)
+    /// <param name="mindsGuess">False when only the limits are new: EES itself saves guesses that lie outside of theirs.</param>
+    public void SetEntries(string guess, string lower, string upper, bool mindsGuess = true)
     {
         (string g, string l, string u) = ((guess ?? "").Trim(), (lower ?? "").Trim(), (upper ?? "").Trim());
         var shown = Entries("", "");
@@ -73,8 +74,8 @@ public sealed partial class EesVariableInfo
         var (newLower, newLowerFrom) = l == shown.Lower ? (LowerBound, LowerFrom) : Entry(l);
         var (newUpper, newUpperFrom) = u == shown.Upper ? (UpperBound, UpperFrom) : Entry(u);
         bool below = newLowerFrom == null && newLower != null, above = newUpperFrom == null && newUpper != null;
-        if (below && above && newLower > newUpper || newGuessFrom == null && (below && newGuess < newLower || above && newGuess > newUpper))
-            throw new FormatException("The guess must lie between the limits.");
+        if (below && above && newLower > newUpper || mindsGuess && newGuessFrom == null && (below && newGuess < newLower || above && newGuess > newUpper))
+            throw new FormatException(string.Create(CultureInfo.InvariantCulture, $"The guess {newGuess:G6} must lie between the limits {(below ? newLower : double.NegativeInfinity):G6} and {(above ? newUpper : double.PositiveInfinity):G6}."));
         if (newGuess != GuessValue || newGuessFrom != GuessFrom) HasNonDefaultGuess = true;
         (GuessValue, GuessFrom, LowerBound, LowerFrom, UpperBound, UpperFrom) = (newGuess, newGuessFrom, newLower, newLowerFrom, newUpper, newUpperFrom);
     }
@@ -99,22 +100,20 @@ public sealed partial class EesVariableInfo
     public bool IsFixedInput => SolveBlock == BlockConstant;
     /// <summary>True when VarRec+74 == 4 (EES string variable, e.g. G$, P$, Stroke$).</summary>
     public bool IsStringVariable { get; set; }
-    /// <summary>How EES shows the value: 3 automatically, 1 with fixed decimals, 2 as a power of ten, 4 text; then the number of figures.</summary>
+    /// <summary>How EES shows the value, as <see cref="Formatting.DisplayFormat"/> has it: the style, 3 for automatically, and the number of figures.</summary>
     internal (byte Style, byte Digits) Format { get; set; } = (3, 3);
-    /// <summary>The same as text: F2 for two decimals, E3 for a power of ten, A5 for that many figures; empty for the automatic format.</summary>
+    /// <summary>The same as text: F2 for two decimals, E3 for a power of ten, N5 for that many figures, T1 for a time, D1 for a date, H for hidden; empty for the automatic format.</summary>
     /// <exception cref="FormatException">There is no such format.</exception>
     public string Display
     {
-        get => Format switch { (1, var d) => $"F{d}", (2, var d) => $"E{d}", (3, not 3 and var d) => $"A{d}", _ => "" };
+        get => Formatting.DisplayFormat.Say(Format);
         set
         {
             string text = value?.Trim() ?? "";
-            if (text == Display || Format.Style == 4) return;
-            int style = text.Length == 0 ? 2 : "FEA".IndexOf(char.ToUpperInvariant(text[0]));
-            byte digits = 3;
-            if (style < 0 || text.Length > 1 && !(byte.TryParse(text.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out digits) && digits <= 12))
-                throw new FormatException($"'{text}' is no display format. Write F2 for two decimals, E3 for a power of ten with three, A5 for five figures, or nothing for the automatic format.");
-            Format = ((byte)(style + 1), digits);
+            if (text == Display || Format.Style == Formatting.DisplayFormat.Text) return;
+            if (!Formatting.DisplayFormat.TryRead(text, out var format))
+                throw new FormatException($"'{text}' is no display format. Write F2 for two decimals, N5 for five figures, E3 for a power of ten, G4 for a power of a thousand, T1 or T2 for a time, D1 to D9 for a date, H to hide the variable, or nothing for the automatic format.");
+            Format = format;
         }
     }
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
@@ -769,6 +768,7 @@ public static partial class EesBinaryCodec
             if (v.GuessValue != o.GuessValue) WriteFloat80(v.GuessValue, tail, r + 41);
             if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
+            if (v.Format != o.Format) (tail[r + 74], tail[r + 75]) = v.Format;
             if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
         }
         if (free.Count > 0)

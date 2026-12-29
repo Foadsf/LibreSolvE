@@ -82,4 +82,38 @@ public class LinkedVariableInfoTests
     [InlineData(473.15, 0.03767)]   // also the example in EES's help
     public void Surface_tension_of_water_is_the_IAPWS_one(double t, double expected) =>
         Assert.Equal(expected, RealFluidLibrary.TryGet("WATER", out var water) ? water.SurfaceTension(t) : 0, 1e-5);
+
+    [Fact]
+    public void Limits_that_leave_out_1_are_no_error_while_the_guess_is_unchanged()
+    {
+        // The guess of the file is 18 and the limits leave out 1, the guess of a new variable.
+        var settings = new LibreSolvE.Core.Evaluation.SolverSettings();
+        new LibreSolvE.Core.Session.VariableEntries("CR", "18", "18", "2", "20", "").GiveTo(settings, lenient: false);
+        var given = settings.GetVariableSettings("CR");
+        Assert.Equal((false, 2.0, 20.0), (given.HasGuessValue, given.LowerBound, given.UpperBound));
+        new LibreSolvE.Core.Session.VariableEntries("CR", "19", "18", "2", "20", "").GiveTo(settings, lenient: false);
+        Assert.Equal(19, settings.GetVariableSettings("CR").GuessValue);
+        var wrong = Assert.Throws<FormatException>(() => new LibreSolvE.Core.Session.VariableEntries("CR", "21", "18", "2", "20", "").GiveTo(settings, lenient: false));
+        Assert.Equal("Variable Info of CR: The guess 21 must lie between the limits 2 and 20.", wrong.Message);
+    }
+
+    [Fact]
+    public void The_Variable_Info_of_every_example_can_be_solved_with_as_it_is()
+    {
+        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        int limited = 0;
+        foreach (string file in System.IO.Directory.EnumerateFiles(folder, "*.ees", new System.IO.EnumerationOptions { RecurseSubdirectories = true, MatchCasing = System.IO.MatchCasing.CaseInsensitive }))
+            foreach (var v in EesBinaryCodec.ReadFile(file).Variables)
+            {
+                var (guess, lower, upper) = v.Entries("-inf", "+inf");
+                var entries = new LibreSolvE.Core.Session.VariableEntries(v.Name, guess, guess, lower, upper, v.Display);
+                entries.GiveTo(v, lenient: false); // nothing was typed, so nothing is refused
+                var settings = new LibreSolvE.Core.Evaluation.SolverSettings();
+                entries.GiveTo(settings, lenient: true);
+                if (v.LowerBound is { } l && v.LowerFrom == null) Assert.Equal(l, settings.GetVariableSettings(v.Name).LowerBound, Math.Abs(l) * 1e-5);
+                if (v.UpperBound is { } u && v.UpperFrom == null) Assert.Equal(u, settings.GetVariableSettings(v.Name).UpperBound, Math.Abs(u) * 1e-5);
+                if (v.LowerBound > 1 || v.UpperBound < 1) limited++;
+            }
+        Assert.True(limited > 20, $"{limited}");
+    }
 }

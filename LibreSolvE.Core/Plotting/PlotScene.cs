@@ -1,3 +1,4 @@
+using LibreSolvE.Core.Formatting;
 using System.Globalization;
 
 namespace LibreSolvE.Core.Plotting;
@@ -153,7 +154,12 @@ public sealed class PlotScene
             switch (Axis.Format)
             {
                 case PlotNumberFormat.Fixed: text = v.ToString("F" + Math.Min(Axis.Decimals, 9), c); break;
-                case PlotNumberFormat.Date: text = v is > -600000 and < 2900000 ? DateTime.FromOADate(v).ToString(Step < 1 ? "HH:mm" : "yyyy-MM-dd", c) : v.ToString("G6", c); break;
+                // Between days the hours are of use.
+                case PlotNumberFormat.Date when Step < 1 && v is > -600000 and < 2900000: text = DateTime.FromOADate(v).ToString("HH:mm", c); break;
+                case PlotNumberFormat.Date: text = DisplayFormat.Show(v, (DisplayFormat.Date, (byte)Math.Clamp(Axis.Decimals, 0, 9))); break;
+                case PlotNumberFormat.Time: text = DisplayFormat.Show(v, (DisplayFormat.Time, (byte)Math.Clamp(Axis.Decimals, 0, 2))); break;
+                case PlotNumberFormat.Engineering: text = DisplayFormat.Show(v, (DisplayFormat.Engineering, (byte)Math.Clamp(Axis.Decimals, 0, 9))); break;
+                case PlotNumberFormat.Significant: text = DisplayFormat.Show(v, (DisplayFormat.Significant, (byte)Math.Clamp(Axis.Decimals, 0, 9))); break;
                 case PlotNumberFormat.Scientific: text = v == 0 ? "0" : v.ToString("E" + Math.Min(Axis.Decimals, 9), c); break;
                 default:
                     if (Axis.IsLog) text = v is >= 0.001 and < 100000 ? v.ToString("G6", c) : v.ToString("E" + (IsPowerOfTen(v) ? 0 : 1), c);

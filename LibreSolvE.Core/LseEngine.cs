@@ -92,6 +92,8 @@ public sealed class LseExecutionResult
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
     public string? FailureMessage { get; set; }
+    /// <summary>The Parametric Table that supplies what is missing for a solution; null when it is not that.</summary>
+    public string? NeedsTable { get; set; }
     public EesFileNode? Ast { get; set; }
     public EesFileNode? DiscretizedAst { get; set; }
     public PdeDiscretizationInfo? PdeInfo { get; set; }
@@ -285,7 +287,10 @@ public static partial class LseEngine
         var (source, opts) = PrepareDocument(doc, path, options);
         var res = Run(source, opts);
         if (res.SolveReport is { Underspecified: true } rep && doc.ParametricTables.FirstOrDefault(t => t.InputColumns.Any(c => rep.FreeVariables.Contains(c, StringComparer.OrdinalIgnoreCase))) is { } table)
+        {
+            res.NeedsTable = table.Name;
             res.FailureMessage += $" Parametric Table '{table.Name}' supplies {string.Join(", ", table.InputColumns)}: solve the table instead (F3, or --solve-table).";
+        }
         return res;
     }
 

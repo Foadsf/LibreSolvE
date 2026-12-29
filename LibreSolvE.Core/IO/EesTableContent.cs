@@ -66,6 +66,8 @@ internal static class EesTableContent
             var captions = from.Columns.Select(Caption).ToList();
             var table = new LookupTable(NameOf(from) is { Length: > 0 } name ? name : $"Lookup {i + 1}", captions.Select((c, k) => c.Name.Length > 0 ? c.Name : $"Col{k + 1}")) { FileIndex = i };
             table.Units.AddRange(captions.Select(c => c.Unit));
+            for (int c = 0; c < from.Columns.Count; c++)
+                if (from.Columns[c].Format is { } format && Formatting.DisplayFormat.Say((format[0], format[1])) is { Length: > 0 } said) table.Formats[table.Columns[c]] = said;
             for (int r = 0; r < from.Rows; r++) table.Rows.Add(from.Columns.Select(c => c.Text != null ? double.NaN : Number(c.Values, r)).ToArray());
             for (int c = 0; c < from.Columns.Count; c++)
                 if (from.Columns[c].Text is { } cells)
@@ -87,13 +89,18 @@ internal static class EesTableContent
     // ------------------------------------------------------------------ writing
 
     /// <summary>What a table is to hold.</summary>
-    private sealed record Content(string Name, IReadOnlyList<(string Name, string Unit)> Columns, int Rows, Func<int, int, DataCell> Cell, Func<int, int, bool> IsTyped);
+    private sealed record Content(string Name, IReadOnlyList<(string Name, string Unit)> Columns, int Rows, Func<int, int, DataCell> Cell, Func<int, int, bool> IsTyped)
+    {
+        /// <summary>The format of a column of its own; null where the table has none.</summary>
+        public Func<int, string>? FormatOf { get; init; }
+    }
 
     private static Content Of(EesParametricTable t) => new(t.Name, t.Columns.ConvertAll(c => (c, "")), t.Rows.Count,
         (r, c) => IsText(t.Columns[c]) ? new DataCell(double.NaN, t.Text[r][c] ?? "") : new DataCell(t.Rows[r][c]), (r, c) => t.IsInput[r][c]);
 
     private static Content Of(LookupTable t) => new(t.Name, t.Columns.Select((c, i) => (c, i < t.Units.Count ? t.Units[i] : "")).ToList(), t.Rows.Count,
-        (r, c) => t.Text.TryGetValue((r, c), out string? text) ? new DataCell(double.NaN, text) : c < t.Rows[r].Length ? new DataCell(t.Rows[r][c]) : DataCell.Empty, (_, _) => true);
+        (r, c) => t.Text.TryGetValue((r, c), out string? text) ? new DataCell(double.NaN, text) : c < t.Rows[r].Length ? new DataCell(t.Rows[r][c]) : DataCell.Empty, (_, _) => true)
+        { FormatOf = c => t.Formats.GetValueOrDefault(t.Columns[c], "") };
 
     private static Content Of(DataTable t) => new(t.Name, t.Columns, t.Rows.Count, (r, c) => t.Rows[r][c], (_, _) => true);
 
@@ -103,7 +110,7 @@ internal static class EesTableContent
         if (a.Name != b.Name || a.Rows != b.Rows || a.Columns.Count != b.Columns.Count) return false;
         for (int c = 0; c < a.Columns.Count; c++)
         {
-            if (a.Columns[c] != b.Columns[c]) return false;
+            if (a.Columns[c] != b.Columns[c] || a.FormatOf?.Invoke(c) != b.FormatOf?.Invoke(c)) return false;
             for (int r = 0; r < a.Rows; r++) if (a.IsTyped(r, c) != b.IsTyped(r, c) || !SameCell(a.Cell(r, c), b.Cell(r, c))) return false;
         }
         return true;
@@ -234,6 +241,9 @@ internal static class EesTableContent
         }
         if (isText) column.Text = new List<byte[]>(now.Rows);
         if (column.Format is { } format && isText != (format[0] == TypedText)) format[0] = isText ? TypedText : (byte)3;
+        // A format that was not changed keeps its bytes.
+        if (!isText && column.Format is { } shown && now.FormatOf?.Invoke(c) is { } chosen && chosen != Formatting.DisplayFormat.Say((shown[0], shown[1])) && Formatting.DisplayFormat.TryRead(chosen, out var style))
+            (shown[0], shown[1]) = style;
         for (int r = 0; r < now.Rows; r++)
         {
             DataCell cell = now.Cell(r, c);

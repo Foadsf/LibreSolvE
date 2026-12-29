@@ -42,7 +42,9 @@ public partial class MainWindowViewModel : ITableHost
 
     private string UnitOf(string variable) => VariableInfoRows.FirstOrDefault(r => r.Name.Equals(variable, StringComparison.OrdinalIgnoreCase))?.Units is { Length: > 0 } unit && unit != "-" ? unit : "";
 
-    private void ShowParametricGrid() => ParametricGridTable = StoredTable is { } table ? new ParametricGrid(table, UnitOf) : null;
+    private string? FormatOf(string variable) => VariableInfoRows.FirstOrDefault(r => r.Name.Equals(variable, StringComparison.OrdinalIgnoreCase))?.DisplayShown;
+
+    private void ShowParametricGrid() => ParametricGridTable = StoredTable is { } table ? new ParametricGrid(table, UnitOf, FormatOf) : null;
 
     private void ShowLookupGrid()
     {

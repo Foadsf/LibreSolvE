@@ -171,7 +171,7 @@ public class TableEditingTests
             // Calculated cells stay empty in the file.
             session.StoreParametric(table, "again.txt");
             string[] lines = File.ReadAllLines(Path.Combine(folder, "again.txt"));
-            Assert.Equal("S$ (S0)\tTC (F1)\tTK (A3)", lines[0]);
+            Assert.Equal("S$ (S0)\tTC (F1)\tTK (N3)", lines[0]);
             Assert.Equal("K is specified\t\t273.2", lines[2]);
             Assert.Equal("\t10\t", lines[3]);
             var again = session.RetrieveParametric("again.txt");

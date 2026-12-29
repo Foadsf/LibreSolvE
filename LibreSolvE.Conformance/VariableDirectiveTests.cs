@@ -104,6 +104,19 @@ public class VariableDirectiveTests
     [Theory]
     [InlineData("F1", 1234.567, "1234.6")]
     [InlineData("f0", 2.6, "3")]
+    [InlineData("N3", 1234.567, "1230")]
+    [InlineData("N5", 0.00123456, "0.0012346")]
+    [InlineData("N4", 9.99996, "10.00")]
+    [InlineData("N3", 1.5e12, "1.50E+12")]
+    [InlineData("T1", 13.5, "13:30")]
+    [InlineData("TS", 13.504167, "13:30:15")]
+    [InlineData("D", 46385, "2026-12-29")]
+    [InlineData("D1", 46385.75, "29/12/2026")]
+    [InlineData("D4", 46385, "12/29/26")]
+    [InlineData("D7", 46385, "29 December 2026")]
+    [InlineData("D9", 36526, "2000-1-1")]
+    [InlineData("H", 5, null)]
+    [InlineData("D12", 5, null)]
     [InlineData("E3", 1234.567, "1.235E+03")]
     [InlineData("G4", 12345.67, "12.35E+03")]
     [InlineData("G4", 999.96, "1.000E+03")]
@@ -112,7 +125,6 @@ public class VariableDirectiveTests
     [InlineData("T3", 1.5, "1:30:00")]
     [InlineData("T3", 25.999999, "26:00:00")]
     [InlineData("A", 1.5, null)]
-    [InlineData("D1", 1.5, null)]
     public void Display_formats(string format, double value, string? shown) => Assert.Equal(shown, VariableLook.Format(value, format));
 
     [Fact]
@@ -130,5 +142,31 @@ public class VariableDirectiveTests
         doc.Variables.AddRange(new[] { new EesVariableInfo { Name = "x", Units = "m" }, new EesVariableInfo { Name = "z[1]", Units = "h" } });
         var store = Solve(doc.ToLseSource()).Store!;
         Assert.Equal(("m", "s"), (store.GetUnit("x"), store.GetUnit("z[1]")));
+    }
+
+    /// <summary>The numbers that EES has for its formats, as its Variable Info window reads them.</summary>
+    [Theory]
+    [InlineData(0, 3, "E3")]
+    [InlineData(1, 2, "F2")]
+    [InlineData(2, 0, "H")]
+    [InlineData(3, 3, "")]
+    [InlineData(3, 5, "A5")]
+    [InlineData(5, 4, "G4")]
+    [InlineData(6, 0, "T")]
+    [InlineData(7, 4, "N4")]
+    [InlineData(8, 8, "D8")]
+    public void The_formats_have_the_numbers_of_EES(byte style, byte digits, string text)
+    {
+        Assert.Equal(text, LibreSolvE.Core.Formatting.DisplayFormat.Say((style, digits)));
+        Assert.True(LibreSolvE.Core.Formatting.DisplayFormat.TryRead(text, out var format));
+        Assert.Equal((style, digits), format);
+    }
+
+    [Fact]
+    public void A_hidden_variable_is_left_out_of_the_solution()
+    {
+        var look = VariableLook.In(Solve("$VarInfo x Display=H\nx=2\ny=1"), null);
+        Assert.True(look("x").Hidden);
+        Assert.False(look("y").Hidden);
     }
 }
