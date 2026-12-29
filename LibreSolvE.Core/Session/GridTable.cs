@@ -39,6 +39,18 @@ public abstract class GridTable
     public abstract void DeleteRows(int first, int count);
     public abstract void InsertColumn(int at, string name, string unit = "");
     public abstract void DeleteColumn(int column);
+    /// <summary>Puts a column in the place of another one; those between them move up.</summary>
+    public void MoveColumn(int from, int to)
+    {
+        to = Math.Clamp(to, 0, ColumnCount - 1);
+        if (from < 0 || from >= ColumnCount || from == to) return;
+        var order = Enumerable.Range(0, ColumnCount).ToList();
+        order.RemoveAt(from);
+        order.Insert(to, from);
+        Order(order.ToArray());
+    }
+    /// <param name="order">For each new place the column that comes there.</param>
+    protected abstract void Order(int[] order);
 
     /// <summary>How the numbers of a column are shown, as <see cref="Formatting.DisplayFormat"/> says it; empty for the automatic format.</summary>
     public virtual string FormatOf(int column) => "";
@@ -253,6 +265,13 @@ public sealed class ParametricGrid : GridTable
     }
     private static string? VariableNameIn(string text) => Evaluation.VariableSettings.NameIn(text);
     public override void DeleteColumn(int column) => ParametricEdit.DeleteColumn(_table, column);
+    protected override void Order(int[] order)
+    {
+        T[] Of<T>(IReadOnlyList<T> row) => order.Select(c => row[c]).ToArray();
+        string[] names = Of(_table.Columns);
+        for (int c = 0; c < names.Length; c++) _table.Columns[c] = names[c];
+        for (int r = 0; r < _table.Rows.Count; r++) (_table.Rows[r], _table.IsInput[r], _table.Text[r]) = (Of(_table.Rows[r]), Of(_table.IsInput[r]), Of(_table.Text[r]));
+    }
 
     /// <summary>A new table with empty runs.</summary>
     public static EesParametricTable New(EesDocument document, string name, IEnumerable<string> variables, int runs)
@@ -300,6 +319,7 @@ public sealed class LookupGrid : GridTable
     public override void DeleteRows(int first, int count) => TableEdit.DeleteRows(_table, first + 1, count);
     public override void InsertColumn(int at, string name, string unit = "") => TableEdit.InsertColumn(_table, at, name.Trim() is { Length: > 0 } n ? n : throw new FormatException("The column needs a name."), unit.Trim());
     public override void DeleteColumn(int column) => TableEdit.DeleteColumn(_table, column);
+    protected override void Order(int[] order) => TableEdit.OrderColumns(_table, order);
 
     public static LookupTable New(LookupTableStore tables, string name, int columns, int rows)
     {
@@ -373,6 +393,11 @@ public sealed class ArrayGrid : GridTable
     {
         foreach (var row in _cells) row.RemoveAt(column);
         MoveComments(c => c < column ? c : c == column ? -1 : c - 1);
+    }
+    protected override void Order(int[] order)
+    {
+        for (int r = 0; r < _cells.Count; r++) _cells[r] = order.Select(c => _cells[r][c]).ToList();
+        MoveComments(c => Array.IndexOf(order, c));
     }
 
     private void MoveComments(Func<int, int> to)

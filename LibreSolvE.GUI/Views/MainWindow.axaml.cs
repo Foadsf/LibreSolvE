@@ -108,7 +108,7 @@ public partial class MainWindow : Window
             (ctrl, Key.W) => () => vm.Show("Warnings"),
             (ctrl, Key.B) => () => vm.Show("Debug"),
             (ctrlShift, Key.C) when !CopiesWithHeadings => Run(vm.ShowCalculatorWindowCommand),
-            (ctrlShift, Key.R) => Run(vm.ExportHtmlReportCommand),
+            (ctrlShift, Key.R) => Run(vm.ReportCommand),
             (ctrlShift, Key.V) => () => ShowVariable(vm),
             (ctrlShift, Key.U) => () => InsertUnits(vm),
             (ctrlShift, Key.H) => Editor.Highlight,

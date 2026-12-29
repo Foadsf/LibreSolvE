@@ -15,7 +15,11 @@ public static class MathSvg
         string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
         var svg = new StringBuilder($"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{N(width)}\" height=\"{N(height)}\" viewBox=\"0 0 {N(width)} {N(height)}\" style=\"max-width:100%\">\n");
         // Every text says how wide it was set, so that another font does not move the bars and brackets.
-        SvgPlotRenderer.WriteItems(svg, items.Select(i => i is SceneText { Length: 0 } t && t.Runs[0].Text.Trim().Length > 1 ? t with { Length = Printing.PdfWriter.Measure(t.Runs, t.Size, t.Font) } : i), "math");
+        SvgPlotRenderer.WriteItems(svg, items.Select(Fixed), "math");
         return svg.Append("</svg>").ToString();
     }
+
+    /// <summary>A text with the width it was set in.</summary>
+    internal static SceneItem Fixed(SceneItem item)
+        => item is SceneText { Length: 0 } t && t.Runs[0].Text.Trim().Length > 1 ? t with { Length = Printing.PdfWriter.Measure(t.Runs, t.Size, t.Font) } : item;
 }

@@ -410,6 +410,35 @@ public sealed class EesSavingTests : IDisposable
     }
 
     [Fact]
+    public void Columns_are_moved_with_all_that_is_in_them()
+    {
+        Played(Model, "NewLookup 'Data' Rows=2 Cols=3\nLookup['Data',1,1]=3\nLookup['Data',2,1]=1\nLookup['Data',1,3]=7\nNewTable 'Runs' Rows=2 x y\nSave 'plain.ees'");
+        var doc = Reopened("plain.ees");
+        Assert.True(doc.EmbeddedLookupTables.TryGetTable("Data", out var data));
+        var grid = new LookupGrid(data);
+        grid.Paste(1, 2, "text");
+        grid.SetFormat(0, "F2");
+        grid.Look.SetColumn("Column1", 4);
+        grid.MoveColumn(0, 9); // the last place
+        Assert.Equal((data.Columns[1], "text"), ("Column3", grid.Text(1, 1)));
+        var runs = Assert.Single(doc.ParametricTables);
+        runs.Rows[1][0] = 5;
+        runs.IsInput[1][0] = true;
+        new ParametricGrid(runs, _ => "").MoveColumn(1, 0);
+        var runner = new MacroRunner(new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true });
+        Assert.True(runner.Run("Save 'moved.ees'"), runner.Error);
+
+        var again = Reopened("moved.ees");
+        Assert.True(again.EmbeddedLookupTables.TryGetTable("Data", out var kept));
+        Assert.Equal(new[] { "Column2", "Column3", "Column1" }, kept.Columns);
+        // A column with a text is a text column in EES, so its number is kept as text.
+        Assert.Equal(("3.00", "7", "text", 4), (new LookupGrid(kept).Text(0, 2), new LookupGrid(kept).Text(0, 1), kept.Text[(1, 1)], kept.Look.ColumnColour("Column1")));
+        var kept2 = Assert.Single(again.ParametricTables);
+        Assert.Equal("y x", string.Join(" ", kept2.Columns));
+        Assert.Equal((5, true, false), (kept2.Rows[1][1], kept2.IsInput[1][1], kept2.IsInput[1][0]));
+    }
+
+    [Fact]
     public void The_colours_in_the_examples_of_EES_are_read()
     {
         if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;

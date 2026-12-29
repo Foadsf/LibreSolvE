@@ -216,6 +216,16 @@ internal static class TableEdit
         MoveText(table, (r, c) => c == column ? null : (r, c > column ? c - 1 : c));
     }
 
+    /// <param name="order">For each new place the column that comes there.</param>
+    public static void OrderColumns(LookupTable table, int[] order)
+    {
+        while (table.Units.Count < table.Columns.Count) table.Units.Add("");
+        var (names, units) = (order.Select(c => table.Columns[c]).ToList(), order.Select(c => table.Units[c]).ToList());
+        for (int c = 0; c < order.Length; c++) (table.Columns[c], table.Units[c]) = (names[c], units[c]);
+        for (int r = 0; r < table.Rows.Count; r++) { double[] row = Resized(table.Rows[r], order.Length); table.Rows[r] = order.Select(c => row[c]).ToArray(); }
+        MoveText(table, (r, c) => (r, Array.IndexOf(order, c)));
+    }
+
     private static void MoveText(LookupTable table, Func<int, int, (int, int)?> to)
     {
         var cells = table.Text.ToList();

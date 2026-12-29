@@ -282,6 +282,11 @@ public sealed class TableGrid : Grid
             Item("Cut", () => Edit("Cut")), Item("Copy", () => Copy(false)), Item("Copy with headings", () => Copy(true)), Item("Paste", Paste), Item("Clear", Clear), new Separator(),
             Item("Alter values...", AlterValues), Item("Insert rows...", InsertRows), Item("Delete rows", DeleteRows), Item("Insert column...", InsertColumns), Item("Delete columns", DeleteColumns)
         });
+        if (!onNumber && Table is { ColumnCount: > 1 } wide && _surface.Selection is var (_, one, _, other) && one == other && one < wide.ColumnCount)
+        {
+            MenuItem To(string header, int to) { var item = Item(header, () => { Change(t => t.MoveColumn(one, to)); _surface.Select(_surface.Row, to); }); item.IsEnabled = to >= 0 && to < wide.ColumnCount && to != one; return item; }
+            items.Add(new MenuItem { Header = "Move column", ItemsSource = new[] { To("Left", one - 1), To("Right", one + 1), To("To the first place", 0), To("To the last place", wide.ColumnCount - 1) } });
+        }
         if (!onNumber && Table is { TakesFormat: true } table)
         {
             var (_, c1, _, c2) = _surface.Selection;

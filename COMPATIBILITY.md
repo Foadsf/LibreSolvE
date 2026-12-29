@@ -115,7 +115,7 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$DoLast` / `$EndDoLast` | Confirmed | EES v10.561 (`DOLAST directive.EES`) |
 | `$RunMacroAfter` / `$EndMacro` | Confirmed: an `.emf` file, or the commands up to `$EndMacro` | EES v10.561 |
 | `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
-| `$CheckUnits` | Confirmed | EES v10.561 |
+| `$CheckUnits` | Confirmed: `Off` and `On` apply to the equations after them. `AutoOn` and `AutoOff` change nothing, as LSE always checks | EES v10.561 |
 
 **Read but without effect**, because they set something that LibreSolvE does not need or does otherwise: `$DefaultArraySize`,
 `$DiagramUpdate`, `$Load`, `$Private`, `$Recompile`, `$Syntax`, and `$Arrays` inside a function. `$ConvertEESREFPROPUnits` gives
@@ -305,8 +305,9 @@ repeat each other and leave variables free, one solution is shown with a warning
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
-- Background colours of table columns are not shown.
-- EES's Report window, in which a report is composed by hand; LSE writes a finished report as HTML or LaTeX.
+- The report that EES keeps inside an `.EES` file is not read. LSE keeps the text of its Report window in a file beside the model
+  (`Rankine.report.md`).
+- Texts and separators in EES's list of key variables, and the password of protected equations.
 - `.VAR`, `.EPT` and `.UNC` files written by EES. Their layout is not published; LSE writes and reads its own, which are text.
 - Distributable programs made by EES are not opened. LSE's own Make Distributable Program packs models together with LSE.
 - A text file (`.lse`) holds the equations only. The apps ask before they save a model with tables or a Diagram window as text.
@@ -322,8 +323,7 @@ equations (`DFQ_1.ees`, `DualAxes.EES`).
 
 Speed has not been compared with EES, because EES was not run for this comparison. EES's documented limits are 6,000
 equations (Commercial), 12,000 (Professional) and 24,000 (64-bit Professional). LSE has no such limit: on a laptop with
-an Intel i5-8365U it reads and solves 24,000 coupled linear equations in about 3 s and 50,000 in about 5 s, the start
-of the program included.
+an Intel i5-8365U it reads and solves 24,000 equations in 2 to 4 s and 50,000 in about 4 s, the start of the program included.
 
 ---
 

@@ -545,6 +545,8 @@ internal sealed partial class WorkbenchWindow
                 actions.Add(("Sort decreasing", () => Edit("Sort", () => table.Sort(grid.Column, true))));
             }
             else actions.RemoveAt(0);
+            if (grid.Column > 0) actions.Add(("Move column left", () => Edit("Move column", () => table.MoveColumn(grid.Column, grid.Column - 1))));
+            if (grid.Column < table.ColumnCount - 1) actions.Add(("Move column right", () => Edit("Move column", () => table.MoveColumn(grid.Column, grid.Column + 1))));
             if (table.TakesFormat) actions.Add(("Format of the numbers", () =>
             {
                 var formats = Core.Formatting.DisplayFormat.Choices;

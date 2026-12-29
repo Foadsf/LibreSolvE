@@ -177,7 +177,7 @@
                     <MenuItem Header="Computational Fl_ow" InputGesture="Ctrl+F11" Click="OnTables" Tag="Flow" />
                     <MenuItem Header="_Diagram" InputGesture="Ctrl+D" Command="{Binding ShowDiagramWindowCommand}" />
                     <MenuItem Header="Plo_ts" InputGesture="Ctrl+Alt+D1" Command="{Binding ShowPlotsWindowCommand}" />
-                    <MenuItem Header="Report (_HTML)..." InputGesture="Ctrl+Shift+R" Command="{Binding ExportHtmlReportCommand}" />
+                    <MenuItem Header="Report..." InputGesture="Ctrl+Shift+R" Command="{Binding ReportCommand}" />
                     <MenuItem Header="Macro" InputGesture="Ctrl+M" Command="{Binding MacroWindowCommand}" />
                     <MenuItem Header="War_nings" InputGesture="Ctrl+W" Command="{Binding ShowWindowCommand}" CommandParameter="Warnings" />
                     <MenuItem Header="Deb_ug Window" InputGesture="Ctrl+B" Command="{Binding ShowWindowCommand}" CommandParameter="Debug" />
@@ -284,7 +284,7 @@
                     <Button Classes="tool" Click="OnPlots" Tag="Property" ToolTip.Tip="Property Plot" AutomationProperties.Name="Property Plot"><views:Icon Kind="property" /></Button>
                     <Border Classes="gap" />
                     <Button Classes="tool" Click="OnTables" Tag="Flow" ToolTip.Tip="Computational Flow (Ctrl+F11)" AutomationProperties.Name="Computational Flow"><views:Icon Kind="flow" /></Button>
-                    <Button Classes="tool" Command="{Binding ExportHtmlReportCommand}" ToolTip.Tip="Report (Ctrl+Shift+R)" AutomationProperties.Name="Report"><views:Icon Kind="report" /></Button>
+                    <Button Classes="tool" Command="{Binding ReportCommand}" ToolTip.Tip="Report (Ctrl+Shift+R)" AutomationProperties.Name="Report"><views:Icon Kind="report" /></Button>
                     <Button Classes="tool" Command="{Binding MacroWindowCommand}" ToolTip.Tip="Macro window (Ctrl+M)" AutomationProperties.Name="Macro window"><views:Icon Kind="macro" /></Button>
                     <Button Classes="tool" Command="{Binding ShowCalculatorWindowCommand}" ToolTip.Tip="Calculator (Ctrl+Shift+C)" AutomationProperties.Name="Calculator"><views:Icon Kind="calculator" /></Button>
                     <Button Classes="tool" Click="OnHelp" ToolTip.Tip="Help (Ctrl+Alt+H)" AutomationProperties.Name="Help"><views:Icon Kind="help" /></Button>
