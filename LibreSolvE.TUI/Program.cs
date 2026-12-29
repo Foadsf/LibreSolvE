@@ -767,8 +767,9 @@ internal sealed partial class WorkbenchWindow : Window
         RenderUnitsReport(res);
         if (!res.Succeeded)
         {
-            Banner($"{(res.ParseSucceeded ? "Not solved" : "Syntax error")}: {res.FailureMessage}");
-            _solutionView.Text = $"{(res.ParseSucceeded ? "NOT SOLVED" : "SYNTAX ERROR")}\n\n{Wrap(res.FailureMessage ?? "", 90)}";
+            string state = res.NeedsTable is { } table ? $"This model is solved with its table {table}: press F3" : res.ParseSucceeded ? "Not solved" : "Syntax error";
+            Banner(res.NeedsTable != null ? state + "." : $"{state}: {res.FailureMessage}");
+            _solutionView.Text = $"{(res.NeedsTable != null ? state + ". Without the table:" : state.ToUpperInvariant())}\n\n{Wrap(res.FailureMessage ?? "", 90)}";
             _arraysView.Text = "";
             ShowTab(_solutionView);
             if (!_full) _editor.SetFocus();
