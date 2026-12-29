@@ -147,10 +147,10 @@ public sealed class TableGrid : Grid
 
     // ------------------------------------------------------------------ commands
 
-    private async void Copy(bool headings)
+    private async void Copy(bool headings, bool exponents = false)
     {
         var (r, c, r2, c2) = _surface.Selection;
-        if (Table is { } table && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(table.Copy(r, c, r2, c2, headings));
+        if (Table is { } table && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(table.Copy(r, c, r2, c2, headings, exponents));
     }
 
     private async void Paste()
@@ -169,6 +169,7 @@ public sealed class TableGrid : Grid
         {
             case "Cut": Copy(false); Clear(); break;
             case "Copy": Copy(false); break;
+            case "PasteSpecial": PasteSpecial(); break;
             case "CopyHeadings": Copy(true); break;
             case "Paste": Paste(); break;
             case "Delete": Clear(); break;
@@ -229,6 +230,35 @@ public sealed class TableGrid : Grid
         _surface.Select(Math.Min(r, table.RowCount - 1), _surface.Column);
     }
 
+    private async void SortSome()
+    {
+        if (Table is not { RowCount: > 0 } table || TopLevel.GetTopLevel(this) is not Window owner) return;
+        var (r, c, r2, _) = _surface.Selection;
+        await TableDialogs.Sort(table, Math.Min(c, table.ColumnCount - 1), r2 > r ? r : 0, r2 > r ? Math.Min(r2, table.RowCount - 1) : table.RowCount - 1, Change).ShowDialog<bool>(owner);
+        _surface.Focus();
+    }
+
+    /// <summary>EES's Paste Special: with the names and units of the columns.</summary>
+    public async void PasteSpecial()
+    {
+        if (Table is not { NamesColumns: true } table || TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (owner.Clipboard is not { } clipboard || await clipboard.GetTextAsync() is not { Length: > 0 } text) { Host?.Report("There is no text on the clipboard."); return; }
+        var (r, c, _, _) = _surface.Selection;
+        await TableDialogs.PasteSpecial(table, r, c, text, () => Change(_ => { })).ShowDialog<bool>(owner);
+        _surface.Focus();
+    }
+
+    /// <summary>The name and units of a Lookup column.</summary>
+    public async void NameColumn()
+    {
+        if (Table is not { NamesColumns: true } table || TopLevel.GetTopLevel(this) is not Window owner) return;
+        int c = Math.Min(_surface.Column, table.ColumnCount - 1);
+        var (name, unit) = table.Heading(c);
+        TextBox names = new() { Text = name }, units = new() { Text = unit };
+        await SmallDialog.Build("Column", 380, new (string, Control)[] { ("Name", names), ("Units", units) }, () => { table.Rename(c, names.Text ?? "", units.Text ?? ""); Change(_ => { }); }).ShowDialog<bool>(owner);
+        _surface.Focus();
+    }
+
     private void Sort(bool descending) { int c = _surface.Column; Change(t => t.Sort(c, descending)); }
 
     /// <summary>The formats that EES has, to choose from; the one that counts is marked.</summary>
@@ -275,17 +305,22 @@ public sealed class TableGrid : Grid
     {
         MenuItem Item(string header, Action run) { var item = new MenuItem { Header = header }; item.Click += (_, _) => run(); return item; }
         var items = new List<object>();
-        if (onHeading) items.AddRange(new object[] { Item("Alter values...", AlterValues), Item("Sort increasing", () => Sort(false)), Item("Sort decreasing", () => Sort(true)), new Separator(), Item("Insert column...", InsertColumns), Item("Delete columns", DeleteColumns) });
+        if (onHeading) items.AddRange(new object[] { Item("Alter values...", AlterValues), Item("Sort increasing", () => Sort(false)), Item("Sort decreasing", () => Sort(true)), Item("Sort...", SortSome), new Separator(), Item("Insert column...", InsertColumns), Item("Delete columns", DeleteColumns) });
         else if (onNumber) items.AddRange(new object[] { Item("Insert rows...", InsertRows), Item("Delete rows", DeleteRows) });
         else items.AddRange(new object[]
         {
-            Item("Cut", () => Edit("Cut")), Item("Copy", () => Copy(false)), Item("Copy with headings", () => Copy(true)), Item("Paste", Paste), Item("Clear", Clear), new Separator(),
+            Item("Cut", () => Edit("Cut")), Item("Copy", () => Copy(false)), Item("Copy with headings", () => Copy(true)), Item("Copy (E-format)", () => Copy(false, true)), Item("Paste", Paste), Item("Clear", Clear), new Separator(),
             Item("Alter values...", AlterValues), Item("Insert rows...", InsertRows), Item("Delete rows", DeleteRows), Item("Insert column...", InsertColumns), Item("Delete columns", DeleteColumns)
         });
         if (!onNumber && Table is { ColumnCount: > 1 } wide && _surface.Selection is var (_, one, _, other) && one == other && one < wide.ColumnCount)
         {
             MenuItem To(string header, int to) { var item = Item(header, () => { Change(t => t.MoveColumn(one, to)); _surface.Select(_surface.Row, to); }); item.IsEnabled = to >= 0 && to < wide.ColumnCount && to != one; return item; }
             items.Add(new MenuItem { Header = "Move column", ItemsSource = new[] { To("Left", one - 1), To("Right", one + 1), To("To the first place", 0), To("To the last place", wide.ColumnCount - 1) } });
+        }
+        if (Table is { NamesColumns: true } && !onNumber)
+        {
+            items.Insert(onHeading ? 0 : items.FindIndex(i => i is MenuItem { Header: "Paste" }) + 1, onHeading ? Item("Name and units...", NameColumn) : Item("Paste special...", PasteSpecial));
+            if (onHeading) items.Insert(1, new Separator());
         }
         if (!onNumber && Table is { TakesFormat: true } table)
         {
@@ -535,7 +570,7 @@ public sealed class TableGrid : Grid
             }
             else Select(row, column, e.KeyModifiers == KeyModifiers.Shift);
             if (right) _owner.OpenMenu(onHeading, onNumber);
-            else if (e.ClickCount == 2) { if (onHeading) _owner.AlterValues(); else if (!onNumber) _owner.Open(null); }
+            else if (e.ClickCount == 2) { if (onHeading) { if (_owner.Table is { NamesColumns: true }) _owner.NameColumn(); else _owner.AlterValues(); } else if (!onNumber) _owner.Open(null); }
             else _pulling = !onHeading && !onNumber;
         }
 

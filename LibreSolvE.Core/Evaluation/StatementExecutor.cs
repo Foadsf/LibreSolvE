@@ -308,7 +308,7 @@ public partial class StatementExecutor
 
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;
-        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem, Session.UnitCheckLines.Unchecked(_directives));
+        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem, Session.UnitCheckLines.Unchecked(_directives), _variableStore.ConstantUnits());
         // Propagate inferred canonical units onto previously unannotated variables
         foreach (var kvp in LastUnitReport.InferredUnits)
         {
@@ -2000,11 +2000,50 @@ public partial class StatementExecutor
         }
     }
 
+    /// <summary>$Constant Name# = ValueSI [UnitsSI] ValueEng [UnitsEng], or $Constant Name#$ = 'text'. A value may be a simple expression with other constants.</summary>
     private void ParseConstantDirective(string text)
     {
-        var m = Regex.Match(text, @"\$Constant\s+([A-Za-z][A-Za-z0-9_#]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        if (m.Success && double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
-            _variableStore.Constants[m.Groups[1].Value] = v;
+        var m = Regex.Match(text, @"^\$Constant\s+([A-Za-z][A-Za-z0-9_\\]*#?\$?)\s*=\s*(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!m.Success) { Wrong(); return; }
+        string name = m.Groups[1].Value, rest = m.Groups[2].Value.Trim();
+        if (name.EndsWith('$'))
+        {
+            if (Regex.Match(rest, "^'((?:[^']|'')*)'") is { Success: true } given) _variableStore.Constants[name] = new ConstantInfo(name, "", double.NaN, "", double.NaN, "", given.Groups[1].Value.Replace("''", "'"));
+            else Wrong();
+            return;
+        }
+        const string part = @"([^\s\[\{""]+)\s*(?:\[([^\]]*)\])?";
+        var v = Regex.Match(rest, $@"^{part}\s*(?:{part})?");
+        if (!v.Success || SimpleValue(v.Groups[1].Value) is not { } si) { Wrong(); return; }
+        string unit = v.Groups[2].Value.Trim();
+        if (!v.Groups[3].Success) { _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, si, unit); return; }
+        if (SimpleValue(v.Groups[3].Value) is not { } english) { Wrong(); return; }
+        _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, english, v.Groups[4].Value.Trim());
+
+        void Wrong() => _executionErrors.Add($"'{text.Trim()}' needs a name and a value, as in $Constant k#=1.2 [W/m-K] or $Constant fluid#$='Water'.");
+    }
+
+    /// <summary>Numbers and constants with + - * / between them, without spaces; null when it is anything else.</summary>
+    private double? SimpleValue(string text)
+    {
+        var parts = Regex.Match(text, @"^(?<sign>[-+]?)(?:(?<v>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[A-Za-z][A-Za-z0-9_\\]*#?)(?<op>[-+*/](?=.)|$))+$");
+        if (!parts.Success) return null;
+        double sum = 0, term = 0;
+        string before = parts.Groups["sign"].Value == "-" ? "-" : "+";
+        for (int i = 0; i < parts.Groups["v"].Captures.Count; i++)
+        {
+            string word = parts.Groups["v"].Captures[i].Value;
+            if (!double.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && !(IsConstant(word) && _variableStore.TryGetVariable(word, out value))) return null;
+            switch (before)
+            {
+                case "*": term *= value; break;
+                case "/": term /= value; break;
+                default: sum += term; term = before == "-" ? -value : value; break;
+            }
+            before = parts.Groups["op"].Captures[i].Value;
+        }
+        return double.IsFinite(sum + term) ? sum + term : null;
+        bool IsConstant(string name) => _variableStore.Constants.ContainsKey(name) || VariableStore.IsBuiltInConstant(name);
     }
 
     private void ProcessPlotCommands()

@@ -6,13 +6,15 @@ using LibreSolvE.Core.Units;
 
 namespace LibreSolvE.Core.Evaluation;
 
-public sealed record BuiltInConstantInfo(
+/// <param name="Text">The value of a text constant, whose name ends with #$.</param>
+public sealed record ConstantInfo(
     string Name,
     string Description,
     double SiValue,
     string SiUnit,
     double EngValue,
-    string EngUnit);
+    string EngUnit,
+    string? Text = null);
 
 /// <summary>Where the value of one variable is kept. It stays the same object as long as its store exists.</summary>
 public sealed class VariableSlot(string name)
@@ -29,13 +31,13 @@ public class VariableStore
     public UnitSystemConfig UnitSystem { get; set; } = new();
 
     /// <summary>Constants defined with $Constant; like the built-in ones they are visible in every function and procedure.</summary>
-    public Dictionary<string, double> Constants { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ConstantInfo> Constants { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>An empty store for a function or procedure body.</summary>
     public VariableStore NewScope() => new() { UnitSystem = UnitSystem, Constants = Constants };
 
     // Complete unit-system-aware physical, thermochemical & EES built-in constants (49 constants, SI + Eng)
-    private static readonly BuiltInConstantInfo[] BuiltInConstantList =
+    private static readonly ConstantInfo[] BuiltInConstantList =
     {
         new("pi",           "Archimedes constant pi",                           Math.PI,          "-",                Math.PI,          "-"),
         new("pi#",          "Archimedes constant pi",                           Math.PI,          "-",                Math.PI,          "-"),
@@ -92,16 +94,50 @@ public class VariableStore
         new("Yellow#",      "Diagram RGB color Yellow",                         65535.0,          "-",                65535.0,          "-")
     };
 
-    private static readonly Dictionary<string, BuiltInConstantInfo> BuiltInConstants =
+    private static readonly Dictionary<string, ConstantInfo> BuiltInConstants =
         BuiltInConstantList.ToDictionary(c => c.Name, c => c, StringComparer.OrdinalIgnoreCase);
 
-    public static IReadOnlyList<BuiltInConstantInfo> GetAllBuiltInConstants() => BuiltInConstantList;
+    private static volatile Dictionary<string, ConstantInfo> _userConstants = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The constants that the user keeps for all models. They count more than the built-in ones, as an edited Constants.txt does in EES.</summary>
+    public static IReadOnlyCollection<ConstantInfo> UserConstants
+    {
+        get => _userConstants.Values;
+        set => _userConstants = value.ToDictionary(c => c.Name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>The built-in constants and the user's own.</summary>
+    public static IReadOnlyList<ConstantInfo> AllConstants()
+        => _userConstants is { Count: > 0 } own ? BuiltInConstantList.Where(c => !own.ContainsKey(c.Name)).Concat(own.Values).ToList() : BuiltInConstantList;
+
+    private static bool TryGetConstant(string name, out ConstantInfo constant) => _userConstants.TryGetValue(name, out constant!) || BuiltInConstants.TryGetValue(name, out constant!);
+
+    /// <summary>A text constant such as Steel#$: of this model, of the user, or null.</summary>
+    private string? TextConstant(string name)
+        => name.EndsWith("#$", StringComparison.Ordinal) ? Constants.TryGetValue(name, out var c) || TryGetConstant(name, out c) ? c.Text : null : null;
+
+    /// <summary>The units of a constant in the unit system that counts; empty for a name that is no constant.</summary>
+    private string UnitOfConstant(string name)
+    {
+        if (!name.EndsWith('#') || !Constants.TryGetValue(name, out var c) && !TryGetConstant(name, out c)) return string.Empty;
+        return UnitOf(c);
+    }
+
+    private string UnitOf(ConstantInfo c) => c.Name.ToUpperInvariant() switch
+    {
+        "R#" when UnitSystem.IsSI && UnitSystem.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) => "J/kmol-K",
+        "PO#" when ResolveConstantValue(c) != (UnitSystem.IsSI ? c.SiValue : c.EngValue) => UnitSystem.PressureUnit,
+        _ => UnitSystem.IsSI ? c.SiUnit : c.EngUnit
+    };
+
+    /// <summary>Every constant that equations can have, with its units.</summary>
+    public IEnumerable<(string Name, string Unit)> ConstantUnits() => AllConstants().Concat(Constants.Values).Where(c => c.Text == null).Select(c => (c.Name, UnitOf(c)));
 
     /// <summary>The built-in constants as a table.</summary>
-    public static string ListConstants(bool si) => string.Join("\n", BuiltInConstantList.Select(c =>
-        $"{c.Name,-12} {(si ? c.SiValue : c.EngValue).ToString("G10", System.Globalization.CultureInfo.InvariantCulture),16} {(si ? c.SiUnit : c.EngUnit),-18} {c.Description}"));
+    public static string ListConstants(bool si) => string.Join("\n", AllConstants().Select(c =>
+        c.Text != null ? $"{c.Name,-12} {c.Text}  {c.Description}" : $"{c.Name,-12} {(si ? c.SiValue : c.EngValue).ToString("G10", System.Globalization.CultureInfo.InvariantCulture),16} {(si ? c.SiUnit : c.EngUnit),-18} {c.Description}"));
 
-    private double ResolveConstantValue(BuiltInConstantInfo c)
+    private double ResolveConstantValue(ConstantInfo c)
     {
         double v = UnitSystem.IsSI ? c.SiValue : c.EngValue;
         // Adjust energy- and pressure-dependent EES constants dynamically to active $UnitSystem
@@ -130,7 +166,10 @@ public class VariableStore
     private readonly Dictionary<string, double> _guessValues = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _units = new(StringComparer.OrdinalIgnoreCase);
 
-    public static bool IsBuiltInConstant(string name) => BuiltInConstants.ContainsKey(name);
+    /// <summary>Whether every model knows a constant of this name.</summary>
+    public static bool IsBuiltInConstant(string name) => TryGetConstant(name, out _);
+    /// <summary>Whether it is one of LibreSolvE's own.</summary>
+    public static bool IsStandardConstant(string name) => BuiltInConstants.ContainsKey(name);
 
     public VariableSlot Slot(string name)
     {
@@ -170,10 +209,10 @@ public class VariableStore
         Slot(name).Explicit = true;
     }
 
-    public bool HasStringVariable(string name) => _stringVariables.ContainsKey(name);
+    public bool HasStringVariable(string name) => _stringVariables.ContainsKey(name) || TextConstant(name) != null;
 
     public string GetStringVariable(string name)
-        => _stringVariables.TryGetValue(name, out var val) ? val : string.Empty;
+        => _stringVariables.TryGetValue(name, out var val) ? val : TextConstant(name) ?? string.Empty;
 
     public IReadOnlyDictionary<string, string> GetAllStringVariables() => _stringVariables;
 
@@ -182,8 +221,7 @@ public class VariableStore
     public bool TryGetVariable(string name, out double value)
     {
         if (_variables.TryGetValue(name, out var slot)) { value = slot.Value; return true; }
-        if (Constants.TryGetValue(name, out value)) return true;
-        if (BuiltInConstants.TryGetValue(name, out var c)) { value = ResolveConstantValue(c); return true; }
+        if (Constants.TryGetValue(name, out var c) || TryGetConstant(name, out c)) { value = ResolveConstantValue(c); return true; }
         value = 0.0;
         return false;
     }
@@ -191,8 +229,7 @@ public class VariableStore
     public double GetVariable(string name)
     {
         if (_variables.TryGetValue(name, out var slot)) return slot.Value;
-        if (Constants.TryGetValue(name, out double value)) return value;
-        if (BuiltInConstants.TryGetValue(name, out var c)) return ResolveConstantValue(c);
+        if (Constants.TryGetValue(name, out var c) || TryGetConstant(name, out c)) return ResolveConstantValue(c);
         if (_guessValues.TryGetValue(name, out double guessValue))
         {
             Put(Slot(name), guessValue);
@@ -202,7 +239,7 @@ public class VariableStore
         return 1.0;
     }
 
-    public bool IsExplicitlySet(string name) => IsUserExplicitlySet(name) || Constants.ContainsKey(name) || BuiltInConstants.ContainsKey(name);
+    public bool IsExplicitlySet(string name) => IsUserExplicitlySet(name) || Constants.ContainsKey(name) || IsBuiltInConstant(name);
     public bool IsUserExplicitlySet(string name) => _slots.TryGetValue(name, out var slot) && slot.Explicit;
     public bool HasVariable(string name) => _variables.ContainsKey(name);
     public IEnumerable<string> GetAllVariableNames() => _variables.Keys;
@@ -237,7 +274,7 @@ public class VariableStore
     }
 
     public bool HasUnit(string name) => _units.ContainsKey(name);
-    public string GetUnit(string name) => _units.TryGetValue(name, out string? unit) ? unit : string.Empty;
+    public string GetUnit(string name) => _units.TryGetValue(name, out string? unit) ? unit : UnitOfConstant(name);
     public IReadOnlyDictionary<string, string> GetAllUnits() => _units;
 
     public VariableStore Clone()

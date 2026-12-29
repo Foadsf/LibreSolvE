@@ -90,6 +90,23 @@ internal sealed partial class WorkbenchWindow
         ShowTab(_referenceView);
     }
 
+    /// <summary>EES's Add New Constant window. The constant counts in all models on this computer.</summary>
+    private void AddConstant()
+    {
+        Field name = Field.Typed("Name, such as k_steel# or fluid#$"), about = Field.Typed("Description"), si = Field.Typed("SI value, or text"), siUnit = Field.Typed("SI units"), english = Field.Typed("English value (empty: the same)"), englishUnit = Field.Typed("English units");
+        Form("Add New Constant", "Add", new[] { name, about, si, siUnit, english, englishUnit }, () =>
+        {
+            string n = name.Text.Trim();
+            bool same = english.Text.Trim().Length == 0;
+            var made = n.EndsWith('$') ? new ConstantInfo(n, about.Text.Trim(), double.NaN, "", double.NaN, "", si.Text.Trim().Trim('\''))
+                : new ConstantInfo(n, about.Text.Trim(), Parse(si.Text), siUnit.Text.Trim(), Parse(same ? si.Text : english.Text), (same ? siUnit : englishUnit).Text.Trim());
+            UserConstants.Add(made);
+            ShowConstants();
+            Banner($"{made.Name} is kept for all models.");
+            return true;
+        });
+    }
+
     private void ShowFunctions()
     {
         _referenceView.Text = BuildReferenceText();

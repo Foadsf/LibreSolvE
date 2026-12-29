@@ -1358,11 +1358,11 @@ internal static class Program
         }
         if (topic == "constants" || topic == "const")
         {
-            var tbl = new Table().Title($"[bold cyan]LibreSolvE Built-In Constants ({VariableStore.GetAllBuiltInConstants().Count} SI/Eng Constants)[/]")
+            var tbl = new Table().Title($"[bold cyan]LibreSolvE Built-In Constants ({VariableStore.AllConstants().Count} SI/Eng Constants)[/]")
                 .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
             tbl.AddColumn("[bold cyan]Constant[/]").AddColumn("[green]SI Value[/]").AddColumn("SI Units")
                .AddColumn("[yellow]Eng Value[/]").AddColumn("Eng Units").AddColumn("Description");
-            foreach (var c in VariableStore.GetAllBuiltInConstants())
+            foreach (var c in VariableStore.AllConstants())
                 tbl.AddRow(Markup.Escape(c.Name), c.SiValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.SiUnit),
                            c.EngValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.EngUnit), Markup.Escape(c.Description));
             AnsiConsole.Write(tbl);

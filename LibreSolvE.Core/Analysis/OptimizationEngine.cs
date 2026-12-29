@@ -25,6 +25,7 @@ public enum OptimizationAlgorithm
     Genetic
 }
 
+/// <param name="MaxCalls">After so many solutions of the model the search ends with the best one; 0 for no limit.</param>
 public sealed record OptimizationSpec(
     string ObjectiveVariable,
     IReadOnlyList<(string Variable, double Lower, double Upper)> Bounds,
@@ -35,7 +36,8 @@ public sealed record OptimizationSpec(
     int GeneticPopulation = 24,
     int GeneticGenerations = 20,
     double GeneticMutationRate = 0.15,
-    double SensitivityPercent = 0);
+    double SensitivityPercent = 0,
+    int MaxCalls = 0);
 
 public static class OptimizationEngine
 {
@@ -61,6 +63,7 @@ public static class OptimizationEngine
 
         double EvalNormalizedOrReal(double[] point, bool trackBest = true)
         {
+            if (spec.MaxCalls > 0 && evals >= spec.MaxCalls) return 1e30;
             evals++;
             var ov = new Dictionary<string, double>(baseOptions?.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
             double penalty = 0.0;

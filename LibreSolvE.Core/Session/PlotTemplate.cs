@@ -28,6 +28,10 @@ public static class PlotTemplate
                 Say($"{name}.Log", axis.IsLog ? 1 : 0, "1 for a logarithmic axis");
                 Say($"{name}.Grid", axis.Grid ? 1 : 0, "1 for grid lines");
                 Say($"{name}.MinorTicks", axis.MinorTicks, "small ticks between two numbers");
+                Say($"{name}.MinorGrid", axis.MinorGrid ? 1 : 0, "1 for grid lines at the small ticks");
+                Say($"{name}.ZeroLine", axis.ZeroLine ? 1 : 0, "1 for a line through zero");
+                Say($"{name}.Power", axis.Power, "the numbers are divided by 10 to this power");
+                Say($"{name}.Angle", axis.Angle, "-90 to 90, the slope of the numbers");
                 Say($"{name}.Format", axis.Format, "Automatic, Significant, Fixed, Scientific, Engineering, Time, Date or Hidden");
                 Say($"{name}.Decimals", axis.Decimals, "digits after the point");
             }
@@ -66,14 +70,15 @@ public static class PlotTemplate
         int? size = Number("NumberSize", 6, 40);
         foreach (var name in Enum.GetValues<PlotAxisName>())
         {
-            bool? log = Flag($"{name}.Log"), grid = Flag($"{name}.Grid");
+            bool? log = Flag($"{name}.Log"), grid = Flag($"{name}.Grid"), minorGrid = Flag($"{name}.MinorGrid"), zero = Flag($"{name}.ZeroLine");
+            int? power = Number($"{name}.Power", -30, 30), angle = Number($"{name}.Angle", -90, 90);
             int? ticks = Number($"{name}.MinorTicks", 0, 20), decimals = Number($"{name}.Decimals", 0, 12);
             PlotNumberFormat? format = !given.TryGetValue($"{name}.Format", out string? f) ? null : Enum.TryParse(f, true, out PlotNumberFormat known) && Enum.IsDefined(known) ? known : throw new FormatException($"{name}.Format is Automatic, Significant, Fixed, Scientific, Engineering, Time, Date or Hidden.");
             changes.Add(() =>
             {
                 if (SessionPlot.AxisIn(plot.Data, name, true) is not { } axis) return;
                 bool asLog = log ?? axis.IsLog;
-                var changed = axis with { IsLog = asLog, Grid = grid ?? axis.Grid, MinorTicks = ticks ?? axis.MinorTicks, Decimals = decimals ?? axis.Decimals, Format = format ?? axis.Format };
+                var changed = axis with { IsLog = asLog, Grid = grid ?? axis.Grid, MinorGrid = minorGrid ?? axis.MinorGrid, ZeroLine = zero ?? axis.ZeroLine, Power = power ?? axis.Power, Angle = angle ?? axis.Angle, MinorTicks = ticks ?? axis.MinorTicks, Decimals = decimals ?? axis.Decimals, Format = format ?? axis.Format };
                 // Limits and steps of the other kind of axis do not suit; nor can a logarithmic axis show zero.
                 if (asLog != axis.IsLog) changed = changed with { Min = double.NaN, Max = double.NaN, Step = 0 };
                 if (asLog && plot.Data.Series.SelectMany(s => name is PlotAxisName.X or PlotAxisName.Top ? s.XValues : s.YValues).Any(v => v <= 0)) changed = changed with { IsLog = axis.IsLog, Min = axis.Min, Max = axis.Max, Step = axis.Step };

@@ -104,7 +104,7 @@ public static class HelpTopics
             .Where(p => !topics.Any(t => t.Name.Equals(p, StringComparison.OrdinalIgnoreCase)))
             .Select(p => new HelpTopic(p, "Properties of substances", $"{p}(Water, T=T_1, P=P_1)", "A property of a substance from two independent properties. An ideal gas needs one for its enthalpy or specific heat. Function Info (Ctrl+Alt+F) puts the call together.")));
         topics.AddRange(Directives.Select(d => new HelpTopic(d.Usage.TrimStart('{').Split(' ', '}')[0], "Directives", d.Usage.Contains("...") || d.Usage.Contains(" / ") ? "" : d.Usage, d.Usage + "\n\n" + d.Text)));
-        topics.AddRange(VariableStore.GetAllBuiltInConstants().Select(c => new HelpTopic(c.Name, "Constants", c.Name, FormattableString.Invariant($"{c.Description}\n\n{c.SiValue:G8} [{c.SiUnit}]\n{c.EngValue:G8} [{c.EngUnit}]"))));
+        topics.AddRange(VariableStore.AllConstants().Select(c => new HelpTopic(c.Name, "Constants", c.Name, FormattableString.Invariant($"{c.Description}\n\n{c.SiValue:G8} [{c.SiUnit}]\n{c.EngValue:G8} [{c.EngUnit}]"))));
         // A substance can be in several lists, such as those that are used most and the refrigerants.
         topics.AddRange(ThermophysicalProperties.FluidCatalog.SelectMany(c => c.Value.Select(f => (Fluid: f, List: c.Key))).GroupBy(f => f.Fluid, StringComparer.OrdinalIgnoreCase)
             .Select(g => new HelpTopic(g.Key, "Substances", g.Key.Split(' ')[0], string.Join("\n", g.Select(f => f.List).Distinct()))));

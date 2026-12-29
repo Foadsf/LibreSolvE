@@ -24,6 +24,8 @@ public class PlotSeries
     public bool MarkerFilled { get; set; }
     /// <summary>Size of the markers, or width of the bars, in pixels.</summary>
     public double MarkerSize { get; set; } = 6;
+    /// <summary>Only every so many points has a symbol, so that the symbols of a long curve do not run together; the line goes through all of them.</summary>
+    public int MarkerEvery { get; set; } = 1;
     /// <summary>How far bars stand from their x value, in pixels.</summary>
     public double BarOffset { get; set; }
     /// <summary>Draw a smooth curve through the points.</summary>
@@ -52,6 +54,14 @@ public sealed record PlotAxis
     public bool IsLog { get; init; }
     public bool Grid { get; init; }
     public int MinorTicks { get; init; }
+    /// <summary>Grid lines at the small ticks too, where the axis has grid lines.</summary>
+    public bool MinorGrid { get; init; }
+    /// <summary>A line through zero.</summary>
+    public bool ZeroLine { get; init; }
+    /// <summary>The numbers are divided by 10 to this power, which stands at the end of the axis.</summary>
+    public int Power { get; init; }
+    /// <summary>The slope of the numbers in degrees, -90 to 90; positive rises to the right.</summary>
+    public int Angle { get; init; }
     public int Decimals { get; init; }
     public PlotNumberFormat Format { get; init; }
     public string Label { get; init; } = string.Empty;

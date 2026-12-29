@@ -100,7 +100,7 @@ internal sealed partial class WorkbenchWindow : Window
     private EesDocument _doc = new(); // keeps the Variable Info, and everything else a binary .EES holds
     private SolverType _solverType = SolverType.HybridNewton;
     private LseExecutionResult? _lastResult;
-    private string _search = "", _saved = "";
+    private string _saved = "";
     private CancellationTokenSource? _running;
 
     // Midnight Navy + Crisp Cyan + Emerald Engineering Palette
@@ -176,6 +176,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Edit", "Array _Editor...", Key.Null, "", EditArray),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
+            ("_Search", "Find _Previous", Key.F12 | Key.ShiftMask, "Shift+F12", () => FindOne(true)),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
             ("_Search", "Go to _Bookmark...", Key.Null, "", GoToBookmark),
             ("_Options", "_Variable Info...", Key.F9, "F9", ShowVariableInfo),
@@ -183,6 +184,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
             ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
             ("_Options", "_Constants", Key.Null, "", ShowConstants),
+            ("_Options", "Add New Consta_nt...", Key.Null, "", AddConstant),
             ("_Options", "_Default Info...", Key.Null, "", EditDefaultInfo),
             ("_Options", "P_references...", Key.Null, "", EditPreferences),
             ("_Options", "_Purge Unused Variables...", Key.Null, "", PurgeUnused),
@@ -194,6 +196,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Calculate", "_Check/Format", Key.CtrlMask | Key.K, "Ctrl+K", CheckEquations),
             ("_Calculate", "_Solve", Key.F2, "F2", () => SolveCurrent()),
             ("_Calculate", "Solve _Table...", Key.F3, "F3", SolveTable),
+            ("_Calculate", "Solve Table with _Options...", Key.F3 | Key.ShiftMask, "Shift+F3", SolveSomeRuns),
             ("_Calculate", "_Min/Max...", Key.F4, "F4", () => MinMax(inTable: false)),
             ("_Calculate", "Min/Max Ta_ble...", Key.F5, "F5", () => MinMax(inTable: true)),
             ("_Calculate", "_Uncertainty Propagation...", Key.F6, "F6", () => Uncertainty(inTable: false)),
@@ -950,6 +953,31 @@ internal sealed partial class WorkbenchWindow : Window
         if (choice >= 0) run(tables[choice]);
     }
 
+    private TableRunOptions _tableRuns = new();
+
+    /// <summary>EES's Solve Table window: which runs, and how.</summary>
+    private void SolveSomeRuns()
+    {
+        if (_doc.ParametricTables.Count == 0) { MessageBox.Query("Solve Table", "This model has no Parametric Table.", "OK"); return; }
+        OnTable(table =>
+        {
+            Field first = Field.Typed("First run", "1"), last = Field.Typed("Last run", $"{table.Rows.Count}");
+            Field guesses = Field.Tick("Update guess values", _tableRuns.UpdateGuesses), stop = Field.Tick("Stop if an error occurs", _tableRuns.StopAtError), backwards = Field.Tick("Solve in reverse order", _tableRuns.Backwards);
+            Form($"Solve {table.Name}", "Solve", new[] { first, last, guesses, stop, backwards }, () =>
+            {
+                int a = Count(first.Text, "The first run", 1), b = Count(last.Text, "The last run", table.Rows.Count);
+                if (a > b || b > table.Rows.Count) throw new FormatException($"The runs go from 1 to {table.Rows.Count}.");
+                _tableRuns = new TableRunOptions(a, b, backwards.On, stop.On, guesses.On);
+                WithSession($"Solving {table.Name}", session => session.SolveTable(table, _tableRuns), result =>
+                {
+                    ShowTable(table.Name, result);
+                    Banner($"{table.Name}, runs {a} to {b}: {result.ConvergedRuns} of {b - a + 1} runs solved");
+                });
+                return true;
+            });
+        });
+    }
+
     private void SolveTable()
     {
         if (_doc.ParametricTables.Count > 0)
@@ -1027,13 +1055,38 @@ internal sealed partial class WorkbenchWindow : Window
 
     // ----- Search -----
 
-    private void Find() => Ask("Find", new[] { ("Text", _search) }, v => { _search = v[0]; FindNext(); });
+    private TextSearch _search = new("");
 
-    private void FindNext()
+    private void Find()
     {
-        if (_search.Length == 0) { Find(); return; }
-        if (_editor.FindNextText(_search, out _)) ShowEquations();
-        else Banner($"'{_search}' not found.");
+        Field text = Field.Typed("Find what", _search.What), match = Field.Tick("Match case", _search.MatchCase), word = Field.Tick("Whole names only", _search.WholeWord);
+        Form("Find", "Find Next", new[] { text, match, word }, () =>
+        {
+            _search = new TextSearch(text.Text, match.On, word.On);
+            if (text.Text.Length > 0) FindNext();
+            return true;
+        });
+    }
+
+    private void FindNext() => FindOne(false);
+
+    private void FindOne(bool backwards)
+    {
+        if (_search.What.Length == 0) { Find(); return; }
+        // Places in the text and on its lines: a found text is on one line.
+        string source = Source;
+        string[] lines = source.Split('\n');
+        int here = lines.Take(_editor.CurrentRow).Sum(l => l.Length + 1) + _editor.CurrentColumn;
+        int before = Math.Max(0, _editor.SelectedText?.ToString() is { Length: > 0 } chosen && _search.IsAt(source, here - chosen.Length, here) ? here - chosen.Length : here);
+        int at = _search.Around(source, Math.Min(before, source.Length), Math.Min(here, source.Length), backwards);
+        if (at < 0) { Banner($"'{_search.What}' not found."); return; }
+        int row = source.AsSpan(0, at).Count('\n'), column = at - (at == 0 ? 0 : source.LastIndexOf('\n', at - 1) + 1);
+        ShowEquations();
+        _editor.CursorPosition = new Point(column, row);
+        _editor.SelectionStartRow = row;
+        _editor.SelectionStartColumn = column;
+        _editor.CursorPosition = new Point(column + _search.What.Length, row);
+        Banner($"Line {row + 1}, {_search.Count(source)} in all");
     }
 
     private void GoToBookmark()
@@ -1057,14 +1110,19 @@ internal sealed partial class WorkbenchWindow : Window
         Application.Run(dialog);
     }
 
-    private void Replace() => Ask("Replace", new[] { ("Find", _search), ("Replace by", "") }, v =>
+    private void Replace()
     {
-        if (v[0].Length == 0) return;
-        _search = v[0];
-        int count = Source.Split(v[0], StringSplitOptions.None).Length - 1;
-        if (count > 0) _editor.Text = Source.Replace(v[0], v[1]);
-        Banner($"{count} replaced.");
-    });
+        Field text = Field.Typed("Find what", _search.What), with = Field.Typed("Replace with"), match = Field.Tick("Match case", _search.MatchCase), word = Field.Tick("Whole names only", _search.WholeWord);
+        Form("Replace", "Replace All", new[] { text, with, match, word }, () =>
+        {
+            if (text.Text.Length == 0) return true;
+            _search = new TextSearch(text.Text, match.On, word.On);
+            int count = _search.Count(Source);
+            if (count > 0) _editor.Text = _search.ReplaceAll(Source, with.Text);
+            Banner($"{count} replaced.");
+            return true;
+        });
+    }
 
     private void RenderUnitsReport(LseExecutionResult res)
     {

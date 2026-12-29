@@ -4,7 +4,7 @@ using LibreSolvE.Core.Plotting;
 namespace LibreSolvE.Core.Session;
 
 /// <summary>How a curve looks, in the numbers of EES.</summary>
-public sealed record CurveLook(int Line, int Symbol, int SymbolSize, int Color, bool Smooth, bool OnRightAxis, bool OnTopAxis, string Caption);
+public sealed record CurveLook(int Line, int Symbol, int SymbolSize, int Color, bool Smooth, bool OnRightAxis, bool OnTopAxis, string Caption, int SymbolEvery = 1);
 
 public enum PlotAxisName { X, Y, Right, Top }
 
@@ -63,7 +63,7 @@ public sealed partial class SessionPlot
     public CurveLook LookOf(int curve)
     {
         PlotSeries s = Data.Series[curve];
-        return new CurveLook(EesPlotContent.LineCode(s), EesPlotContent.SymbolCode(s), (int)Math.Round(s.MarkerSize), EesPlotContent.ColorCode(s.Color), s.Smooth, s.OnRightAxis && Data.Settings.RightAxis != null, s.OnTopAxis && Data.Settings.TopAxis != null, EntryOf(Data, curve)?.Text ?? s.Label);
+        return new CurveLook(EesPlotContent.LineCode(s), EesPlotContent.SymbolCode(s), (int)Math.Round(s.MarkerSize), EesPlotContent.ColorCode(s.Color), s.Smooth, s.OnRightAxis && Data.Settings.RightAxis != null, s.OnTopAxis && Data.Settings.TopAxis != null, EntryOf(Data, curve)?.Text ?? s.Label, s.MarkerEvery);
     }
 
     private static PlotText? EntryOf(PlotData data, int curve) => data.Texts.Find(t => t.Curve == curve + 1 && t.Axis == 0);
@@ -75,6 +75,7 @@ public sealed partial class SessionPlot
         if (look == old) return;
         if (look.Line is < 0 or > 8 || look.Symbol is < 0 or > 16 || look.Color is < 0 or > 15) throw new FormatException("There is no such line, symbol or colour.");
         if (look.SymbolSize is < 2 or > 40) throw new FormatException("The size of the symbols is 2 to 40.");
+        if (look.SymbolEvery is < 1 or > short.MaxValue) throw new FormatException("A symbol stands at every point (1) or at every so many points (2 or more).");
         Change(data =>
         {
             if (curve >= data.Series.Count) return;
@@ -82,6 +83,7 @@ public sealed partial class SessionPlot
             if (look.Line != old.Line) (s.LineStyle, s.LineWidth) = EesPlot.LineOf(look.Line);
             if (look.Symbol != old.Symbol) (s.MarkerStyle, s.MarkerFilled) = EesPlot.MarkerOf(look.Symbol);
             if (look.SymbolSize != old.SymbolSize) s.MarkerSize = look.SymbolSize;
+            s.MarkerEvery = look.SymbolEvery;
             if (look.Color != old.Color) s.Color = EesPlot.Colors[look.Color];
             s.Smooth = look.Smooth;
             if (look.OnRightAxis != old.OnRightAxis)
@@ -184,6 +186,9 @@ public sealed partial class SessionPlot
     {
         if (!axis.IsUsable && !axis.IsAutomatic) throw new FormatException($"{ModelFiles.Number(axis.Min)} to {ModelFiles.Number(axis.Max)} are no limits for {(axis.IsLog ? "a logarithmic" : "an")} axis.");
         if (AxisOf(which) == null) throw new InvalidOperationException("The plot does not have this axis.");
+        if (axis.Power is < -30 or > 30) throw new FormatException("The power of ten is -30 to 30.");
+        if (axis.Angle is < -90 or > 90) throw new FormatException("The slope of the numbers is -90 to 90 degrees.");
+        if (axis.MinorTicks is < 0 or > 20) throw new FormatException("There are 0 to 20 small ticks between two numbers.");
         if (numberSize is < 6 or > 40) throw new FormatException("The size of the numbers is 6 to 40.");
         string was = HeadingOf(which);
         Change(data =>

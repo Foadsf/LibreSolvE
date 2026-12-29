@@ -207,6 +207,23 @@ internal static class TableEdit
         MoveText(table, (r, c) => (r, c >= after ? c + 1 : c));
     }
 
+    public static void RenameColumn(LookupTable table, int column, string name, string unit)
+    {
+        string old = table.Columns[column];
+        name = name.Trim();
+        if (name.Length == 0) throw new FormatException("The column needs a name.");
+        if (Enumerable.Range(0, table.Columns.Count).Any(c => c != column && table.Columns[c].Equals(name, StringComparison.OrdinalIgnoreCase))) throw new FormatException($"Table '{table.Name}' already has a column '{name}'.");
+        if (name != old)
+        {
+            int colour = table.Look.ColumnColour(old);
+            table.Look.SetColumn(old, 0);
+            table.Columns[column] = name;
+            table.Look.SetColumn(name, colour);
+            if (table.Formats.Remove(old, out string? format)) table.Formats[name] = format;
+        }
+        SetUnit(table, column, unit.Trim().Trim('[', ']'));
+    }
+
     public static void DeleteColumn(LookupTable table, int column)
     {
         for (int r = 0; r < table.Rows.Count; r++) table.Rows[r] = Resized(table.Rows[r], table.Columns.Count).Where((_, c) => c != column).ToArray();

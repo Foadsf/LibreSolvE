@@ -195,7 +195,7 @@ internal sealed class EquationReader
                 char c = At(index), next = At(index + 1);
                 if (InName(c) || c is '\\' or '`' or '%') continue;
                 if (c is '|' or '&' && InName(next) || c == '.' && (char.IsAsciiLetter(next) || next == '_')) { index++; continue; }
-                if (c == '#') return index + 1;
+                if (c == '#') return next == '$' ? index + 2 : index + 1;
                 if (c != '$') return index;
                 for (index++; InName(At(index));) index++;
                 return index;

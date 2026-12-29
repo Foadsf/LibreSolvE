@@ -522,11 +522,11 @@ internal sealed partial class WorkbenchWindow
             Edit("Delete columns", () => { for (int c = c2; c >= c1; c--) table.DeleteColumn(c); });
         }
 
-        void Copy(bool headings)
+        void Copy(bool headings, bool exponents = false)
         {
             var (r1, c1, r2, c2) = grid.Chosen;
             if (table.RowCount == 0) return;
-            _tableClipboard.Text = table.Copy(r1, c1, r2, c2, headings);
+            _tableClipboard.Text = table.Copy(r1, c1, r2, c2, headings, exponents);
             Say($"Copied {r2 - r1 + 1} x {c2 - c1 + 1} cells");
         }
 
@@ -543,6 +543,18 @@ internal sealed partial class WorkbenchWindow
             {
                 actions.Add(("Sort increasing", () => Edit("Sort", () => table.Sort(grid.Column, false))));
                 actions.Add(("Sort decreasing", () => Edit("Sort", () => table.Sort(grid.Column, true))));
+                actions.Add(("Sort some rows, or this column only...", () =>
+                {
+                    var (r1, _, r2, _) = grid.Chosen;
+                    Field order = Field.Pick("Order", new[] { "Increasing", "Decreasing" }), what = Field.Pick("Apply to", new[] { "All columns", "This column only" });
+                    Field first = Field.Typed("First row", $"{(r2 > r1 ? r1 : 0) + 1}"), last = Field.Typed("Last row", $"{(r2 > r1 ? r2 : table.RowCount - 1) + 1}");
+                    Form($"Sort by {table.Heading(grid.Column).Name}", "Sort", new[] { order, what, first, last }, () =>
+                    {
+                        int a = Whole(first.Text, "The first row"), b = Whole(last.Text, "The last row");
+                        Edit("Sort", () => table.Sort(grid.Column, order.Index == 1, a - 1, b - 1, what.Index == 1));
+                        return true;
+                    });
+                }));
             }
             else actions.RemoveAt(0);
             if (grid.Column > 0) actions.Add(("Move column left", () => Edit("Move column", () => table.MoveColumn(grid.Column, grid.Column - 1))));
@@ -572,7 +584,28 @@ internal sealed partial class WorkbenchWindow
             actions.Add(("Select all                 Ctrl+A", () => grid.Handle(Key.CtrlMask | Key.A)));
             actions.Add(("Copy                       Ctrl+C", () => Copy(false)));
             actions.Add(("Copy with headings", () => Copy(true)));
+            actions.Add(("Copy (E-format), all digits", () => Copy(false, true)));
             actions.Add(("Paste                      Ctrl+V", Paste));
+            if (table.NamesColumns)
+            {
+                actions.Add(("Paste special, with column names...", () =>
+                {
+                    if (_tableClipboard.Text is not { Length: > 0 } text) { Say("The clipboard is empty."); return; }
+                    Field what = Field.Pick("Paste", new[] { "Data only", "Column names and data", "Column names, units and data" }, 1), separator = Field.Pick("Column separator", new[] { "Tab", "Tab or comma", "Tab or semicolon", "Spaces" });
+                    Field row = Field.Typed("First row", $"{grid.Row + 1}"), column = Field.Typed("First column", $"{grid.Column + 1}");
+                    Form("Paste Special", "Paste", new[] { what, separator, row, column }, () =>
+                    {
+                        int r = Whole(row.Text, "The first row"), c = Whole(column.Text, "The first column");
+                        Edit("Paste", () => table.PasteSpecial(r - 1, c - 1, text, (PastedHeadings)what.Index, separator.Index switch { 1 => ',', 2 => ';', 3 => ' ', _ => '\0' }));
+                        return true;
+                    });
+                }));
+                actions.Add(("Column name and units...", () =>
+                {
+                    int c = grid.Column;
+                    Ask("Column", new[] { ("Name", table.Heading(c).Name), ("Units", table.Heading(c).Unit) }, v => Edit("Column", () => table.Rename(c, v[0], v[1])));
+                }));
+            }
             if (Choose(table.Name, actions.Select(a => a.Name).ToList(), "OK") is int i) actions[i].Run();
         }
 

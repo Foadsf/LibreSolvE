@@ -1184,16 +1184,6 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private void UpdateFindCount()
-    {
-        string q = _findText ?? "";
-        if (string.IsNullOrEmpty(q)) { FindCountText = ""; return; }
-        string src = EquationsVM.EquationText ?? "";
-        int count = 0, idx = 0;
-        while ((idx = src.IndexOf(q, idx, StringComparison.OrdinalIgnoreCase)) >= 0) { count++; idx += q.Length; }
-        FindCountText = count == 0 ? "0 matches" : $"{count} match(es)";
-    }
-
     private bool _equationsProtected;
     /// <summary>No typing in the equations until this is switched off again, as Protected in EES. It is not kept in the file.</summary>
     public bool EquationsProtected { get => _equationsProtected; set => SetProperty(ref _equationsProtected, value); }
@@ -1206,23 +1196,6 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (EquationsProtected) StatusText = "The equations are protected. A right click on them switches that off.";
         return !EquationsProtected;
-    }
-
-    private void ExecuteReplaceAll()
-    {
-        if (!MayEditEquations()) return;
-        string q = _findText ?? "";
-        if (string.IsNullOrEmpty(q)) return;
-        string src = EquationsVM.EquationText ?? "";
-        string updated = System.Text.RegularExpressions.Regex.Replace(
-            src, System.Text.RegularExpressions.Regex.Escape(q), _replaceText ?? "",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (updated != src)
-        {
-            EquationsVM.EquationText = updated;
-            UpdateFindCount();
-            StatusText = $"Replaced all occurrences of '{q}'.";
-        }
     }
 
     private void RefreshLookupTableList()
@@ -1339,7 +1312,7 @@ public partial class MainWindowViewModel : ViewModelBase
             _allFunctionRefs.Add(new FunctionRefItem(p, "Thermo Property", $"{p}(Water, T=100, P=101.325)"));
         foreach (var sl in new[] { "rho_", "cp_", "k_", "mu_", "alpha_", "beta_", "Pr_", "v_", "h_", "s_" })
             _allFunctionRefs.Add(new FunctionRefItem(sl, "Solid/Liquid Prop", $"{sl}('Copper', 25 [C])"));
-        foreach (var c in VariableStore.GetAllBuiltInConstants())
+        foreach (var c in VariableStore.AllConstants())
             _allFunctionRefs.Add(new FunctionRefItem(c.Name, $"Constant ({c.SiUnit})", $"{c.Name}  {{ {c.SiValue:G6} {c.SiUnit} | {c.EngValue:G6} {c.EngUnit} - {c.Description} }}"));
         foreach (var cat in ThermophysicalProperties.FluidCatalog)
             foreach (var fl in cat.Value)
@@ -1388,11 +1361,7 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>The constants of EES and LibreSolvE, with their values in the units of the model.</summary>
-    public string ConstantsText()
-    {
-        bool si = (_lastResult?.UnitSystem ?? BuildCustomUnitSystem())?.IsSI ?? true;
-        return VariableStore.ListConstants(si);
-    }
+    public bool IsSI => (_lastResult?.UnitSystem ?? BuildCustomUnitSystem())?.IsSI ?? true;
 
     private void LoadDocument(EesDocument doc, string path, bool solve = true)
     {

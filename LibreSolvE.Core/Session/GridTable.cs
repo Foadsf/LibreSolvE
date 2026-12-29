@@ -21,6 +21,9 @@ public sealed record CellStatistics(int Count, double Sum, double Average, doubl
     }
 }
 
+/// <summary>What the first rows of a pasted text are.</summary>
+public enum PastedHeadings { None, Names, NamesAndUnits }
+
 /// <summary>
 /// A table that a user edits cell by cell: a Parametric table, a Lookup table or the values of an array. Rows and columns count from 0.
 /// </summary>
@@ -89,12 +92,14 @@ public abstract class GridTable
     }
 
     /// <summary>Cells as text with tabs between them, as spreadsheets take it.</summary>
-    public string Copy(int row, int column, int lastRow, int lastColumn, bool headings = false)
+    /// <param name="exponents">Writes numbers with 14 digits and an exponent, as EES's Copy (E-format).</param>
+    public string Copy(int row, int column, int lastRow, int lastColumn, bool headings = false, bool exponents = false)
     {
+        string Cell(int r, int c) => exponents && this[r, c] is { Text: null, Number: var x } && double.IsFinite(x) ? x.ToString("0.0000000000000E+00", CultureInfo.InvariantCulture) : EditText(r, c);
         var lines = new List<string>();
         var columns = Enumerable.Range(column, Math.Max(0, Math.Min(lastColumn, ColumnCount - 1) - column + 1)).ToList();
         if (headings) lines.Add(string.Join('\t', columns.Select(c => Heading(c) is var (name, unit) && unit.Length > 0 ? $"{name} [{unit}]" : Heading(c).Name)));
-        for (int r = row; r <= Math.Min(lastRow, RowCount - 1); r++) lines.Add(string.Join('\t', columns.Select(c => EditText(r, c))));
+        for (int r = row; r <= Math.Min(lastRow, RowCount - 1); r++) lines.Add(string.Join('\t', columns.Select(c => Cell(r, c))));
         return string.Join("\r\n", lines) + "\r\n";
     }
 
@@ -110,6 +115,49 @@ public abstract class GridTable
         for (int r = 0; r < lines.Count; r++)
             for (int c = 0; c < lines[r].Length; c++) Enter(row + r, column + c, lines[r][c]);
     }
+
+    /// <summary>EES's Paste Special for Lookup tables: text from another program, with the names and units of the columns in it. The table gets the rows and columns it needs.</summary>
+    /// <param name="separator">What stands between the cells besides a tab; '\0' for the tab alone, ' ' for any number of spaces.</param>
+    public void PasteSpecial(int row, int column, string text, PastedHeadings headings, char separator = '\0')
+    {
+        if (this is not LookupGrid) throw new FormatException("Only a Lookup table takes the names of its columns with the numbers.");
+        if (row < 0 || column < 0 || column > ColumnCount) throw new FormatException("The first row and column are 1 or more, and there is no gap between the columns.");
+        string[] Cells(string line) => separator == ' ' ? line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
+            : separator == '\0' ? line.Split('\t') : line.Split('\t', separator);
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').TrimEnd('\n').Split('\n').Select(Cells).ToList();
+        int above = headings switch { PastedHeadings.None => 0, PastedHeadings.Names => 1, _ => 2 }, width = lines.Max(l => l.Length);
+        if (lines.Count <= above) throw new FormatException("There are no rows of numbers below the names.");
+        if (width == 0) throw new FormatException("There is nothing to paste.");
+        var taken = Enumerable.Range(0, ColumnCount).Where(c => c < column || c >= column + width).Select(c => Heading(c).Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = new List<(string Name, string Unit)>();
+        for (int c = 0; c < width; c++)
+        {
+            string name = above > 0 && c < lines[0].Length ? lines[0][c].Trim().Trim('"') : "", unit = above > 1 && c < lines[1].Length ? lines[1][c].Trim().Trim('"', '[', ']') : "";
+            // LibreSolvE copies headings as T [C].
+            if (above == 1 && System.Text.RegularExpressions.Regex.Match(name, @"^(.+?)\s*\[([^\[\]]*)\]$") is { Success: true } both && both.Groups[2].Value.Any(char.IsLetter)) (name, unit) = (both.Groups[1].Value, both.Groups[2].Value);
+            if (name.Length > 0 && !taken.Add(name)) throw new FormatException($"Two columns would have the name '{name}'.");
+            names.Add((name, unit));
+        }
+        for (int c = ColumnCount; c < column + width; c++)
+        {
+            string free = names[c - column].Name;
+            for (int n = c + 1; free.Length == 0; n++) if (!taken.Contains($"Column{n}")) taken.Add(free = $"Column{n}");
+            InsertColumn(c, free, names[c - column].Unit);
+        }
+        // Names that change places, such as x and y, would be there twice on the way.
+        var changed = Enumerable.Range(0, width).Where(c => names[c].Name.Length > 0 && names[c].Name != Heading(column + c).Name).ToList();
+        foreach (int c in changed) Rename(column + c, $"~{c}~", Heading(column + c).Unit);
+        foreach (int c in changed) Rename(column + c, names[c].Name, Heading(column + c).Unit);
+        if (above > 0) for (int c = 0; c < width; c++) if (names[c].Unit.Length > 0) Rename(column + c, Heading(column + c).Name, names[c].Unit);
+        Paste(row, column, string.Join("\n", lines.Skip(above).Select(l => string.Join('\t', l.Select(cell => cell.Trim())))));
+    }
+
+    /// <summary>Whether the user names the columns.</summary>
+    public virtual bool NamesColumns => false;
+
+    /// <summary>Gives a column another name and units. Its format and colour stay.</summary>
+    /// <exception cref="FormatException">The table has a column of that name.</exception>
+    public virtual void Rename(int column, string name, string unit) => throw new FormatException("The columns of this table keep their names.");
 
     /// <summary>What EES's Format Table window tells of a column, for any cells: how many numbers they have, their sum, average, standard deviation, least and greatest.</summary>
     /// <returns>Null when the cells have no number.</returns>
@@ -192,13 +240,24 @@ public abstract class GridTable
     }
 
     /// <summary>Puts the rows in the order of a column; rows without a value in it go to the end.</summary>
-    public void Sort(int column, bool descending)
+    /// <param name="last">The last row that takes part; the rows outside the range stay where they are.</param>
+    /// <param name="onlyThis">Moves the cells of this column alone, away from the rest of their rows.</param>
+    public void Sort(int column, bool descending, int first = 0, int last = int.MaxValue, bool onlyThis = false)
     {
+        last = Math.Min(last, RowCount - 1);
+        if (first < 0 || last < first) throw new FormatException("The first row must be 1 or more and not after the last row.");
         // A text such as 300 [K] counts as the number it begins with; numbers come before other texts.
-        var keys = Enumerable.Range(0, RowCount).Select(r => (Row: r, Cell: this[r, column])).ToList();
+        var keys = Enumerable.Range(first, last - first + 1).Select(r => (Row: r, Cell: this[r, column])).ToList();
         var full = keys.Where(k => !k.Cell.IsEmpty).Select(k => (k.Row, Number: k.Cell.Text == null ? k.Cell.Number : Evaluation.VariableDirective.NumberIn(k.Cell.Text.Trim()), Text: k.Cell.Text ?? ""));
         var by = Comparer<(int Row, double? Number, string Text)>.Create((a, b) => a.Number is { } x && b.Number is { } y ? x.CompareTo(y) : a.Number != null ? -1 : b.Number != null ? 1 : string.Compare(a.Text, b.Text, StringComparison.OrdinalIgnoreCase));
-        Reorder((descending ? full.OrderByDescending(k => k, by) : full.OrderBy(k => k, by)).Select(k => k.Row).Concat(keys.Where(k => k.Cell.IsEmpty).Select(k => k.Row)).ToList());
+        var order = (descending ? full.OrderByDescending(k => k, by) : full.OrderBy(k => k, by)).Select(k => k.Row).Concat(keys.Where(k => k.Cell.IsEmpty).Select(k => k.Row)).ToList();
+        if (onlyThis)
+        {
+            var cells = order.Select(r => (Cell: this[r, column], Entered: IsEntered(r, column))).ToList();
+            for (int i = 0; i < cells.Count; i++) Put(first + i, column, cells[i].Cell, cells[i].Entered);
+            return;
+        }
+        Reorder(Enumerable.Range(0, first).Concat(order).Concat(Enumerable.Range(last + 1, RowCount - 1 - last)).ToList());
     }
 
     /// <summary>Puts the rows in the order that is given by their old numbers.</summary>
@@ -320,6 +379,8 @@ public sealed class LookupGrid : GridTable
     public override void InsertColumn(int at, string name, string unit = "") => TableEdit.InsertColumn(_table, at, name.Trim() is { Length: > 0 } n ? n : throw new FormatException("The column needs a name."), unit.Trim());
     public override void DeleteColumn(int column) => TableEdit.DeleteColumn(_table, column);
     protected override void Order(int[] order) => TableEdit.OrderColumns(_table, order);
+    public override bool NamesColumns => true;
+    public override void Rename(int column, string name, string unit) => TableEdit.RenameColumn(_table, column, name, unit);
 
     public static LookupTable New(LookupTableStore tables, string name, int columns, int rows)
     {

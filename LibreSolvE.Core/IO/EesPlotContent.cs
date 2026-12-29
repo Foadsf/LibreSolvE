@@ -56,6 +56,13 @@ internal static class EesPlotContent
             Put16(plot.Window, 4, frame.Right); Put16(plot.Window, 6, frame.Bottom);
         }
         if (was == null || was.Settings.NumberSize != now.Settings.NumberSize) Put16(plot.Window, 0x2E, now.Settings.NumberSize);
+        var looks = new Func<PlotSettings, PlotAxis?>[] { s => s.XAxis, s => s.YAxis, s => s.RightAxis, s => s.TopAxis };
+        for (int i = 0; i < looks.Length; i++)
+        {
+            PlotAxis? axis = looks[i](now.Settings), before = was == null ? null : looks[i](was.Settings);
+            if (axis != null && axis.Power != (before?.Power ?? 0)) Put16(plot.Window, 0x18F + 2 * i, axis.Power);
+            if (axis != null && axis.Angle != (before?.Angle ?? 0)) Put16(plot.Window, 0x197 + 2 * i, axis.Angle);
+        }
         string title = name.Length > 0 ? name : now.Settings.Title;
         if (was == null ? title.Length > 0 : title != stored!.Title && !(stored.Title.Length == 0 && name.StartsWith("Plot ", StringComparison.Ordinal))) EesBinaryCodec.WriteShortString(title, plot.Window, 0x1BF, 255);
 
@@ -178,6 +185,7 @@ internal static class EesPlotContent
         if (was == null || was.LineStyle != now.LineStyle || was.LineWidth != now.LineWidth) r[0xA9] = (byte)(now.Curve?.Line ?? LineCode(now));
         if (was == null || was.MarkerStyle != now.MarkerStyle || was.MarkerFilled != now.MarkerFilled) r[0xAB] = (byte)(now.Curve?.Symbol ?? SymbolCode(now));
         if (was == null || was.MarkerSize != now.MarkerSize) r[0xA5] = (byte)Math.Clamp(now.MarkerSize, 2, 40);
+        if (was != null ? was.MarkerEvery != now.MarkerEvery : now.MarkerEvery > 1) Put16(r, 0xA7, now.MarkerEvery);
         if (was == null || was.Color != now.Color) r[0xAD] = (byte)ColorCode(now.Color);
         if (was == null || was.Smooth != now.Smooth) r[0xAF] = (byte)(now.Smooth ? 1 : 0);
         if (was == null || was.BarOffset != now.BarOffset) Put16(r, 0xBE, (int)now.BarOffset);
@@ -259,7 +267,9 @@ internal static class EesPlotContent
         if (axis.Grid != was?.Grid) r[isX ? 0x0E : 0x0F] = (byte)(axis.Grid ? 1 : 0);
         if (axis.Decimals != was?.Decimals) r[isX ? 0x9B : 0x9D] = (byte)Math.Clamp(axis.Decimals, 0, 12);
         if (axis.Format != was?.Format) r[isX ? 0x9F : 0xA0] = axis.Format switch { PlotNumberFormat.Scientific => 0, PlotNumberFormat.Fixed => 1, PlotNumberFormat.Hidden => 2, PlotNumberFormat.Engineering => 5, PlotNumberFormat.Time => 6, PlotNumberFormat.Significant => 7, PlotNumberFormat.Date => 8, _ => 3 };
-        if (axis.MinorTicks != was?.MinorTicks) r[isX ? 0xA1 : 0xA3] = (byte)Math.Clamp(axis.MinorTicks, 0, 20);
+        if (axis.MinorTicks != was?.MinorTicks || axis.MinorGrid != was.MinorGrid) Put16(r, isX ? 0xA1 : 0xA3, Math.Clamp(axis.MinorTicks, 0, 20) * (axis is { Grid: true, MinorGrid: true } ? -1 : 1));
+        // On a polar plot this place says where the angles begin and which way they go.
+        if (!isPolar && axis.ZeroLine != (was?.ZeroLine ?? false)) Put16(r, isX ? 0xB0 : 0xB2, axis.ZeroLine ? 1 : 0);
     }
 
     internal static int LineCode(PlotSeries s) => (s.LineStyle, s.LineWidth >= 2) switch

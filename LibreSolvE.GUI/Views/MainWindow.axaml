@@ -72,6 +72,7 @@
                     <MenuItem Header="Cu_t" InputGesture="Ctrl+X" Click="OnEditMenu" Tag="Cut" />
                     <MenuItem Header="C_opy" InputGesture="Ctrl+C" Click="OnEditMenu" Tag="Copy" />
                     <MenuItem Header="_Paste" InputGesture="Ctrl+V" Click="OnEditMenu" Tag="Paste" />
+                    <MenuItem Header="Paste _Special..." Click="OnEditMenu" Tag="PasteSpecial" ToolTip.Tip="A Lookup table with the names and units of its columns" />
                     <MenuItem Header="_Delete" InputGesture="Delete" Click="OnEditMenu" Tag="Delete" />
                     <MenuItem Header="Select _All" InputGesture="Ctrl+A" Click="OnEditMenu" Tag="SelectAll" />
                     <Separator />
@@ -84,6 +85,7 @@
                 <MenuItem Header="_Search" SubmenuOpened="OnSearchMenuOpened">
                     <MenuItem Header="_Find..." InputGesture="Ctrl+F" Click="OnFindMenu" />
                     <MenuItem Header="Find _Next" InputGesture="F12" Click="OnFindNext" />
+                    <MenuItem Header="Find _Previous" InputGesture="Shift+F12" Click="OnFindPrevious" />
                     <MenuItem Header="_Replace..." InputGesture="Ctrl+R" Click="OnFindMenu" />
                     <Separator />
                     <MenuItem x:Name="BookmarksMenu" Header="_Bookmarks" />
@@ -110,6 +112,7 @@
                     <MenuItem Header="Check/_Format" InputGesture="Ctrl+K" Command="{Binding CheckEquationsCommand}" />
                     <MenuItem Header="_Solve" InputGesture="F2" Command="{Binding RunCommand}" />
                     <MenuItem Header="Solve _Table" InputGesture="F3" Command="{Binding SolveTableCommand}" />
+                    <MenuItem Header="Solve Table _with Options..." InputGesture="Shift+F3" Command="{Binding SolveSomeRunsCommand}" />
                     <MenuItem Header="_Min/Max" InputGesture="F4" Command="{Binding MinMaxCommand}" />
                     <MenuItem Header="Min/Max Ta_ble" InputGesture="F5" Command="{Binding MinMaxTableCommand}" />
                     <MenuItem Header="_Uncertainty Propagation" InputGesture="F6" Command="{Binding UncertaintyCommand}" />
@@ -547,14 +550,22 @@
                                 CornerRadius="7"
                                 Padding="8,5"
                                 Margin="0,0,0,8">
-                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBox x:Name="FindBox" Text="{Binding FindText}" Watermark="Find..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
-                                <TextBox x:Name="ReplaceBox" Text="{Binding ReplaceText}" Watermark="Replace with..." Width="135" FontSize="11.5" Padding="6,3" Margin="0,0,6,0" />
-                                <Button Classes="subtle" Content="Next" Click="OnFindNext" ToolTip.Tip="F12" Padding="8,3" FontSize="11" Margin="0,0,6,0" />
-                                <Button Classes="subtle" Content="Replace All" Command="{Binding ReplaceAllCommand}" Padding="8,3" FontSize="11" Margin="0,0,8,0" />
-                                <TextBlock Text="{Binding FindCountText}" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <Button Classes="ghost" Content="✕" Command="{Binding ToggleFindBarCommand}" Padding="6,2" FontSize="11" />
-                            </WrapPanel>
+                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,6,Auto">
+                                <TextBox x:Name="FindBox" Text="{Binding FindText}" Watermark="Find..." FontSize="11.5" Padding="6,3" Margin="0,0,8,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                                    <ToggleButton Classes="quiet" Content="Aa" IsChecked="{Binding FindMatchCase}" ToolTip.Tip="Match case" AutomationProperties.Name="Match case" />
+                                    <ToggleButton Classes="quiet" Content="Word" IsChecked="{Binding FindWholeWord}" ToolTip.Tip="Whole names only: T is not found in T_1" AutomationProperties.Name="Match whole word only" />
+                                    <Button Classes="subtle" Content="↑" Click="OnFindPrevious" ToolTip.Tip="Previous (Shift+F12)" AutomationProperties.Name="Find Previous" Padding="8,3" FontSize="11" />
+                                    <Button Classes="subtle" Content="↓" Click="OnFindNext" ToolTip.Tip="Next (F12)" AutomationProperties.Name="Find Next" Padding="8,3" FontSize="11" />
+                                    <Button Classes="ghost" Content="✕" Command="{Binding ToggleFindBarCommand}" ToolTip.Tip="Close" AutomationProperties.Name="Close the find bar" Padding="6,2" FontSize="11" />
+                                </StackPanel>
+                                <TextBox Grid.Row="2" x:Name="ReplaceBox" Text="{Binding ReplaceText}" Watermark="Replace with..." FontSize="11.5" Padding="6,3" Margin="0,0,8,0" />
+                                <DockPanel Grid.Row="2" Grid.Column="1">
+                                    <Button Classes="subtle" Content="Replace" Click="OnReplaceNext" ToolTip.Tip="Replaces the one that is selected and goes to the next" Padding="8,3" FontSize="11" Margin="0,0,4,0" />
+                                    <Button Classes="subtle" Content="All" Command="{Binding ReplaceAllCommand}" ToolTip.Tip="Replace All" AutomationProperties.Name="Replace All" Padding="8,3" FontSize="11" Margin="0,0,8,0" />
+                                    <TextBlock Text="{Binding FindCountText}" FontSize="11" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                                </DockPanel>
+                            </Grid>
                         </Border>
 
                         <Border CornerRadius="8"
@@ -648,7 +659,7 @@
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
-                                            <ToggleButton Content="{Binding SolutionVM.KeysLabel}" IsChecked="{Binding SolutionVM.KeysOnly}" IsVisible="{Binding SolutionVM.HasKeys}" FontSize="11.5" Padding="9,4" CornerRadius="7"
+                                            <ToggleButton Classes="quiet" Content="{Binding SolutionVM.KeysLabel}" IsChecked="{Binding SolutionVM.KeysOnly}" IsVisible="{Binding SolutionVM.HasKeys}" FontSize="11.5" Padding="9,4" CornerRadius="7"
                                                           ToolTip.Tip="Only the key variables, with their comments. A right click on a variable makes it one." />
                                             <Button Classes="subtle" Content="Copy CSV" Command="{Binding CopySolutionCsvCommand}" />
                                             <ComboBox
@@ -881,6 +892,7 @@
                                             <Button Classes="subtle" Content="New Table..." Click="OnTables" Tag="NewParametric" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                             <Button Classes="subtle" Content="Alter Values..." Click="OnTables" Tag="AlterValues" IsVisible="{Binding IsStoredTable}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                             <Button Classes="accent" Content="Solve Table" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
+                                            <Button Classes="subtle" Content="Options..." ToolTip.Tip="Which runs to solve, and how (Shift+F3)" AutomationProperties.Name="Solve Table with options" Command="{Binding SolveSomeRunsCommand}" IsVisible="{Binding IsStoredTable}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                             <Button Classes="subtle" Content="Export CSV..." Command="{Binding ExportSweepCsvCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                         </WrapPanel>
                                     </Border>
@@ -1161,7 +1173,8 @@
                                             <CheckBox Content="Maximize" IsChecked="{Binding OptMaximize}" VerticalAlignment="Bottom" Margin="0,0,10,10" />
                                             <CheckBox Content="For each run of" IsVisible="{Binding HasParametricTables}" IsChecked="{Binding ForEachRun}" VerticalAlignment="Bottom" Margin="0,0,6,10" />
                                             <ComboBox IsVisible="{Binding HasParametricTables}" IsEnabled="{Binding ForEachRun}" ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="150" VerticalAlignment="Bottom" Margin="0,0,10,6" />
-                                            <Button Classes="accent" Content="Optimize" Command="{Binding RunOptimizeCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                                            <Button Classes="accent" Content="Optimize" Command="{Binding RunOptimizeCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
+                                            <Button Classes="subtle" Content="Options..." ToolTip.Tip="Function calls, tolerance and the genetic method" AutomationProperties.Name="Min/Max options" Command="{Binding OptOptionsCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                         </WrapPanel>
                                     </Border>
                                     <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"

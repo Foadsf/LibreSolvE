@@ -286,9 +286,9 @@ internal sealed partial class WorkbenchWindow
         CurveLook? look = curve >= 0 ? plot.LookOf(curve) : null;
         Field title = Field.Typed("Title", settings.Title), size = Field.Typed("Width and height in pixels", $"{plot.Size.Width} {plot.Size.Height}"), legend = Field.Tick("Legend", plot.HasLegend);
         var fields = new List<Field> { title, size };
-        Field caption = Field.Typed("Legend text", look?.Caption ?? ""), line = Field.Pick("Line", SessionPlot.LineNames, look?.Line ?? 0), symbol = Field.Pick("Symbol", SessionPlot.SymbolNames, look?.Symbol ?? 0), points = Field.Typed("Symbol size", $"{look?.SymbolSize ?? 8}"), color = Field.Pick("Color", SessionPlot.Colors, look?.Color ?? 0);
+        Field caption = Field.Typed("Legend text", look?.Caption ?? ""), line = Field.Pick("Line", SessionPlot.LineNames, look?.Line ?? 0), symbol = Field.Pick("Symbol", SessionPlot.SymbolNames, look?.Symbol ?? 0), points = Field.Typed("Symbol size", $"{look?.SymbolSize ?? 8}"), every = Field.Typed("A symbol every ... points", $"{look?.SymbolEvery ?? 1}"), color = Field.Pick("Color", SessionPlot.Colors, look?.Color ?? 0);
         Field spline = Field.Tick("Spline fit", look?.Smooth == true), right = Field.Tick("Right Y axis", look?.OnRightAxis == true), top = Field.Tick("Top X axis", look?.OnTopAxis == true);
-        if (look != null) fields.AddRange(new[] { caption, line, symbol, points, color, spline, right, top });
+        if (look != null) fields.AddRange(new[] { caption, line, symbol, points, every, color, spline, right, top });
         fields.Add(legend);
         bool inRadians = settings.XAxis is { IsUsable: true } a && Math.Abs(a.Max) <= 7;
         Field clockwise = Field.Tick("Clockwise", settings.Clockwise), zeroTop = Field.Tick("0 at the top", settings.ZeroAtTop), radians = Field.Tick("Radians", inRadians);
@@ -298,7 +298,7 @@ internal sealed partial class WorkbenchWindow
             var both = size.Text.Split(new[] { ' ', 'x', ',' }, StringSplitOptions.RemoveEmptyEntries);
             if (both.Length != 2) throw new FormatException("Give the width and the height: 600 400.");
             int width = Count(both[0], "The width", 1), height = Count(both[1], "The height", 1);
-            if (look != null) plot.ModifyCurve(curve, new CurveLook(line.Index, symbol.Index, Count(points.Text, "The size", 8), color.Index, spline.On, right.On, top.On, caption.Text));
+            if (look != null) plot.ModifyCurve(curve, new CurveLook(line.Index, symbol.Index, Count(points.Text, "The size", 8), color.Index, spline.On, right.On, top.On, caption.Text, Count(every.Text, "The number of points", 1)));
             if ((width, height) != plot.Size) plot.Resize(width, height);
             if (title.Text != settings.Title) plot.SetTitle(title.Text);
             if (legend.On != plot.HasLegend) plot.ShowLegend(legend.On);
@@ -317,11 +317,13 @@ internal sealed partial class WorkbenchWindow
         PlotAxis axis = plot.AxisOf(there[at].Axis)!;
         Field heading = Field.Typed("Name", plot.HeadingOf(there[at].Axis)), from = Field.Typed("Minimum (empty: automatic)", Short(axis.Min)), to = Field.Typed("Maximum (empty: automatic)", Short(axis.Max)), every = Field.Typed("Interval (empty: automatic)", axis.Step == 0 ? "" : Short(Math.Abs(axis.Step)));
         Field format = Field.Pick("Numbers", PlotAxis.Formats.Select(f => f.Name), axis.FormatIndex), decimals = Field.Typed("Decimals", $"{axis.Decimals}"), numbers = Field.Typed("Size of the numbers", $"{plot.Data.Settings.NumberSize}");
-        Field log = Field.Tick("Logarithmic", axis.IsLog), grid = Field.Tick("Grid lines", axis.Grid);
-        Form($"{there[at].Name} Axis of {plot.Name}", "OK", new[] { heading, from, to, every, format, decimals, numbers, log, grid }, () =>
+        Field log = Field.Tick("Logarithmic", axis.IsLog), grid = Field.Tick("Grid lines", axis.Grid), fine = Field.Tick("Also at the small ticks", axis.MinorGrid), zero = Field.Tick("Zero line", axis.ZeroLine);
+        Field ticks = Field.Typed("Small ticks between numbers", $"{axis.MinorTicks}"), power = Field.Typed("Numbers divided by 10^", $"{axis.Power}"), slope = Field.Typed("Slope of the numbers, degrees", $"{axis.Angle}");
+        static int Signed(Field f) => f.Text.Trim().Length == 0 ? 0 : int.TryParse(f.Text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n) ? n : throw new FormatException($"{f.Label} is a whole number.");
+        Form($"{there[at].Name} Axis of {plot.Name}", "OK", new[] { heading, from, to, every, format, decimals, numbers, ticks, power, slope, log, grid, fine, zero }, () =>
         {
             int digits = decimals.Text == "0" ? 0 : Count(decimals.Text, "The number of decimals", 2);
-            plot.SetAxis(there[at].Axis, session.AxisOf(from.Text, to.Text, every.Text, log.On, grid.On, PlotAxis.Formats[format.Index].Format, PlotAxis.Formats[format.Index].Digits ?? digits), heading.Text, Count(numbers.Text, "The size of the numbers", 13));
+            plot.SetAxis(there[at].Axis, session.AxisOf(from.Text, to.Text, every.Text, log.On, grid.On, PlotAxis.Formats[format.Index].Format, PlotAxis.Formats[format.Index].Digits ?? digits) with { MinorTicks = Signed(ticks), Power = Signed(power), Angle = Signed(slope), MinorGrid = fine.On, ZeroLine = zero.On }, heading.Text, Count(numbers.Text, "The size of the numbers", 13));
             return PlotsChanged(session);
         });
     });

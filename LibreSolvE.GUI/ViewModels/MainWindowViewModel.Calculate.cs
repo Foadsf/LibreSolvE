@@ -246,7 +246,7 @@ public partial class MainWindowViewModel
                     return (name, Limit(row?.LowerShown), Limit(row?.UpperShown));
                 }).ToList();
             if (OptObjective.Trim().Length == 0 || decision.Length == 0) throw new FormatException("Name the variable to optimize and the variable to vary.");
-            spec = new OptimizationSpec(OptObjective.Trim(), bounds, OptMaximize, GetSelectedOptAlgo(), SensitivityPercent: OptSensitivity.Trim().Length == 0 ? 0 : Parse(OptSensitivity.Trim().TrimEnd('%'), "Sensitivity"));
+            spec = new OptimizationSpec(OptObjective.Trim(), bounds, OptMaximize, GetSelectedOptAlgo(), SensitivityPercent: OptSensitivity.Trim().Length == 0 ? 0 : Parse(OptSensitivity.Trim().TrimEnd('%'), "Sensitivity"), Tolerance: _optLimits.Tolerance, GeneticPopulation: _optLimits.GeneticPopulation, GeneticGenerations: _optLimits.GeneticGenerations, GeneticMutationRate: _optLimits.GeneticMutationRate, MaxCalls: _optLimits.MaxCalls);
             if (spec.SensitivityPercent is < 0 or > 100) throw new FormatException("The sensitivity is a part of the range from 0 to 100 percent.");
         }
         catch (FormatException ex) { ErrorBanner = ex.Message; return; }

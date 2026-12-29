@@ -118,8 +118,8 @@ DIRECTIVE : '$' [a-zA-Z] [a-zA-Z0-9_]* (~[\r\n])* ;
 // --- Identifiers ---
 // Standard EES variable names: start with letter, followed by letters, digits,
 // underscores, backslash (`dy\dx`), prime ticks (`w``), bar-superscript (`g|o`),
-// dot-property (`Flywheel.angle`), percent (`Excess%`), inline ampersand (`h&g`), and optional trailing '$' or '#'.
-ID : [a-zA-Z] ( [a-zA-Z0-9_\\`%] | '|' [a-zA-Z0-9_] | '.' [a-zA-Z_] | '&' [a-zA-Z0-9_] )* ('$' [a-zA-Z0-9_]* | '#')? ;   // Lookup$Row
+// dot-property (`Flywheel.angle`), percent (`Excess%`), inline ampersand (`h&g`), and optional trailing '$', '#' or '#$'.
+ID : [a-zA-Z] ( [a-zA-Z0-9_\\`%] | '|' [a-zA-Z0-9_] | '.' [a-zA-Z_] | '&' [a-zA-Z0-9_] )* ('$' [a-zA-Z0-9_]* | '#' '$'?)? ;   // Lookup$Row
 
 // --- Comments (EES-manual.pdf Ch. 1 Rule 3: ONLY { } and " ") ---
 // Brace comments support arbitrary nesting: { outer { inner } }.

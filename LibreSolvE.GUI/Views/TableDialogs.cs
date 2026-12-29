@@ -93,6 +93,89 @@ public static class SmallDialog
     }
 }
 
+/// <summary>The small windows that belong to a table: which runs to solve, what to sort, and how to paste.</summary>
+public static class TableDialogs
+{
+    private static ComboBox Choice(int chosen, params string[] items) => new() { ItemsSource = items, SelectedIndex = chosen, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private static StackPanel Side(params Control[] items) { var p = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 }; p.Children.AddRange(items); return p; }
+    private static TextBlock Word(string text) => new() { Text = text, VerticalAlignment = VerticalAlignment.Center };
+    private static TextBox Box(string name, string text) { var box = new TextBox { Text = text, Width = 80 }; AutomationProperties.SetName(box, name); return box; }
+    private static int Whole(TextBox box, string what, int most) => int.TryParse(box.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= 1 && n <= most ? n : throw new FormatException($"{what} is a whole number from 1 to {most}.");
+
+    /// <summary>EES's Solve Table window.</summary>
+    /// <param name="tables">The tables with the numbers of their runs.</param>
+    /// <param name="solve">Gets the tables to solve and how.</param>
+    public static Window SolveTable(IReadOnlyList<(string Name, int Runs)> tables, int chosen, Core.Analysis.TableRunOptions before, Action<IReadOnlyList<string>, Core.Analysis.TableRunOptions> solve)
+    {
+        var table = Choice(chosen, tables.Select(t => t.Name).Concat(tables.Count > 1 ? new[] { "All Parametric Tables" } : Array.Empty<string>()).ToArray());
+        TextBox first = Box("First run", "1"), last = Box("Last run", "");
+        CheckBox guesses = new() { Content = "Update guess values", IsChecked = before.UpdateGuesses }, stop = new() { Content = "Stop if an error occurs", IsChecked = before.StopAtError }, backwards = new() { Content = "Solve in reverse order", IsChecked = before.Backwards };
+        ToolTip.SetTip(guesses, "Each run starts from the solution of the run before it");
+        bool All() => table.SelectedIndex >= tables.Count;
+        void Show()
+        {
+            first.IsEnabled = last.IsEnabled = !All();
+            int runs = All() ? tables.Max(t => t.Runs) : tables[table.SelectedIndex].Runs;
+            bool again = !All() && table.SelectedIndex == chosen && before.LastRow <= runs;
+            (first.Text, last.Text) = again ? ($"{before.FirstRow}", $"{before.LastRow}") : ("1", $"{runs}");
+        }
+        table.SelectionChanged += (_, _) => Show();
+        Show();
+        return SmallDialog.Build("Solve Table", 420, "Solve", new (string, Control)[]
+        {
+            ("Table", table), ("Runs", Side(first, Word("to"), last)), ("", new Separator()), ("", guesses), ("", stop), ("", backwards)
+        }, () =>
+        {
+            var how = new Core.Analysis.TableRunOptions(1, int.MaxValue, backwards.IsChecked == true, stop.IsChecked == true, guesses.IsChecked == true);
+            if (All()) { solve(tables.Select(t => t.Name).ToList(), how); return; }
+            var (name, runs) = tables[table.SelectedIndex];
+            int a = Whole(first, "The first run", runs), b = Whole(last, "The last run", runs);
+            if (b < a) throw new FormatException("The last run comes before the first.");
+            solve(new[] { name }, how with { FirstRow = a, LastRow = b });
+        });
+    }
+
+    /// <summary>EES's Sort window: which way, the whole rows or one column, and which rows.</summary>
+    public static Window Sort(GridTable table, int column, int first, int last, Action<Action<GridTable>> change)
+    {
+        var by = Choice(column, Enumerable.Range(0, table.ColumnCount).Select(c => table.Heading(c).Name).ToArray());
+        var order = Choice(0, "Increasing", "Decreasing");
+        var what = Choice(0, "All columns (the rows stay together)", "This column only");
+        TextBox from = Box("First row", $"{first + 1}"), to = Box("Last row", $"{last + 1}");
+        return SmallDialog.Build("Sort", 420, new (string, Control)[] { ("Column", by), ("Order", order), ("Apply to", what), ("Rows", Side(from, Word("to"), to)) }, () =>
+        {
+            int a = Whole(from, "The first row", table.RowCount), b = Whole(to, "The last row", table.RowCount);
+            if (b < a) throw new FormatException("The last row comes before the first.");
+            change(t => t.Sort(by.SelectedIndex, order.SelectedIndex == 1, a - 1, b - 1, what.SelectedIndex == 1));
+        });
+    }
+
+    /// <summary>EES's Paste Special for Lookup tables. It guesses from the text what its first rows are and what separates the cells.</summary>
+    public static Window PasteSpecial(GridTable table, int row, int column, string text, Action accept)
+    {
+        var lines = text.Replace("\r\n", "\n").Split('\n').Where(l => l.Trim().Length > 0).Take(5).ToList();
+        int separated = lines.Count == 0 || lines[0].Contains('\t') ? 0 : lines[0].Contains(';') ? 2 : lines[0].Contains(',') ? 1 : lines[0].Trim().Contains(' ') ? 3 : 0;
+        char Separator(int i) => i switch { 1 => ',', 2 => ';', 3 => ' ', _ => '\0' };
+        string[] Cells(string l) => l.Split(separated == 3 ? new[] { ' ', '\t' } : new[] { '\t', separated == 0 ? '\t' : Separator(separated) }, separated == 3 ? StringSplitOptions.RemoveEmptyEntries : StringSplitOptions.None);
+        bool Numbers(int i) => i < lines.Count && Cells(lines[i]).Any(c => double.TryParse(c, NumberStyles.Float, CultureInfo.InvariantCulture, out _));
+        int names = lines.Count < 2 || Numbers(0) ? 0 : !Numbers(1) && lines.Count > 2 ? 2 : 1;
+        var what = Choice(names, "Data only", "Column names and data", "Column names, units and data");
+        var separator = Choice(separated, "Tab", "Tab or comma", "Tab or semicolon", "Spaces");
+        var rows = Choice(0, $"At row {row + 1}, over what is there", "At row 1, over what is there", "After the last row", "In new rows before the first");
+        var columns = Choice(names > 0 && table.RowCount > 0 && column == 0 ? 1 : 0, $"At column {column + 1} ({(column < table.ColumnCount ? table.Heading(column).Name : "new")})", "At column 1", "After the last column");
+        var first = new TextBox { Text = string.Join("\n", lines), IsReadOnly = true, AcceptsReturn = true, FontFamily = new FontFamily("Cascadia Code,Consolas,Monospace"), FontSize = 11.5, MaxHeight = 110 };
+        AutomationProperties.SetName(first, "The first lines on the clipboard");
+        return SmallDialog.Build("Paste Special", 520, "Paste", new (string, Control)[] { ("", first), ("Paste", what), ("Column separator", separator), ("Rows", rows), ("Columns", columns) }, () =>
+        {
+            int r = rows.SelectedIndex switch { 0 => row, 2 => table.RowCount, _ => 0 }, c = columns.SelectedIndex switch { 0 => column, 2 => table.ColumnCount, _ => 0 };
+            int skipped = what.SelectedIndex;
+            if (rows.SelectedIndex == 3) table.InsertRows(0, Math.Max(1, text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Length - skipped));
+            table.PasteSpecial(r, c, text, (PastedHeadings)skipped, Separator(separator.SelectedIndex));
+            accept();
+        });
+    }
+}
+
 /// <summary>EES's Alter Values: clears a column, or fills it with a series, a pattern or, in a Lookup table, an equation.</summary>
 public static class AlterValuesDialog
 {

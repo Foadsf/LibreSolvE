@@ -179,7 +179,7 @@ public partial class MainWindowViewModel
     {
         StatusText = "Ready";
         if (_window == null) return;
-        var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2);
+        var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2) { Preview = PreviewPages };
         await dialog.ShowDialog(_window);
         if (dialog.Parts is not { Count: > 0 } parts) return;
         _printing = dialog.Settings;

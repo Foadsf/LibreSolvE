@@ -151,8 +151,18 @@ public sealed class PlotScene
                 }
         }
 
+        /// <summary>Whether 10 to a power stands at the end of the axis. Days and hours have none.</summary>
+        public bool HasPower => Axis.Power != 0 && Axis.Format is not (PlotNumberFormat.Date or PlotNumberFormat.Time or PlotNumberFormat.Hidden);
+
+        public List<TextRun> Power => new() { new TextRun("×10", 0, false, false, false), new TextRun(Axis.Power.ToString(CultureInfo.InvariantCulture).Replace('-', '−'), 1, false, false, false) };
+
         public List<TextRun> Number(double v)
         {
+            if (HasPower)
+            {
+                double by = Math.Pow(10, Axis.Power);
+                return new Scale(Axis with { Min = Axis.Min / by, Max = Axis.Max / by, Step = Axis.Step / by, Power = 0, Format = Axis.Format == PlotNumberFormat.Scientific ? PlotNumberFormat.Fixed : Axis.Format }, 0, 1).Number(v / by);
+            }
             var c = CultureInfo.InvariantCulture;
             string text;
             switch (Axis.Format)
@@ -255,10 +265,11 @@ public sealed class PlotScene
         {
             // Everything has a place already: shift it so that all of it is on the page.
             double minX = Math.Min(frame.Left - 60, _plot.Texts.Select(t => (double)Math.Min(t.Left, t.Right)).DefaultIfEmpty(0).Min() - 8);
-            double minY = Math.Min(frame.Top - 14, _plot.Texts.Select(t => (double)Math.Min(t.Top, t.Bottom)).DefaultIfEmpty(0).Min() - 8);
+            double minY = Math.Min(frame.Top - (new Scale(yAxis, 0, 1).HasPower ? NumberSize * 1.8 + 10 : 14), _plot.Texts.Select(t => (double)Math.Min(t.Top, t.Bottom)).DefaultIfEmpty(0).Min() - 8);
             double lastNumber = WidthOf(new Scale(xAxis, 0, 1).Number(xAxis.Max), NumberSize) / 2 + 6;
+            if (new Scale(xAxis, 0, 1) is { HasPower: true } powered) lastNumber += WidthOf(powered.Power, NumberSize) + 6;
             double maxX = Math.Max(frame.Right + (_settings.RightAxis != null ? 60 : Math.Max(24, lastNumber)), _plot.Texts.Select(t => (double)Math.Max(t.Left, t.Right)).DefaultIfEmpty(0).Max() + 10);
-            double maxY = Math.Max(frame.Bottom + 34, _plot.Texts.Select(t => (double)Math.Max(t.Top, t.Bottom)).DefaultIfEmpty(0).Max() + 10);
+            double maxY = Math.Max(frame.Bottom + Math.Max(34, Depth(xAxis) + 8), _plot.Texts.Select(t => (double)Math.Max(t.Top, t.Bottom)).DefaultIfEmpty(0).Max() + 10);
             maxX = Math.Max(maxX, frame.Right + colourBar);
             (_shiftX, _shiftY) = (-minX, -minY);
             (Width, Height) = (maxX - minX, maxY - minY);
@@ -269,7 +280,9 @@ public sealed class PlotScene
             bool title = !string.IsNullOrWhiteSpace(_settings.Title);
             (x0, y0) = (NumberSize * 6 + 10, title ? 44 : 18);
             if (_settings.TopAxis != null) y0 += NumberSize * 3;
-            double besides = (_settings.RightAxis != null ? NumberSize * 6 : 24) + colourBar, below = NumberSize * 4 + 4;
+            double besides = (_settings.RightAxis != null ? NumberSize * 6 : 24) + colourBar, below = NumberSize * 4 + 4 + Math.Max(0, Depth(xAxis) - NumberSize);
+            if (new Scale(xAxis, 0, 1) is { HasPower: true } powered) besides = Math.Max(besides, WidthOf(powered.Number(xAxis.Max), NumberSize) / 2 + WidthOf(powered.Power, NumberSize) + 12);
+            if (new Scale(yAxis, 0, 1).HasPower && !title && _settings.TopAxis == null) y0 += NumberSize;
             if (_settings.Size is { } size) (Width, Height) = (x0 + size.Width + besides, y0 + size.Height + below);
             (x1, y1) = (Width - besides, Height - below);
         }
@@ -283,9 +296,14 @@ public sealed class PlotScene
 
         Items.Add(new ScenePath(new ScenePoint[] { new(x0, y0), new(x1, y0), new(x1, y1), new(x0, y1) }, null, Fill: "#FFFFFF", Closed: true));
         if (_plot.Grid != null) DrawContours(_plot.Grid, x, y);
-        const string gridInk = "#C8CCD2";
+        const string gridInk = "#C8CCD2", faintInk = "#E6E9ED";
+        if (xAxis is { Grid: true, MinorGrid: true }) foreach (double v in x.Minors()) Line(x.At(v), y0, x.At(v), y1, faintInk, 0.8);
+        if (yAxis is { Grid: true, MinorGrid: true }) foreach (double v in y.Minors()) Line(x0, y.At(v), x1, y.At(v), faintInk, 0.8);
         if (xAxis.Grid) foreach (double v in x.Majors()) Line(x.At(v), y0, x.At(v), y1, gridInk, 0.8);
         if (yAxis.Grid) foreach (double v in y.Majors()) Line(x0, y.At(v), x1, y.At(v), gridInk, 0.8);
+
+        if (xAxis is { ZeroLine: true, IsLog: false } && x.Contains(0)) Line(x.At(0), y0, x.At(0), y1, _ink, 0.8);
+        if (yAxis is { ZeroLine: true, IsLog: false } && y.Contains(0)) Line(x0, y.At(0), x1, y.At(0), _ink, 0.8);
 
         int bars = 0;
         foreach (PlotSeries s in _plot.Series)
@@ -340,7 +358,7 @@ public sealed class PlotScene
     private void XTicks(Scale scale, double at, int inward, bool numbers)
     {
         foreach (double v in scale.Minors()) Line(scale.At(v), at, scale.At(v), at + inward * 4, _ink, 0.8);
-        double lastEnd = double.NegativeInfinity;
+        double lastEnd = double.NegativeInfinity, slope = Math.Clamp(scale.Axis.Angle, -90, 90);
         foreach (double v in scale.Majors())
         {
             double p = scale.At(v);
@@ -348,10 +366,29 @@ public sealed class PlotScene
             if (!numbers || scale.Axis.Format == PlotNumberFormat.Hidden) continue;
             List<TextRun> text = scale.Number(v);
             double width = WidthOf(text, NumberSize);
+            if (slope != 0)
+            {
+                // The end of the number that is next to the axis is at the tick.
+                if (p - NumberSize < lastEnd) continue;
+                lastEnd = p;
+                bool below = inward < 0;
+                Items.Add(new SceneText(p + NumberSize * 0.35 * Math.Abs(Math.Sin(slope * Math.PI / 180)) * (slope > 0 == below ? 1 : -1), below ? at + 4 + NumberSize * 0.7 : at - 6, text, NumberSize, slope > 0 == below ? SceneAnchor.End : SceneAnchor.Start, slope, _ink));
+                continue;
+            }
             if (p - width / 2 < lastEnd + 4) continue;
             lastEnd = p + width / 2;
             Items.Add(new SceneText(p, inward < 0 ? at + NumberSize + 4 : at - 6, text, NumberSize, SceneAnchor.Middle, 0, _ink));
         }
+        if (numbers && scale.HasPower) Items.Add(new SceneText(Math.Max(scale.At(scale.Axis.Max), scale.At(scale.Axis.Min)) + (slope != 0 ? 8 : WidthOf(scale.Number(scale.Axis.Max), NumberSize) / 2 + 6), inward < 0 ? at + NumberSize + 4 : at - 6, scale.Power, NumberSize, SceneAnchor.Start, 0, _ink));
+    }
+
+    /// <summary>How far the numbers of a horizontal axis reach away from it.</summary>
+    private double Depth(PlotAxis axis)
+    {
+        double slope = Math.Abs(Math.Clamp(axis.Angle, -90, 90)) * Math.PI / 180;
+        if (slope == 0 || axis.Format == PlotNumberFormat.Hidden) return NumberSize;
+        var scale = new Scale(axis, 0, 1);
+        return scale.Majors().Select(v => WidthOf(scale.Number(v), NumberSize)).DefaultIfEmpty(0).Max() * Math.Sin(slope) + NumberSize;
     }
 
     private void YTicks(Scale scale, double at, int inward, bool numbers)
@@ -362,8 +399,9 @@ public sealed class PlotScene
             double p = scale.At(v);
             Line(at, p, at + inward * 8, p, _ink, 1);
             if (!numbers || scale.Axis.Format == PlotNumberFormat.Hidden) continue;
-            Items.Add(new SceneText(at - inward * 5, p + NumberSize * 0.35, scale.Number(v), NumberSize, inward > 0 ? SceneAnchor.End : SceneAnchor.Start, 0, _ink));
+            Items.Add(new SceneText(at - inward * 5, p + NumberSize * 0.35, scale.Number(v), NumberSize, inward > 0 ? SceneAnchor.End : SceneAnchor.Start, Math.Clamp(scale.Axis.Angle, -90, 90), _ink));
         }
+        if (numbers && scale.HasPower) Items.Add(new SceneText(at, Math.Min(scale.At(scale.Axis.Max), scale.At(scale.Axis.Min)) - NumberSize * 0.75, scale.Power, NumberSize, inward > 0 ? SceneAnchor.End : SceneAnchor.Start, 0, _ink));
     }
 
     /// <summary>Good enough to keep numbers apart; the drawing program measures text itself.</summary>
@@ -406,7 +444,7 @@ public sealed class PlotScene
             if (s.PointLabels![i].Length > 0 && place(i) is var p && p.X >= Axes.Left - 1 && p.X <= Axes.Right + 1 && p.Y >= Axes.Top - 1 && p.Y <= Axes.Bottom + 1)
                 Text(s.PointLabels[i], p.X + LabelRight, p.Y - LabelUp, NumberSize - 1, SceneAnchor.Start);
         if (s.MarkerStyle == "none") return;
-        foreach (ScenePoint p in pieces.SelectMany(p => p))
+        foreach (ScenePoint p in s.MarkerEvery > 1 ? Enumerable.Range(0, (count + s.MarkerEvery - 1) / s.MarkerEvery).Select(i => place(i * s.MarkerEvery)) : pieces.SelectMany(p => p))
             if (p.X >= Axes.Left - 1 && p.X <= Axes.Right + 1 && p.Y >= Axes.Top - 1 && p.Y <= Axes.Bottom + 1) Marker(s, p.X, p.Y);
     }
 

@@ -928,7 +928,8 @@ public static class UnitChecker
         IEnumerable<EquationNode> equations,
         IReadOnlyDictionary<string, string> variableUnits,
         UnitSystemConfig? unitSystem = null,
-        Func<int, bool>? isUnchecked = null)
+        Func<int, bool>? isUnchecked = null,
+        IEnumerable<(string Name, string Unit)>? constants = null)
     {
         unitSystem ??= new UnitSystemConfig();
         var report = new UnitCheckReport();
@@ -939,6 +940,9 @@ public static class UnitChecker
             if (DimensionalUnits.TryParse(kvp.Value, out var dv))
                 dims[kvp.Key] = dv;
         }
+        var fixedOnes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, unit) in constants ?? Array.Empty<(string, string)>())
+            if (!dims.ContainsKey(name) && DimensionalUnits.TryParse(unit, out var of)) { dims[name] = of; fixedOnes.Add(name); }
 
         // Bidirectional iterative dimensional propagation (forward + backward algebra)
         var eqList = equations.ToList();
@@ -990,6 +994,7 @@ public static class UnitChecker
 
         foreach (var kvp in dims)
         {
+            if (fixedOnes.Contains(kvp.Key)) continue;
             report.InferredDimensions[kvp.Key] = kvp.Value;
             report.InferredUnits[kvp.Key] = variableUnits.TryGetValue(kvp.Key, out var orig) && !string.IsNullOrWhiteSpace(orig)
                 ? orig

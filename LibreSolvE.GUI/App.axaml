@@ -20,6 +20,22 @@
                     <SolidColorBrush x:Key="TextPrimary" Color="#0F172A" />
                     <SolidColorBrush x:Key="TextSecondary" Color="#475569" />
                     <SolidColorBrush x:Key="TextMuted" Color="#64748B" />
+                    <!-- What cannot be used now is pale, not dark -->
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ComboBoxForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="#E2E8F0" />
                     <SolidColorBrush x:Key="AccentPrimary" Color="#123A63" />
                     <SolidColorBrush x:Key="AccentPrimaryHover" Color="#1D4E89" />
                     <SolidColorBrush x:Key="AccentSecondary" Color="#0C7A6B" />
@@ -74,6 +90,22 @@
                     <SolidColorBrush x:Key="TextSecondary" Color="#CBD5E1" />
                     <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#94A3B8" />
                     <SolidColorBrush x:Key="TextMuted" Color="#94A3B8" />
+                    <!-- What cannot be used now is pale, not dark -->
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ComboBoxForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="#2A3850" />
                     <SolidColorBrush x:Key="AccentPrimary" Color="#0EA5E9" />
                     <SolidColorBrush x:Key="AccentPrimaryHover" Color="#0284C7" />
                     <SolidColorBrush x:Key="AccentSecondary" Color="#34D399" />
@@ -223,6 +255,26 @@
         </Style>
         <Style Selector="Button.subtle:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+        </Style>
+
+        <!-- A switch: plain while it is off, tinted while it is on -->
+        <Style Selector="ToggleButton.quiet">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="ToggleButton.quiet:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        </Style>
+        <Style Selector="ToggleButton.quiet:checked /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentSoftText}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}" />
         </Style>
 
         <!-- Tool bar -->

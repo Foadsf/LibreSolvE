@@ -61,9 +61,10 @@ public sealed class Preferences
         File.Move(half, path, overwrite: true);
     }
 
-    /// <summary>Makes the libraries and Default Info count in this process.</summary>
+    /// <summary>Makes the libraries, Default Info and the user's own constants count in this process.</summary>
     public void Apply()
     {
+        VariableStore.UserConstants = UserConstants.Read();
         UserlibLoader.PreferredFolders = LibraryFolders.ToList();
         UserlibLoader.SkippedFiles = SkippedLibraries.ToList();
         SolverSettings.PreferredDefaults = Letters.Count == 0 ? null : new Dictionary<char, LetterDefault>(Letters);

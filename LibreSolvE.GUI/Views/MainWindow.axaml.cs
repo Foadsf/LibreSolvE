@@ -82,6 +82,8 @@ public partial class MainWindow : Window
             (KeyModifiers.None, Key.F10) => Run(vm.ShowFormattedWindowCommand),
             (KeyModifiers.None, Key.F11) => Run(vm.ShowBlocksResidualsWindowCommand),
             (KeyModifiers.None, Key.F12) => () => FindNext(vm),
+            (KeyModifiers.Shift, Key.F12) => () => FindNext(vm, backwards: true),
+            (KeyModifiers.Shift, Key.F3) => Run(vm.SolveSomeRunsCommand),
             (ctrl, Key.N) => Run(vm.NewCommand),
             (ctrl, Key.O) => Run(vm.OpenCommand),
             (ctrl, Key.S) => Run(vm.SaveCommand),
@@ -378,8 +380,9 @@ public partial class MainWindow : Window
     {
         var box = _edited ?? Editor;
         foreach (var item in ((MenuItem)sender!).Items.OfType<MenuItem>())
-            item.IsEnabled = _editedCells != null ? item.Tag is not ("Undo" or "Redo") : item.Tag switch
+            item.IsEnabled = _editedCells != null ? item.Tag is not ("Undo" or "Redo") && (item.Tag is not "PasteSpecial" || _editedCells.Table is { NamesColumns: true }) : item.Tag switch
             {
+                "PasteSpecial" => false,
                 "Undo" => box.CanUndo,
                 "Redo" => box.CanRedo,
                 "Cut" or "Delete" => !box.IsReadOnly && box.SelectionStart != box.SelectionEnd,
@@ -411,14 +414,7 @@ public partial class MainWindow : Window
     private void OnShowConstants(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        new Window
-        {
-            Title = "Constants",
-            Width = 860,
-            Height = 560,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new TextBox { Text = vm.ConstantsText(), IsReadOnly = true, AcceptsReturn = true, FontFamily = Editor.FontFamily, FontSize = 12, BorderThickness = new Avalonia.Thickness(0) }
-        }.Show(this);
+        new ConstantsWindow(vm.IsSI) { Insert = Insert }.Show(this);
     }
 
     private void OnShowEquations(object? sender, RoutedEventArgs e) => Editor.Focus();
@@ -428,20 +424,33 @@ public partial class MainWindow : Window
         if (DataContext is MainWindowViewModel vm) OpenFind(vm, FindBox);
     }
 
-    /// <summary>Selects the next occurrence after the caret, starting again at the top.</summary>
-    private void FindNext(MainWindowViewModel vm)
+    /// <summary>Selects the next or the previous occurrence, starting again at the other end.</summary>
+    private void FindNext(MainWindowViewModel vm, bool backwards = false)
     {
         if (string.IsNullOrEmpty(vm.FindText)) { OpenFind(vm, FindBox); return; }
         string text = Editor.Text ?? "";
-        int from = Math.Clamp(Math.Max(Editor.SelectionStart, Editor.SelectionEnd), 0, text.Length);
-        int at = text.IndexOf(vm.FindText, from, StringComparison.OrdinalIgnoreCase);
-        if (at < 0) at = text.IndexOf(vm.FindText, StringComparison.OrdinalIgnoreCase);
+        int start = Math.Min(Editor.SelectionStart, Editor.SelectionEnd), end = Math.Max(Editor.SelectionStart, Editor.SelectionEnd);
+        int at = vm.Search.Around(text, Math.Clamp(start, 0, text.Length), Math.Clamp(end, 0, text.Length), backwards);
         if (at < 0) return;
         Editor.Focus();
         Editor.CaretIndex = at + vm.FindText.Length;
         Editor.SelectionStart = at;
         Editor.SelectionEnd = at + vm.FindText.Length;
         Editor.Reveal();
+    }
+
+    private void OnFindPrevious(object? sender, RoutedEventArgs e) { if (DataContext is MainWindowViewModel vm) FindNext(vm, backwards: true); }
+
+    private void OnReplaceNext(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm || !vm.MayEditEquations()) return;
+        int start = Math.Min(Editor.SelectionStart, Editor.SelectionEnd), end = Math.Max(Editor.SelectionStart, Editor.SelectionEnd);
+        if (vm.Search.IsAt(Editor.Text ?? "", start, end))
+        {
+            Editor.SelectedText = vm.ReplaceText ?? "";
+            (Editor.SelectionStart, Editor.SelectionEnd) = (Editor.CaretIndex, Editor.CaretIndex);
+        }
+        FindNext(vm);
     }
 
     protected override void OnDataContextChanged(EventArgs e)

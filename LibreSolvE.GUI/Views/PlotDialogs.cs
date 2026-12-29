@@ -38,6 +38,9 @@ public static class PlotDialogs
         private readonly ComboBox _format;
         public Control Limits { get; }
         public Control Look { get; }
+        public Control More { get; }
+        private readonly TextBox _ticks, _power, _angle;
+        private readonly CheckBox _minorGrid = new() { Content = "Grid lines there too" }, _zero = new() { Content = "Zero line" };
 
         public AxisFields(string axis)
         {
@@ -50,12 +53,29 @@ public static class PlotDialogs
             _digits.IsEnabled = false;
             Limits = Side(_min, Word("to"), _max, Word("every"), _step);
             Look = Side(_log, _grid, _format, _digits);
+            (_ticks, _power, _angle) = (Box($"{axis} small ticks between two numbers", 44, "1"), Box($"{axis} numbers divided by 10 to the power", 44, "0"), Box($"{axis} slope of the numbers in degrees", 44, "0"));
+            _grid.IsCheckedChanged += (_, _) => _minorGrid.IsEnabled = _grid.IsChecked == true;
+            _minorGrid.IsEnabled = false;
+            More = new StackPanel { Spacing = 6, Children = { Side(_ticks, Word("small ticks between numbers"), _minorGrid), Side(Word("Numbers ×10^"), _power, Word("sloping"), _angle, Word("degrees"), _zero) } };
         }
 
         public PlotAxis Read(ModelSession session) => session.AxisOf(_min.Text, _max.Text, _step.Text, _log.IsChecked == true, _grid.IsChecked == true, PlotAxis.Formats[_format.SelectedIndex].Format, PlotAxis.Formats[_format.SelectedIndex].Digits ?? (int.TryParse(_digits.Text, out int d) ? d : 2));
 
+        /// <summary>The rest of the axis, where <see cref="More"/> is shown.</summary>
+        public PlotAxis ReadMore(PlotAxis axis) => axis with
+        {
+            MinorTicks = Signed(_ticks, "The number of small ticks", 1), MinorGrid = _minorGrid.IsChecked == true, ZeroLine = _zero.IsChecked == true,
+            Power = Signed(_power, "The power of ten", 0), Angle = Signed(_angle, "The slope of the numbers", 0)
+        };
+
+        private static int Signed(TextBox box, string what, int otherwise) => string.IsNullOrWhiteSpace(box.Text) ? otherwise
+            : int.TryParse(box.Text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n) ? n : throw new FormatException($"{what} is a whole number.");
+
         public void Show(PlotAxis axis)
         {
+            string Said(int n) => n.ToString(CultureInfo.InvariantCulture);
+            (_ticks.Text, _power.Text, _angle.Text) = (Said(axis.MinorTicks), Said(axis.Power), Said(axis.Angle));
+            (_minorGrid.IsChecked, _zero.IsChecked) = (axis.MinorGrid, axis.ZeroLine);
             (_min.Text, _max.Text, _step.Text) = (Text(axis.Min), Text(axis.Max), axis.Step == 0 ? "" : Text(Math.Abs(axis.Step)));
             (_log.IsChecked, _grid.IsChecked) = (axis.IsLog, axis.Grid);
             _format.SelectedIndex = axis.FormatIndex;
@@ -248,7 +268,7 @@ public static class PlotDialogs
         var plots = Choice(session.Plots.Select(p => p.Name), which);
         var curves = Choice(Array.Empty<string>());
         ComboBox line = Choice(SessionPlot.LineNames), symbol = Choice(SessionPlot.SymbolNames), color = Choice(SessionPlot.Colors);
-        TextBox size = Box("Symbol size", 60), caption = new(), title = new(), width = Box("Width", 70), height = Box("Height", 70);
+        TextBox size = Box("Symbol size", 60), every = Box("Points for one symbol", 50), caption = new(), title = new(), width = Box("Width", 70), height = Box("Height", 70);
         CheckBox spline = new() { Content = "Spline fit" }, right = new() { Content = "Right Y axis" }, top = new() { Content = "Top X axis" }, legend = new() { Content = "Legend" };
         CheckBox clockwise = new() { Content = "Clockwise" }, zeroTop = new() { Content = "0 at the top" }, radians = new() { Content = "Radians" };
         var angles = Wrap(clockwise, zeroTop, radians);
@@ -260,12 +280,13 @@ public static class PlotDialogs
         {
             if (filling) return;
             bool any = curves.SelectedIndex >= 0;
-            foreach (Control c in new Control[] { line, symbol, color, size, caption, spline, right, top }) c.IsEnabled = any;
+            foreach (Control c in new Control[] { line, symbol, color, size, every, caption, spline, right, top }) c.IsEnabled = any;
             shown = null;
             if (!any) return;
             shown = Plot().LookOf(curves.SelectedIndex);
             (line.SelectedIndex, symbol.SelectedIndex, color.SelectedIndex, size.Text, caption.Text) = (shown.Line, shown.Symbol, shown.Color, shown.SymbolSize.ToString(CultureInfo.InvariantCulture), shown.Caption);
             (spline.IsChecked, right.IsChecked, top.IsChecked) = (shown.Smooth, shown.OnRightAxis, shown.OnTopAxis);
+            every.Text = shown.SymbolEvery.ToString(CultureInfo.InvariantCulture);
         }
         void FillPlot(int curve = 0)
         {
@@ -289,7 +310,7 @@ public static class PlotDialogs
             SessionPlot plot = Plot();
             var settings = plot.Data.Settings;
             if (shown != null)
-                plot.ModifyCurve(curves.SelectedIndex, new CurveLook(line.SelectedIndex, symbol.SelectedIndex, Whole(size, "The size", 8), color.SelectedIndex, spline.IsChecked == true, right.IsChecked == true, top.IsChecked == true, caption.Text ?? ""));
+                plot.ModifyCurve(curves.SelectedIndex, new CurveLook(line.SelectedIndex, symbol.SelectedIndex, Whole(size, "The size", 8), color.SelectedIndex, spline.IsChecked == true, right.IsChecked == true, top.IsChecked == true, caption.Text ?? "", Whole(every, "The number of points", 1)));
             if (width.Text != plot.Size.Width.ToString(CultureInfo.InvariantCulture) || height.Text != plot.Size.Height.ToString(CultureInfo.InvariantCulture)) plot.Resize(Whole(width, "The width", plot.Size.Width), Whole(height, "The height", plot.Size.Height));
             if ((title.Text ?? "") != settings.Title) plot.SetTitle(title.Text ?? "");
             if (legend.IsChecked != plot.HasLegend) plot.ShowLegend(legend.IsChecked == true);
@@ -307,7 +328,7 @@ public static class PlotDialogs
         return SmallDialog.Build("Modify plot", 600, new (string, Control)[]
         {
             ("Plot", plots), ("Title", title), ("Size in pixels", Side(width, Word("by"), height, legend)), ("", angles), ("", new Separator()),
-            ("Curve", curves), ("Legend text", caption), ("Line", line), ("Symbol", Halves(symbol, Side(Word("size"), size))), ("Color", color), ("", Wrap(spline, right, top)), ("", said)
+            ("Curve", curves), ("Legend text", caption), ("Line", line), ("Symbol", Halves(symbol, Side(Word("size"), size))), ("Show a symbol", Side(Word("every"), every, Word("points"))), ("Color", color), ("", Wrap(spline, right, top)), ("", said)
         }, Accept, Does("Delete Curve", Delete), Does("Get Data", Data), Does("Exchange X and Y", Exchange), new Button { Content = "Apply" });
     }
 
@@ -344,13 +365,13 @@ public static class PlotDialogs
         void Accept()
         {
             if (Plot().Data.IsThreeDimensional) throw new InvalidOperationException("The axes of a plot in three dimensions follow its data.");
-            Plot().SetAxis(there[axis.SelectedIndex], fields.Read(session), heading.Text ?? "", Whole(numbers, "The size of the numbers", 13));
+            Plot().SetAxis(there[axis.SelectedIndex], fields.ReadMore(fields.Read(session)), heading.Text ?? "", Whole(numbers, "The size of the numbers", 13));
             applied();
             FillAxis();
         }
-        return SmallDialog.Build("Modify axes", 580, new (string, Control)[]
+        return SmallDialog.Build("Modify axes", 640, new (string, Control)[]
         {
-            ("Plot", plots), ("Axis", axis), ("Name", heading), ("Scale", fields.Limits), ("", Indented(fields.Look)), ("Size of numbers", numbers),
+            ("Plot", plots), ("Axis", axis), ("Name", heading), ("Scale", fields.Limits), ("", Indented(fields.Look)), ("", Indented(fields.More)), ("Size of numbers", numbers),
             ("", new TextBlock { Text = "Empty limits are chosen from the data. A limit may be an expression with variables of the model.", FontSize = 11, TextWrapping = TextWrapping.Wrap })
         }, Accept, Does("Automatic Scale", fields.Clear), new Button { Content = "Apply" });
     }

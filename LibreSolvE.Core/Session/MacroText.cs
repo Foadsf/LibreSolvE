@@ -9,7 +9,9 @@ public static class MacroText
 
     public static string Open(string path) => $"Open {Quoted(path)}";
     public static string Save(string path) => $"Save {Quoted(path)}";
-    public static string SolveTable(string table) => $"SolveTable {Quoted(table)}";
+    public static string SolveTable(string table, TableRunOptions? how = null)
+        => $"SolveTable{(how?.Backwards == true ? " /R" : "")}{(how?.StopAtError == true ? " /S" : "")}{(how?.UpdateGuesses == true ? " /U" : "")} {Quoted(table)}"
+            + (how is { FirstRow: var first, LastRow: var last } && (first > 1 || last < int.MaxValue) ? $" /Rows={first}..{last}" : "");
 
     /// <param name="table">The Parametric table for each run of which it is done; null for the model itself.</param>
     public static string Optimize(OptimizationSpec spec, string? table = null)
