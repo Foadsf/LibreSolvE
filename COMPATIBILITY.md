@@ -139,6 +139,14 @@ guess, limits and units by the first letter of a variable, for variables that th
 found, so `lse --no-preferences` leaves it out and `lse verify-ees` never uses it. The unit system chosen for new models is written into
 them as a `$UnitSystem` line. EES's `.PRF`, `.DVI` and `.VAR` files are not read as preferences.
 
+**Constants of the user.** `LibreSolvE/Constants.txt` in the same folder has the tab-separated format of EES's `Constants.txt`: name, description,
+SI value and units, English value and units. The Constants window changes it. Its constants count in all models on that computer, so a model
+that goes elsewhere should have them in `$Constant` lines. Those take the same: `$Constant k#=1.2 [W/m-K] 0.69 [Btu/hr-ft-R]` or
+`$Constant fluid#$='Water'`. The built-in constants cannot be replaced, and `lse --no-preferences` leaves the file out.
+
+**Axes and symbols of plots.** The power of ten and the slope of the numbers, grid lines at the small ticks, the zero line and "a symbol at
+every N points" are read from `.EES` files and written into them. The slope on a top axis is not read, because older files have something else there.
+
 **Autosave.** Changes that are not saved go to a copy every 5 minutes (Preferences, 0 for never). As in EES it lies next to the
 model with `~` before its name, and it is removed when the model is saved or its changes are given up. The name also has the number of
 the app that wrote it (`~pump.ees~4711.ees`), so that two apps with the same model keep a copy each. When an app finds a copy whose app

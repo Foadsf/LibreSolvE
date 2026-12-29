@@ -21,7 +21,7 @@
 | Key | Command | Key | Command |
 |---|---|---|---|
 | `F2` | Solve | `F8` | Check units |
-| `F3` | Solve table | `F9` | Variable information |
+| `F3`, `Shift+F3` | Solve table, some of its runs | `F9` | Variable information |
 | `F4` | Min/Max | `F10` | Formatted equations |
 | `F5` | Min/Max table | `F11` | Residuals |
 | `F6` | Uncertainty propagation | `F12` | Find next |

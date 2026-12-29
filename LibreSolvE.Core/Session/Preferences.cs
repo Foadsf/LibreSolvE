@@ -39,15 +39,35 @@ public sealed class Preferences
         if (!File.Exists(path)) return new();
         try
         {
-            var read = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path), Format) ?? new();
-            read.LibraryFolders ??= new();
-            read.SkippedLibraries ??= new();
-            read.UnitSystem ??= "";
-            read.Letters = new(read.Letters?.Where(l => l.Value != null).ToDictionary(l => char.ToUpperInvariant(l.Key), l => l.Value) ?? new());
-            (read.AutosaveMinutes, read.FontSize) = (Math.Clamp(read.AutosaveMinutes, 0, 600), Math.Clamp(read.FontSize, 8, 40));
-            return read;
+            using JsonDocument json = JsonDocument.Parse(File.ReadAllText(path));
+            return Read(json.RootElement);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { return new(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException or FormatException) { return new(); }
+    }
+
+    /// <summary>Every start of an app reads this file: the serializer would need a third of that time to look at the class.</summary>
+    private static Preferences Read(JsonElement json)
+    {
+        var read = new Preferences();
+        JsonElement? Given(JsonElement of, string name) => of.TryGetProperty(name, out JsonElement e) && e.ValueKind != JsonValueKind.Null ? e : null;
+        double? Number(JsonElement of, string name) => Given(of, name) is not { } e ? null : e.ValueKind == JsonValueKind.String ? double.Parse(e.GetString()!, CultureInfo.InvariantCulture) : e.GetDouble();
+        void AddTo(List<string> list, string name)
+        {
+            if (Given(json, name) is { } e) foreach (JsonElement item in e.EnumerateArray()) if (item.GetString() is { } text) list.Add(text);
+        }
+        AddTo(read.LibraryFolders, nameof(LibraryFolders));
+        AddTo(read.SkippedLibraries, nameof(SkippedLibraries));
+        read.UnitSystem = Given(json, nameof(UnitSystem))?.GetString() ?? "";
+        read.AutosaveMinutes = Math.Clamp(Given(json, nameof(AutosaveMinutes))?.GetInt32() ?? read.AutosaveMinutes, 0, 600);
+        read.FontSize = Math.Clamp(Number(json, nameof(FontSize)) ?? read.FontSize, 8, 40);
+        read.DarkTheme = Given(json, nameof(DarkTheme))?.GetBoolean() ?? false;
+        read.HideToolBar = Given(json, nameof(HideToolBar))?.GetBoolean() ?? false;
+        if (Given(json, nameof(Letters)) is { } letters)
+            foreach (JsonProperty letter in letters.EnumerateObject())
+                if (letter.Name.Length == 1 && letter.Value.ValueKind == JsonValueKind.Object)
+                    read.Letters[char.ToUpperInvariant(letter.Name[0])] = new LetterDefault(Number(letter.Value, nameof(LetterDefault.Guess)), Number(letter.Value, nameof(LetterDefault.Lower)),
+                        Number(letter.Value, nameof(LetterDefault.Upper)), Given(letter.Value, nameof(LetterDefault.Units))?.GetString() ?? "");
+        return read;
     }
 
     /// <exception cref="IOException">The file cannot be written.</exception>

@@ -184,6 +184,10 @@
         <FluentTheme />
 
         <!-- Text in the middle of a field of one line -->
+        <!-- The small windows, which say nothing of their own -->
+        <Style Selector="Window">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBg}" />
+        </Style>
         <Style Selector="TextBox[AcceptsReturn=False]">
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="MinHeight" Value="28" />
