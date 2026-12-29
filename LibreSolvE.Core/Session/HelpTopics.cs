@@ -76,6 +76,13 @@ public static class HelpTopics
         ("Guess values", "", "Equations that depend on each other are solved by iteration from the guess values in Variable Info (F9). When a solution is not found, better guesses or narrower limits help. Ctrl+G takes the last solution as guesses."),
         ("Debug", "", "Press Ctrl+B to see which variables the equations leave open, which equations are too many and which names stand in only one equation."),
         ("Windows", "", "The row above the results has the windows of EES. The button at its right end opens the one in front on its own; Tile and Cascade in the Windows menu arrange them."),
+        ("Variable information files", "$Include 'inputs.var'", "Save and Open above the Variable Info window keep guesses, limits, units and formats in a .VAR file for other models, or as another set of guesses. $Include reads such a file too."),
+        ("Display format", "", "In the Format column of Variable Info (F9), F2 shows two decimals, E3 a power of ten with three decimals and A5 five figures. An empty field chooses by itself."),
+        ("Sensitivity of an optimum", "", "Give a percentage in the Min/Max window (F4). Each variable is then moved by that part of its range to both sides of the optimum, which shows which of them matters most."),
+        ("Libraries", "", "Files in a Userlib folder next to the model or the program, and in the folders of Preferences, are there for every model. The Library Manager in the Options menu lists them and switches single files off."),
+        ("Textbook menu", "", "Load Textbook in the File menu reads a .TXB index and shows its problems in a menu of their own. An index in a library folder is loaded at the start."),
+        ("Macros", "Solve\nSolveTable 'Table 1'", "A list of commands that LibreSolvE carries out by itself. In the Macro window (Ctrl+M), Record writes down what you do; Play (F2) does it again."),
+        ("Distributable programs", "", "Make Distributable Program in the File menu puts models and LibreSolvE itself in a folder that runs on a computer where nothing is installed."),
         ("Files", "", "LibreSolvE opens and saves .EES files as they are, with tables, plots and the Diagram window, and its own .lse text files. It reads .LIB, .LKT, .CSV, .EMF macros and .RIS references.")
     };
 
@@ -89,7 +96,9 @@ public static class HelpTopics
             .Select(p => new HelpTopic(p, "Properties of substances", $"{p}(Water, T=T_1, P=P_1)", "A property of a substance from two independent properties. An ideal gas needs one for its enthalpy or specific heat. Function Info (Ctrl+Alt+F) puts the call together.")));
         topics.AddRange(Directives.Select(d => new HelpTopic(d.Usage.TrimStart('{').Split(' ', '}')[0], "Directives", d.Usage.Contains("...") || d.Usage.Contains(" / ") ? "" : d.Usage, d.Usage + "\n\n" + d.Text)));
         topics.AddRange(VariableStore.GetAllBuiltInConstants().Select(c => new HelpTopic(c.Name, "Constants", c.Name, FormattableString.Invariant($"{c.Description}\n\n{c.SiValue:G8} [{c.SiUnit}]\n{c.EngValue:G8} [{c.EngUnit}]"))));
-        topics.AddRange(ThermophysicalProperties.FluidCatalog.SelectMany(c => c.Value.Select(f => new HelpTopic(f, "Substances", f.Split(' ')[0], c.Key))));
+        // A substance can be in several lists, such as those that are used most and the refrigerants.
+        topics.AddRange(ThermophysicalProperties.FluidCatalog.SelectMany(c => c.Value.Select(f => (Fluid: f, List: c.Key))).GroupBy(f => f.Fluid, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new HelpTopic(g.Key, "Substances", g.Key.Split(' ')[0], string.Join("\n", g.Select(f => f.List).Distinct()))));
         return topics;
     }
 

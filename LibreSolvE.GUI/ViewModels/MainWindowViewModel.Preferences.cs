@@ -250,6 +250,10 @@ public partial class MainWindowViewModel
             {
                 Children = { play, new Button { Content = "S_top", Command = StopCommand }, Does("_New", async () => { if (await MayDiscardMacroAsync()) SetMacro(null, ""); }), Does("_Open...", OpenMacroAsync), Does("_Save", () => SaveMacroAsync(_macroPath)), Does("Save _As...", () => SaveMacroAsync(null)) }
             };
+            buttons.Children.Add(_recordBox);
+            ToolTip.SetTip(_recordBox, "Write down what you solve, open and save");
+            if (!_recorderReady) _recordBox.IsCheckedChanged += (_, _) => { if (IsRecording) StartRecording(); };
+            _recorderReady = true;
             foreach (var button in buttons.Children) button.Margin = new Thickness(0, 0, 8, 8);
             AutomationProperties.SetName(_macroText, "Macro commands");
             AutomationProperties.SetName(_macroLog, "What the macro did");
@@ -268,6 +272,8 @@ public partial class MainWindowViewModel
             };
             _macroWindow.Closed += (_, _) =>
             {
+                _recordBox.IsChecked = false;
+                buttons.Children.Clear();
                 layout.Children.Clear();
                 _macroWindow = null;
             };

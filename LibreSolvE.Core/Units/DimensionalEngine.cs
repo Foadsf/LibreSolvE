@@ -545,7 +545,7 @@ public static class DimensionalUnits
     {
         ("Acceleration", new[] { "m/s^2", "ft/s^2" }), ("Angle", new[] { "deg", "rad" }), ("Area", new[] { "m^2", "cm^2", "mm^2", "km^2", "ft^2", "in^2" }),
         ("Conductivity", new[] { "W/m-K", "kW/m-K", "Btu/hr-ft-R" }), ("Current", new[] { "A", "mA" }), ("Density", new[] { "kg/m^3", "g/cm^3", "lbm/ft^3" }),
-        ("Diffusivity and kinematic viscosity", new[] { "m^2/s", "cm^2/s", "ft^2/s" }), ("Energy", new[] { "J", "kJ", "MJ", "kWh", "Btu", "cal", "kcal", "ft-lbf" }),
+        ("Diffusivity", new[] { "m^2/s", "cm^2/s", "ft^2/s" }), ("Energy", new[] { "J", "kJ", "MJ", "kWh", "Btu", "cal", "kcal", "ft-lbf" }),
         ("Energy per mass", new[] { "J/kg", "kJ/kg", "Btu/lbm" }), ("Energy per mole", new[] { "kJ/kmol", "Btu/lbmol" }), ("Force", new[] { "N", "kN", "MN", "lbf" }), ("Frequency", new[] { "Hz", "kHz", "MHz", "1/s" }),
         ("Heat flux", new[] { "W/m^2", "kW/m^2", "Btu/hr-ft^2" }), ("Heat transfer coefficient", new[] { "W/m^2-K", "kW/m^2-K", "Btu/hr-ft^2-R" }), ("Length", new[] { "m", "mm", "cm", "km", "ft", "in", "mi" }),
         ("Mass", new[] { "kg", "g", "mg", "lbm" }), ("Mass flow rate", new[] { "kg/s", "kg/h", "g/s", "lbm/s", "lbm/hr" }), ("Power", new[] { "W", "kW", "MW", "hp", "Btu/hr" }),

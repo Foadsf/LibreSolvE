@@ -45,10 +45,45 @@ public static partial class UserlibLoader
     /// <summary>The folders in the user's Preferences.</summary>
     public static IReadOnlyList<string> PreferredFolders { get; set; } = Array.Empty<string>();
 
+    /// <summary>Files that the user switched off in the Library Manager.</summary>
+    public static IReadOnlyCollection<string> SkippedFiles { get; set; } = Array.Empty<string>();
+
     private static readonly List<string> LoadedFolders = new();
+
+    /// <summary>The files in all library folders that are of use, without those that are switched off.</summary>
+    internal static IEnumerable<string> Files(string? modelFolder) => GetSearchDirectories(modelFolder).SelectMany(FilesIn).Distinct();
+
+    /// <summary>Everything the Library Manager lists: each file, what it defines, and whether models use it.</summary>
+    public static IReadOnlyList<(string Path, string Defines, bool Used)> AllFiles(string? modelFolder)
+    {
+        var skipped = SkippedFiles.ToHashSet();
+        var found = new List<(string, string, bool)>();
+        foreach (string path in GetSearchDirectories(modelFolder).SelectMany(EveryFileIn).Distinct())
+        {
+            string kind = Path.GetExtension(path).ToLowerInvariant();
+            string? defines = kind switch
+            {
+                ".lib" or ".lse" => ReadLibrary(path, LseEngine.ParseToAst) is { } library ? string.Join(", ", library.Public.Order(StringComparer.OrdinalIgnoreCase)) : null,
+                ".lkt" or ".csv" => "Lookup table",
+                ".mhe" or ".idg" => "Fluid data",
+                ".txb" => "Textbook menu",
+                _ => ExternalRoutine.IsLibrary(path) ? "Compiled routines" : null
+            };
+            if (defines != null) found.Add((path, defines, !skipped.Contains(path)));
+        }
+        return found;
+    }
 
     /// <summary>All files in a folder and below. One that has gone, such as that of a memory stick, or that may not be read has none.</summary>
     private static IReadOnlyList<string> FilesIn(string folder)
+    {
+        var files = EveryFileIn(folder);
+        if (SkippedFiles.Count == 0) return files;
+        var skipped = SkippedFiles.ToHashSet();
+        return files.Where(f => !skipped.Contains(f)).ToList();
+    }
+
+    private static IReadOnlyList<string> EveryFileIn(string folder)
     {
         try { return Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }).ToList(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }

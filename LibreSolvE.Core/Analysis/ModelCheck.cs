@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using LibreSolvE.Core.Ast;
 using LibreSolvE.Core.Solver;
 
@@ -41,6 +43,39 @@ public sealed record ModelCheck(int Equations, int Variables, IReadOnlyList<stri
             .Select(v => (names[v], line[v], Near(names[v], names, uses))).OrderBy(o => o.Item2).ToList();
         return new ModelCheck(rows.Count, names.Count, structure.Undetermined().Select(v => names[v]).OrderBy(v => v, Evaluation.VariableNameOrder.Instance).ToList(),
             structure.Surplus().Select(e => where[e]).OrderBy(e => e.Line).ToList(), once);
+    }
+
+    /// <summary>In words, what the count of the equations says.</summary>
+    public static string Report(LseExecutionResult result)
+    {
+        var text = new StringBuilder();
+        ModelCheck? check = result.ParseSucceeded ? Of(result) : null;
+        bool counted = check is { Open.Count: > 0 } or { Surplus.Count: > 0 };
+        // The count below says the same as the message, with the lines.
+        if (!result.Succeeded && !counted && !string.IsNullOrWhiteSpace(result.FailureMessage)) text.AppendLine(result.FailureMessage).AppendLine();
+        if (check == null) return text.ToString().TrimEnd();
+        text.AppendLine($"{check.Equations} equations, {check.Variables} variables" + (check.Open.Count == 0 && check.Surplus.Count == 0 ? ": every variable has an equation." : "."));
+        if (check.Open.Count > 0)
+        {
+            text.AppendLine().AppendLine("Not determined by the equations. Give a value or an equation for one of these:");
+            foreach (var row in check.Open.Chunk(6).Take(20)) text.AppendLine("   " + string.Join(", ", row));
+        }
+        if (check.Surplus.Count > 0)
+        {
+            text.AppendLine().AppendLine("Too many equations for the same variables. One of these has to go, or a variable in them has to be left open:");
+            foreach (var (line, equation) in check.Surplus.Take(40)) text.AppendLine($"   line {line,4}   {equation}");
+        }
+        if (check.Once.Count > 0)
+        {
+            text.AppendLine().AppendLine("In one equation only, which may be a typing error:");
+            foreach (var (name, line, similar) in check.Once.Take(40)) text.AppendLine($"   line {line,4}   {name}" + (similar == null ? "" : $"   (did you mean {similar}?)"));
+        }
+        if (result.SolveReport is { Residuals.Count: > 0 } report && !result.Succeeded && !counted)
+        {
+            text.AppendLine().AppendLine("Equations that are furthest from being satisfied:");
+            foreach (var r in report.Residuals.OrderByDescending(r => double.IsFinite(r.RelativeResidual) ? r.RelativeResidual : double.MaxValue).Take(10)) text.AppendLine($"   line {r.Line,4}   {r.Equation}   ({r.RelativeResidual.ToString("G3", CultureInfo.InvariantCulture)})");
+        }
+        return text.ToString().TrimEnd();
     }
 
     /// <summary>A longer name used elsewhere that differs in one letter, or has two neighbours the other way round.</summary>

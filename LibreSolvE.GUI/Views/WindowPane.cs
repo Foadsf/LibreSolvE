@@ -75,6 +75,8 @@ public sealed class FloatingPanes
     /// <summary>Lays the windows out side by side on the screen, the main window first.</summary>
     public void Tile()
     {
+        // As in EES, where every window is one already: the one in front goes beside the equations.
+        if (_open.Count == 0) Float(_model.ActiveWindow);
         if (_open.Count == 0 || _main.Screens.ScreenFromWindow(_main) is not { } screen) return;
         PixelRect room = screen.WorkingArea;
         int count = _open.Count, columns = count > 3 ? 2 : 1, rows = (count + columns - 1) / columns;
@@ -90,6 +92,7 @@ public sealed class FloatingPanes
 
     public void Cascade()
     {
+        if (_open.Count == 0) Float(_model.ActiveWindow);
         if (_main.Screens.ScreenFromWindow(_main) is not { } screen) return;
         PixelRect room = screen.WorkingArea;
         int step = (int)(32 * screen.Scaling), i = 1;

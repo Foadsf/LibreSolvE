@@ -49,6 +49,9 @@
                     <MenuItem Header="Save _As..." InputGesture="Ctrl+Shift+S" Command="{Binding SaveAsCommand}" />
                     <Separator />
                     <MenuItem Header="Load Li_brary..." Command="{Binding LoadLibraryCommand}" />
+                    <MenuItem Header="Load _Textbook..." Command="{Binding LoadTextbookCommand}" />
+                    <Separator />
+                    <MenuItem Header="Make _Distributable Program..." Command="{Binding DistributeCommand}" />
                     <MenuItem Header="Open or Cr_eate Macro..." Command="{Binding MacroWindowCommand}" />
                     <MenuItem Header="Play _Macro (.emf)..." Command="{Binding PlayMacroCommand}" />
                     <Separator />
@@ -94,6 +97,8 @@
                     <Separator />
                     <MenuItem Header="Unit _System..." InputGesture="Ctrl+Alt+U" Click="OnShowUnitSystem" />
                     <MenuItem Header="Stop Criteri_a..." InputGesture="Ctrl+Alt+S" Click="OnShowUnitSystem" />
+                    <Separator />
+                    <MenuItem Header="_Library Manager..." Command="{Binding LibraryManagerCommand}" />
                     <Separator />
                     <MenuItem Header="_Examples" ToggleType="CheckBox" IsChecked="{Binding IsSidebarVisible}" />
                     <MenuItem Header="Show Tool _Bar" InputGesture="Ctrl+T" ToggleType="CheckBox" IsChecked="{Binding ShowToolBar}" />
@@ -192,6 +197,7 @@
                     <Separator />
                     <MenuItem Header="_About LibreSolvE" Click="OnAbout" />
                 </MenuItem>
+                <MenuItem x:Name="TextbookMenu" Header="{Binding TextbookTitle}" IsVisible="{Binding HasTextbook}" />
             </Menu>
         </Border>
 
@@ -850,13 +856,13 @@
                                         <WrapPanel Orientation="Horizontal">
                                             <StackPanel Margin="0,0,10,6"><TextBlock Text="Table" FontSize="11" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="160" /></StackPanel>
                                             <WrapPanel IsVisible="{Binding IsSweep}">
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Variable" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepVariable}" Width="105" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Variable" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding SweepVariable}" Names="{Binding NameList}" Width="105" /></StackPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Start" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepStart}" Width="75" /></StackPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="End" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepEnd}" Width="75" /></StackPanel>
                                                 <StackPanel Margin="0,0,10,6"><TextBlock Text="Runs" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepSteps}" Width="58" /></StackPanel>
                                                 <CheckBox Content="Log spacing" IsChecked="{Binding SweepLogSpaced}" FontSize="11.5" VerticalAlignment="Bottom" Margin="0,0,10,10" />
                                             </WrapPanel>
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Plot Y" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding SweepPlotY}" Width="105" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Plot Y" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding SweepPlotY}" Names="{Binding NameList}" Width="105" /></StackPanel>
                                             <Button Classes="subtle" Content="New Table..." Click="OnTables" Tag="NewParametric" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                             <Button Classes="subtle" Content="Alter Values..." Click="OnTables" Tag="AlterValues" IsVisible="{Binding IsStoredTable}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
                                             <Button Classes="accent" Content="Solve Table" Command="{Binding RunParametricCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
@@ -928,11 +934,11 @@
                                             Padding="10,8"
                                             Margin="0,0,0,8">
                                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="X Var" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourXVar}" Width="88" FontSize="11.5" /></StackPanel>
+                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="X Var" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding ContourXVar}" Names="{Binding NameList}" Width="88" FontSize="11.5" /></StackPanel>
                                             <StackPanel Margin="0,0,8,4"><TextBlock Text="X Range" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourXRange}" Width="96" FontSize="11.5" /></StackPanel>
-                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="Y Var" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourYVar}" Width="88" FontSize="11.5" /></StackPanel>
+                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="Y Var" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding ContourYVar}" Names="{Binding NameList}" Width="88" FontSize="11.5" /></StackPanel>
                                             <StackPanel Margin="0,0,8,4"><TextBlock Text="Y Range" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourYRange}" Width="96" FontSize="11.5" /></StackPanel>
-                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="Z Output" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourZVar}" Width="92" FontSize="11.5" /></StackPanel>
+                                            <StackPanel Margin="0,0,8,4"><TextBlock Text="Z Output" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding ContourZVar}" Names="{Binding NameList}" Width="92" FontSize="11.5" /></StackPanel>
                                             <StackPanel Margin="0,0,8,4"><TextBlock Text="Grid N" FontSize="10.5" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding ContourGridN}" Width="48" FontSize="11.5" /></StackPanel>
                                             <Button Classes="accent" Content="Plot Contour" Command="{Binding RunContourPlotCommand}" VerticalAlignment="Bottom" Margin="0,0,0,4" />
                                         </WrapPanel>
@@ -1050,6 +1056,8 @@
                                         <Button Classes="subtle" Content="Update Guesses" ToolTip.Tip="Copy solved values to guess values (Ctrl+G)" Command="{Binding UpdateGuessesCommand}" />
                                         <Button Classes="subtle" Content="Reset Guesses" Command="{Binding ResetGuessesCommand}" />
                                         <Button Classes="subtle" Content="Reset Limits" Command="{Binding ResetLimitsCommand}" />
+                                        <Button Classes="subtle" Content="Open..." ToolTip.Tip="Take guesses, limits, units and formats from a .VAR file" Command="{Binding OpenVariablesCommand}" />
+                                        <Button Classes="subtle" Content="Save..." ToolTip.Tip="Keep them in a .VAR file for other models" Command="{Binding SaveVariablesCommand}" />
                                     </StackPanel>
                                     <DockPanel>
                                         <Grid DockPanel.Dock="Top" Margin="6,0,6,6">
@@ -1059,6 +1067,7 @@
                                                 <ColumnDefinition Width="0.8*" />
                                                 <ColumnDefinition Width="0.8*" />
                                                 <ColumnDefinition Width="0.7*" />
+                                                <ColumnDefinition Width="0.55*" />
                                                 <ColumnDefinition Width="0.9*" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Grid.Column="0" Text="VARIABLE" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
@@ -1066,7 +1075,8 @@
                                             <TextBlock Grid.Column="2" Text="LOWER" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
                                             <TextBlock Grid.Column="3" Text="UPPER" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
                                             <TextBlock Grid.Column="4" Text="UNITS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
-                                            <TextBlock Grid.Column="5" Text="SOLVED" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="5" Text="FORMAT" ToolTip.Tip="F2 has two decimals, E3 is a power of ten, A5 has five figures" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
+                                            <TextBlock Grid.Column="6" Text="SOLVED" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextMuted}" />
                                         </Grid>
                                         <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,4" />
                                         <ScrollViewer>
@@ -1081,6 +1091,7 @@
                                                                 <ColumnDefinition Width="0.8*" />
                                                                 <ColumnDefinition Width="0.8*" />
                                                                 <ColumnDefinition Width="0.7*" />
+                                                                <ColumnDefinition Width="0.55*" />
                                                                 <ColumnDefinition Width="0.9*" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Grid.Column="0" Text="{Binding Name}" VerticalAlignment="Center" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
@@ -1088,7 +1099,8 @@
                                                             <TextBox Grid.Column="2" Text="{Binding LowerShown}" Classes.told="{Binding LowerIsTold}" IsReadOnly="{Binding LowerIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
                                                             <TextBox Grid.Column="3" Text="{Binding UpperShown}" Classes.told="{Binding UpperIsTold}" IsReadOnly="{Binding UpperIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
                                                             <TextBox Grid.Column="4" Text="{Binding Units}" Classes.told="{Binding UnitsAreTold}" IsReadOnly="{Binding UnitsAreTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
-                                                            <TextBlock Grid.Column="5" Text="{Binding ValueFormatted}" VerticalAlignment="Center" Margin="6,0,0,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource AccentSecondary}" />
+                                                            <TextBox Grid.Column="5" Text="{Binding DisplayShown}" Classes.told="{Binding DisplayIsTold}" IsReadOnly="{Binding DisplayIsTold}" ToolTip.Tip="{Binding Hint}" FontSize="11.5" Padding="5,3" Margin="2,0" />
+                                                            <TextBlock Grid.Column="6" Text="{Binding ValueFormatted}" VerticalAlignment="Center" Margin="6,0,0,0" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource AccentSecondary}" />
                                                         </Grid>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
@@ -1108,10 +1120,11 @@
                                             Padding="12"
                                             Margin="0,0,0,10">
                                         <WrapPanel>
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Objective" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptObjective}" Width="105" /></StackPanel>
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Decision (or x=a..b, y=c..d)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptDecision}" Width="145" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Objective" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding OptObjective}" Names="{Binding NameList}" Width="105" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Decision (or x=a..b, y=c..d)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding OptDecision}" Names="{Binding NameList}" Several="True" Width="145" /></StackPanel>
                                             <StackPanel Margin="0,0,10,6"><TextBlock Text="Lower" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptLower}" Width="70" /></StackPanel>
                                             <StackPanel Margin="0,0,10,6"><TextBlock Text="Upper" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptUpper}" Width="70" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Sensitivity (%)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding OptSensitivity}" Watermark="none" Width="80" ToolTip.Tip="Moves each variable by this part of its range to both sides of the optimum" /></StackPanel>
                                             <StackPanel Margin="0,0,10,6"><TextBlock Text="Algorithm" FontSize="11" Foreground="{DynamicResource TextMuted}" /><ComboBox ItemsSource="{Binding AvailableOptAlgos}" SelectedItem="{Binding SelectedOptAlgo}" Width="155" FontSize="12" /></StackPanel>
                                             <CheckBox Content="Maximize" IsChecked="{Binding OptMaximize}" VerticalAlignment="Bottom" Margin="0,0,10,10" />
                                             <CheckBox Content="For each run of" IsVisible="{Binding HasParametricTables}" IsChecked="{Binding ForEachRun}" VerticalAlignment="Bottom" Margin="0,0,6,10" />
@@ -1135,11 +1148,13 @@
                                             Padding="12"
                                             Margin="0,0,0,10">
                                         <WrapPanel>
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Calculated (y, z)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncTarget}" Width="115" /></StackPanel>
-                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Uncertain inputs (T=0.5, P=2%)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><TextBox Text="{Binding UncInputs}" Width="240" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Calculated (y, z)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding UncTarget}" Names="{Binding NameList}" Several="True" Width="115" /></StackPanel>
+                                            <StackPanel Margin="0,0,10,6"><TextBlock Text="Uncertain inputs (T=0.5, P=2%)" FontSize="11" Foreground="{DynamicResource TextMuted}" /><views:NameBox Text="{Binding UncInputs}" Names="{Binding NameList}" Several="True" Width="240" /></StackPanel>
                                             <CheckBox Content="For each run of" IsVisible="{Binding HasParametricTables}" IsChecked="{Binding ForEachRun}" VerticalAlignment="Bottom" Margin="0,0,6,10" />
                                             <ComboBox IsVisible="{Binding HasParametricTables}" IsEnabled="{Binding ForEachRun}" ItemsSource="{Binding ParametricTableNames}" SelectedItem="{Binding SelectedParametricTable}" Width="150" VerticalAlignment="Bottom" Margin="0,0,10,6" />
-                                            <Button Classes="accent" Content="Propagate" Command="{Binding RunUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                                            <Button Classes="accent" Content="Propagate" Command="{Binding RunUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,8,6" />
+                                            <Button Classes="subtle" Content="Open..." ToolTip.Tip="Take the variables and uncertainties from a .UNC file" Command="{Binding OpenUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,6,6" />
+                                            <Button Classes="subtle" Content="Save..." ToolTip.Tip="Keep them in a .UNC file" Command="{Binding SaveUncertaintyCommand}" VerticalAlignment="Bottom" Margin="0,0,0,6" />
                                         </WrapPanel>
                                     </Border>
                                     <TextBox Text="{Binding AnalysisOutputText}" IsReadOnly="True" AcceptsReturn="True" ScrollViewer.HorizontalScrollBarVisibility="Auto"
@@ -1260,9 +1275,9 @@
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
                                         <Button DockPanel.Dock="Right" Classes="accent" Content="Evaluate" Command="{Binding EvaluateCalculatorCommand}" Margin="8,0,0,0" />
-                                        <TextBox Text="{Binding CalcExpression}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12.5" Watermark="Enter any EES expression using solved variables..." />
+                                        <TextBox Text="{Binding CalcExpression}" FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12.5" Watermark="An expression, then Enter" />
                                     </DockPanel>
-                                    <TextBox Text="{Binding CalcOutput}" IsReadOnly="True" AcceptsReturn="True"
+                                    <TextBox Text="{Binding CalcOutput}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                              Background="{DynamicResource CardAltBg}" BorderBrush="{DynamicResource BorderHairline}"
                                              FontFamily="Cascadia Code,Consolas,Monospace" FontSize="12" CornerRadius="8" Padding="12" />
                                 </DockPanel>

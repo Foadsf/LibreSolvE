@@ -95,6 +95,12 @@ public sealed class VariableInfoRowItem : ViewModelBase
     private string _units = "";
     public string Units { get => _units; set => SetProperty(ref _units, value); }
     public bool UnitsAreTold => _directive?.Units != null;
+    private string _display = "";
+    /// <summary>The format of the value: F2, E3, A5, or nothing for the automatic one.</summary>
+    public string Display { get => _display; set { if (SetProperty(ref _display, value ?? "")) { OnPropertyChanged(nameof(DisplayShown)); DisplayChanged?.Invoke(); } } }
+    public bool DisplayIsTold => _directive?.Display != null;
+    public string DisplayShown { get => _directive?.Display ?? _display; set { if (!DisplayIsTold) Display = value; } }
+    public Action? DisplayChanged { get; set; }
 
     private LibreSolvE.Core.Evaluation.VariableDirective? _directive;
     /// <summary>What $VarInfo lines in the equations say about the variable. That counts, and is changed there; what was entered here stays for when the line is gone.</summary>
@@ -105,7 +111,7 @@ public sealed class VariableInfoRowItem : ViewModelBase
         {
             if (_directive == value) return;
             _directive = value;
-            foreach (string name in new[] { nameof(Hint), nameof(GuessIsTold), nameof(LowerIsTold), nameof(UpperIsTold), nameof(UnitsAreTold), nameof(GuessShown), nameof(LowerShown), nameof(UpperShown) }) OnPropertyChanged(name);
+            foreach (string name in new[] { nameof(Hint), nameof(GuessIsTold), nameof(LowerIsTold), nameof(UpperIsTold), nameof(DisplayIsTold), nameof(DisplayShown), nameof(UnitsAreTold), nameof(GuessShown), nameof(LowerShown), nameof(UpperShown) }) OnPropertyChanged(name);
         }
     }
     public string? Hint => _directive == null ? null : "A $VarInfo line in the equations sets " + string.Join(", ", new[] { GuessIsTold ? "the guess" : null, LowerIsTold ? "the lower limit" : null, UpperIsTold ? "the upper limit" : null, UnitsAreTold ? "the units" : null }.OfType<string>().DefaultIfEmpty("the display")) + ".";
@@ -258,7 +264,7 @@ public partial class MainWindowViewModel : ViewModelBase
         get => _selectedLookupTableName;
         set { if (SetProperty(ref _selectedLookupTableName, value)) RefreshLookupTableText(); }
     }
-    private string _lookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+    private string _lookupTableText = "This model has no Lookup table. New Lookup Table and Open Lookup Table in the Tables menu make one.";
     public string LookupTableText { get => _lookupTableText; set => SetProperty(ref _lookupTableText, value); }
 
 
@@ -368,7 +374,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // Interactive Calculator Scratchpad (TCalculator parity)
     private string _calcExpression = "Enthalpy(Water, T=500, P=8000)";
     public string CalcExpression { get => _calcExpression; set => SetProperty(ref _calcExpression, value); }
-    private string _calcOutput = "Evaluate any EES expression against the current solved variables (e.g. w_net / q_in, SIN(pi/6), Enthalpy(Water, T=500, P=8000)).";
+    private string _calcOutput = "Any expression with the variables of the solution, for example\n\n   w_net / q_in\n   sin(pi/6)\n   Enthalpy(Water, T=500, P=8000)";
     public string CalcOutput { get => _calcOutput; set => SetProperty(ref _calcOutput, value); }
 
     // Function & Constant Reference Browser (TFuncInfoDlg / TConstantDlg parity)
@@ -403,6 +409,9 @@ public partial class MainWindowViewModel : ViewModelBase
     public string OptLower { get => _optLower; set => SetProperty(ref _optLower, value); }
     private string _optUpper = "";
     public string OptUpper { get => _optUpper; set => SetProperty(ref _optUpper, value); }
+    private string _optSensitivity = "";
+    /// <summary>By which part of its range, in percent, each variable is moved from the optimum; empty for no sensitivity analysis.</summary>
+    public string OptSensitivity { get => _optSensitivity; set => SetProperty(ref _optSensitivity, value ?? ""); }
     private bool _optMaximize = true;
     public bool OptMaximize { get => _optMaximize; set => SetProperty(ref _optMaximize, value); }
 
@@ -621,11 +630,12 @@ public partial class MainWindowViewModel : ViewModelBase
         ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
         ExitCommand = new RelayCommand(() => _window?.Close());
 
+        _showFormats = () => { if (_lastResult is { Succeeded: true } shown) ShowValues(shown); };
         PopulateFunctionRefs();
         PopulateExamples();
         TakePreferences();
 
-        if (!string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
+        if (Program.InitialTextbookPath == null && !string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
         {
             LoadModelFromDisk(Program.InitialFilePath);
         }
@@ -867,7 +877,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 var metaParts = new List<string>();
                 if (b.DependsOnBlocks != null && b.DependsOnBlocks.Count > 0)
-                    metaParts.Add($"<- Blk {string.Join(",", b.DependsOnBlocks.Select(x => "#" + x))}");
+                    metaParts.Add($"after {(b.DependsOnBlocks.Count == 1 ? "block" : "blocks")} {string.Join(", ", b.DependsOnBlocks.Take(8))}{(b.DependsOnBlocks.Count > 8 ? ", ..." : "")}");
                 if (b.ConditionLog10 > 0.1)
                     metaParts.Add($"log10κ={b.ConditionLog10:F1}");
                 if (b.RetriedWithFallback) metaParts.Add("retried");
@@ -887,7 +897,7 @@ public partial class MainWindowViewModel : ViewModelBase
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
         ShowParametricGrid(); // units may be new
-        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false, LibreSolvE.Core.Session.VariableLook.In(res, _loadedEesDocument));
+        ShowValues(res);
         IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
         RebuildPlots(res, null);
 
@@ -1016,12 +1026,17 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    private readonly Action _showFormats;
+
     private void SyncVariableInfoRows(VariableStore? store, SolverSettings settings, bool solved)
     {
         if (store == null) return;
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
-        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+        // Without a solution the store may lack variables; their guesses and limits are what is needed then, and what was entered must not get lost.
+        var names = new HashSet<string>(store.GetAllVariableNames(), StringComparer.OrdinalIgnoreCase);
+        if (!solved) names.UnionWith(LibreSolvE.Core.Session.ModelScope.NamesIn(EquationsVM.EquationText ?? "", Path.GetDirectoryName(Path.GetFullPath(ModelPath))));
+        foreach (var name in names.OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
         {
             string value = solved ? store.GetVariable(name).ToString("G8", CultureInfo.InvariantCulture) : "";
             string unit = store.GetUnit(name);
@@ -1047,9 +1062,10 @@ public partial class MainWindowViewModel : ViewModelBase
                     row.Units = unit;
             }
             row.Directive = LibreSolvE.Core.Evaluation.VariableDirective.For(name, directives);
+            row.DisplayChanged = _showFormats;
         }
         for (int i = VariableInfoRows.Count - 1; i >= 0; i--)
-            if (!store.HasVariable(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);
+            if (!names.Contains(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);
         ArraysTableText = !solved ? "The model is not solved." : TextGrid.Arrays(store) is { Length: > 0 } arrays ? arrays : "This model has no arrays.";
         SyncParameterSliders(store);
     }
@@ -1164,7 +1180,7 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (string.IsNullOrEmpty(_selectedLookupTableName) || !_activeLookupTables.TryGetTable(_selectedLookupTableName, out var tbl))
         {
-            LookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+            LookupTableText = "This model has no Lookup table. New Lookup Table and Open Lookup Table in the Tables menu make one.";
             ShowLookupGrid();
             return;
         }
@@ -1218,6 +1234,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void UpdateGuessesFromSolution()
     {
+        Record("UpdateGuesses");
         if (_lastResult?.Store == null) return;
         int updated = 0;
         foreach (var row in VariableInfoRows)
@@ -1234,6 +1251,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void ResetAllGuesses()
     {
+        Record("ResetGuesses");
         foreach (var row in VariableInfoRows) row.GuessText = "1";
         StatusText = "Reset all variable guesses to 1.0.";
     }
@@ -1307,7 +1325,7 @@ public partial class MainWindowViewModel : ViewModelBase
     public async void OpenRecent(string path)
     {
         if (!await MayDiscardAsync()) return;
-        try { DropSession(); LoadModelFromDisk(path); await OfferAutosavedAsync(); }
+        try { DropSession(); LoadModelFromDisk(path); Record(Core.Session.MacroText.Open(Path.GetFullPath(path))); await OfferAutosavedAsync(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { StatusText = $"{Path.GetFileName(path)}: {ex.Message}"; }
     }
 
@@ -1536,6 +1554,7 @@ public partial class MainWindowViewModel : ViewModelBase
             if (!string.IsNullOrEmpty(localPath) && File.Exists(localPath))
             {
                 LoadModelFromDisk(localPath);
+                Record(Core.Session.MacroText.Open(localPath));
                 await OfferAutosavedAsync();
             }
             else
@@ -1560,6 +1579,7 @@ public partial class MainWindowViewModel : ViewModelBase
         LowerText = v.Entries("-inf", "+inf").Lower,
         UpperText = v.Entries("-inf", "+inf").Upper,
         Units = v.Units,
+        Display = v.Display,
         ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
     };
 
@@ -1603,10 +1623,11 @@ public partial class MainWindowViewModel : ViewModelBase
     /// <exception cref="FormatException">An entry is wrong; the message names the variable.</exception>
     private static void TakeEntries(EesVariableInfo to, VariableInfoRowItem row, string guess, bool lenient)
     {
-        try { to.SetEntries(guess, row.LowerText, row.UpperText); }
+        try { to.SetEntries(guess, row.LowerText, row.UpperText); to.Display = row.Display; }
         catch (FormatException wrong)
         {
             if (!lenient) throw new FormatException($"Variable Info of {row.Name}: {wrong.Message}", wrong);
+            if (row.Display.Trim().Length > 0) try { to.Display = row.Display; } catch (FormatException) { }
             void Try(string g, string l, string u) { try { to.SetEntries(g, l, u); } catch (FormatException) { } }
             Try(to.Entries("", "").Guess, row.LowerText, to.Entries("", "").Upper);
             Try(to.Entries("", "").Guess, to.Entries("", "").Lower, row.UpperText);
@@ -1653,6 +1674,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? $"; its {(HasDiagram ? "Diagram window" : "tables")} can only be saved in an .ees file" : "")}";
         }
         MarkSaved();
+        Record(Core.Session.MacroText.Save(Path.GetFullPath(_filePath)));
     }
 
     /// <summary>A text file holds only equations. False when the user saves changed tables or a changed Diagram as .ees instead, or not at all.</summary>

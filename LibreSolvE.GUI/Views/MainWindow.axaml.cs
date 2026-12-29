@@ -25,14 +25,27 @@ public partial class MainWindow : Window
         Editor.Names = viewModel.NamesFor;
         Editor.ContextFlyout = EditorCommands(viewModel);
         viewModel.InsertAtCaret = Insert;
+        viewModel.TextbookLoaded = FillTextbookMenu;
+        // The windows that ask for names have the caret where the first one belongs.
+        viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MainWindowViewModel.ActiveWindow) || viewModel.ActiveWindow is not ("MinMax" or "Uncertainty")) return;
+            string key = viewModel.ActiveWindow;
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (Panes.Children.OfType<WindowPane>().First(p => p.Key == key).GetVisualDescendants().OfType<NameBox>().FirstOrDefault() is { IsEffectivelyVisible: true } first && string.IsNullOrEmpty(first.Text)) first.Focus();
+            }, Avalonia.Threading.DispatcherPriority.Background);
+        };
         viewModel.Show("Solution");
 
         // Ahead of the focused control: the editor would otherwise keep Ctrl+Y, Ctrl+E and others for itself.
         AddHandler(KeyDownEvent, OnPreviewKeyDown, RoutingStrategies.Tunnel);
+        AddHandler(KeyUpEvent, OnPreviewKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(GotFocusEvent, (_, e) => { if ((e.Source as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) is { } cells) (_edited, _editedCells) = (null, cells); else if (e.Source is TextBox box) (_edited, _editedCells) = (box, null); }, RoutingStrategies.Bubble);
         Closing += OnClosing;
         if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
-        else Opened += async (_, _) => await viewModel.OfferAutosavedAsync();
+        else Opened += async (_, _) => { if (Program.InitialTextbookPath == null) await viewModel.OfferAutosavedAsync(); };
+        Opened += async (_, _) => await viewModel.FindTextbookAsync(Program.InitialTextbookPath);
     }
 
     private readonly FloatingPanes _floating;
@@ -160,9 +173,28 @@ public partial class MainWindow : Window
         if (RunMenuLetter(e)) { e.Handled = true; return; }
         if (DataContext is not MainWindowViewModel vm) return;
         if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && FindBox.IsFocused) FindNext(vm);
-        else if (CommandFor(vm, e.Key, e.KeyModifiers) is { } command) command();
+        else if (CommandFor(vm, e.Key, e.KeyModifiers) is { } command)
+        {
+            _altWasForCommand = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+            command();
+        }
         else return;
         e.Handled = true;
+    }
+
+    private bool _altWasForCommand;
+
+    /// <summary>Letting go of Alt goes to the menu bar, but not when Alt was part of a key such as Ctrl+Alt+T.</summary>
+    private void OnPreviewKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.LeftAlt or Key.RightAlt) || !_altWasForCommand) return;
+        _altWasForCommand = false;
+        var focused = FocusManager?.GetFocusedElement() as Control;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            MenuBar.Close();
+            if (focused is { IsEffectivelyVisible: true } && focused.FindAncestorOfType<Menu>(true) == null) focused.Focus();
+        });
     }
 
     private static void OpenFind(MainWindowViewModel vm, TextBox box)
@@ -252,6 +284,32 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>EES's Textbook menu, to the right of Help. Names in it are not commands: an underscore in them is no key.</summary>
+    private void FillTextbookMenu(Core.Session.Textbook book)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        TextbookMenu.Items.Clear();
+        void Fill(ItemsControl menu, System.Collections.Generic.IReadOnlyList<Core.Session.TextbookEntry> entries)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.IsLine) { menu.Items.Add(new Separator()); continue; }
+                var item = new MenuItem { Header = entry.Name.Replace("_", "__") };
+                Fill(item, entry.Entries);
+                if (entry.File != null) item.Click += (_, _) => vm.OpenProblem(entry);
+                menu.Items.Add(item);
+                if (entry.Help is not { } help) continue;
+                var about = new MenuItem { Header = "    About this problem", FontSize = 11.5 };
+                about.Click += async (_, _) => await vm.OpenExplanationAsync(help);
+                menu.Items.Add(about);
+            }
+        }
+        Fill(TextbookMenu, book.Entries);
+        if (book.About.Length == 0) return;
+        TextbookMenu.Items.Add(new Separator());
+        TextbookMenu.Items.Add(new MenuItem { Header = new TextBlock { Text = book.About, FontSize = 11.5 }, IsEnabled = false });
+    }
+
     private void OnPlots(object? sender, RoutedEventArgs e) => (DataContext as MainWindowViewModel)?.PlotCommand((sender as Control)?.Tag as string ?? "");
 
     private static ScottPlotViewModel? PlotOf(object? sender) => (sender as Control)?.DataContext is ScottPlotViewModel { IsWindow: true } plot ? plot : null;
@@ -260,7 +318,7 @@ public partial class MainWindow : Window
     private MenuFlyout CommandsFor(ScottPlotViewModel plot)
     {
         var menu = new MenuFlyout();
-        foreach (var (header, command) in new[] { ("_Modify Plot...", "Modify"), ("Modify _Axes...", "Axes"), ("_Overlay Plot...", "Overlay"), ("Curve _Fit...", "Fit"), ("-", ""), ("_Rename...", "Rename"), ("D_uplicate", "Duplicate"), ("_Save as Picture...", "Save"), ("_Copy", "Copy"), ("-", ""), ("_Delete...", "DeleteOne") })
+        foreach (var (header, command) in new[] { ("_Modify Plot...", "Modify"), ("Modify _Axes...", "Axes"), ("_Overlay Plot...", "Overlay"), ("Curve _Fit...", "Fit"), ("-", ""), ("_Rename...", "Rename"), ("D_uplicate", "Duplicate"), ("_Save as Picture...", "Save"), ("_Copy", "Copy"), ("Save _Template...", "SaveTemplate"), ("A_pply Template...", "ApplyTemplate"), ("-", ""), ("_Delete...", "DeleteOne") })
         {
             if (header == "-") { menu.Items.Add(new Separator()); continue; }
             var item = new MenuItem { Header = header };

@@ -30,7 +30,7 @@ public partial class MainWindowViewModel
         {
             (KpiSummary, StatusText) = said;
             try { await Show(_session!, command, plot, axis, tables); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or System.Collections.Generic.KeyNotFoundException) { ErrorBanner = ex.Message; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or System.Collections.Generic.KeyNotFoundException or InvalidDataException) { ErrorBanner = ex.Message; }
         });
     }
 
@@ -72,6 +72,8 @@ public partial class MainWindowViewModel
                 if (await AskAsync("Delete plot", $"Delete '{chosen.Name}'?", "Delete", "Cancel") != 0) return;
                 session.Plots.Remove(chosen);
                 break;
+            case "SaveTemplate": await PlotTemplateAsync(chosen, save: true); return;
+            case "ApplyTemplate": await PlotTemplateAsync(chosen, save: false); return;
             case "Copy": session.Clipboard.Picture = new Core.Plotting.SvgPlotRenderer().RenderToSvg(chosen.Data); StatusText = $"Copied '{chosen.Name}' as an SVG drawing"; return;
             case "Save":
                 var types = new[] { ("PNG picture", "*.png"), ("SVG drawing", "*.svg"), ("PDF document", "*.pdf") };

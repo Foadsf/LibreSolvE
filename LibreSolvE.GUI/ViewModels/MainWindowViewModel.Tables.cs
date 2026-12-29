@@ -24,6 +24,10 @@ public partial class MainWindowViewModel : ITableHost
         .Concat(_lastResult?.VariableNames ?? Array.Empty<string>()).Concat(VariableInfoRows.Select(r => r.Name))
         .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, VariableNameOrder.Instance).ToList();
 
+    private Func<IReadOnlyList<string>>? _nameList;
+    /// <summary>For the fields that offer the variables: they ask when they are used.</summary>
+    public Func<IReadOnlyList<string>> NameList => _nameList ??= () => VariableNames;
+
     public double Evaluate(string expression) => ModelSession.ScopeOf(_lastResult, _activeLookupTables, Path.GetDirectoryName(Path.GetFullPath(ModelPath))).Number(expression);
 
     public void TableChanged(GridTable table) => _tablesChanged = true;

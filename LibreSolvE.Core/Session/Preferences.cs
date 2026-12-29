@@ -14,6 +14,8 @@ public sealed class Preferences
 {
     /// <summary>Folders with .LIB, .LKT and DLL files that every model can use, besides Userlib and LSE_USERLIB_DIR.</summary>
     public List<string> LibraryFolders { get; set; } = new();
+    /// <summary>Files in those folders that models do not use; the Library Manager keeps the list.</summary>
+    public List<string> SkippedLibraries { get; set; } = new();
     /// <summary>What a new model says after $UnitSystem; empty for no line.</summary>
     public string UnitSystem { get; set; } = "";
     /// <summary>0 for no autosave.</summary>
@@ -36,6 +38,7 @@ public sealed class Preferences
         {
             var read = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path ?? DefaultPath), Format) ?? new();
             read.LibraryFolders ??= new();
+            read.SkippedLibraries ??= new();
             read.UnitSystem ??= "";
             read.Letters = new(read.Letters?.Where(l => l.Value != null).ToDictionary(l => char.ToUpperInvariant(l.Key), l => l.Value) ?? new());
             (read.AutosaveMinutes, read.FontSize) = (Math.Clamp(read.AutosaveMinutes, 0, 600), Math.Clamp(read.FontSize, 8, 40));
@@ -59,6 +62,7 @@ public sealed class Preferences
     public void Apply()
     {
         UserlibLoader.PreferredFolders = LibraryFolders.ToList();
+        UserlibLoader.SkippedFiles = SkippedLibraries.ToList();
         SolverSettings.PreferredDefaults = Letters.Count == 0 ? null : new Dictionary<char, LetterDefault>(Letters);
     }
 

@@ -354,7 +354,7 @@ public sealed partial class ModelSession
             if (upper != null) info.UpperFrom = null;
             Options.SolverSettings.SetBounds(name, lower != null || info.LowerFrom == null ? lo : null, upper != null || info.UpperFrom == null ? hi : null);
         }
-        if (display is { Length: > 1 } && "FEA".IndexOf(char.ToUpperInvariant(display[0])) is >= 0 and var style && byte.TryParse(display.AsSpan(1), out byte digits)) info.Format = ((byte)(style + 1), digits);
+        if (display is { Length: > 1 } && "FEA".Contains(char.ToUpperInvariant(display[0]))) info.Display = display;
         if (units != null)
         {
             info.Units = units;
@@ -653,19 +653,9 @@ public sealed partial class ModelSession
 
     private void SaveVariableInfo(string file)
     {
-        // As $VarInfo lines, which an equation file or $Include can read.
-        var text = new StringBuilder();
-        foreach (var v in Document.Variables.Where(v => v.HasNonDefaultGuess || v.GuessFrom != null || v.HasLimits || v.Units.Length > 0))
-        {
-            string Number(double value) => ModelFiles.Number(value);
-            text.Append("$VarInfo ").Append(v.Name);
-            if (v.GuessFrom != null || v.HasNonDefaultGuess) text.Append(" guess=").Append(v.GuessFrom ?? Number(v.GuessValue));
-            if (v.LowerFrom != null || v.LowerBound != null) text.Append(" lower=").Append(v.LowerFrom ?? Number(v.LowerBound!.Value));
-            if (v.UpperFrom != null || v.UpperBound != null) text.Append(" upper=").Append(v.UpperFrom ?? Number(v.UpperBound!.Value));
-            if (v.Units.Length > 0) text.Append(" units='").Append(v.Units).Append('\'');
-            text.Append("\r\n");
-        }
-        Write(file, text.ToString(), false);
+        // Other variables in a file that exists keep their lines, as in EES.
+        string path = ModelFiles.Resolve(file, Folder), existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        Write(file, VariableFile.Text(Document.Variables, existing), false);
     }
 
     /// <summary>Puts the solution, the tables and the plots as they are now in a document that is to be saved.</summary>

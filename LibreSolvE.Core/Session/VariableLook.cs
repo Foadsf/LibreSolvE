@@ -17,15 +17,20 @@ public sealed record VariableLook(string? Value, string? Alternate, bool Bold, b
     /// <summary>Gives the look of each variable of a solution.</summary>
     public static Func<string, VariableLook> In(LseExecutionResult result, EesDocument? document)
     {
+        var formats = document?.Variables.Where(v => v.Display.Length > 0).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Display, StringComparer.OrdinalIgnoreCase);
+        return WithFormats(result, name => formats?.GetValueOrDefault(name));
+    }
+
+    /// <param name="format">The display format of a variable in the Variable Info window, such as F2; null or empty for the automatic one.</param>
+    public static Func<string, VariableLook> WithFormats(LseExecutionResult result, Func<string, string?> format)
+    {
         var directives = VariableDirective.In(result.Ast);
-        var records = document?.Variables.Where(v => v.Format.Style is 1 or 2).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Format, StringComparer.OrdinalIgnoreCase);
         return name =>
         {
             var told = directives.Count == 0 ? null : VariableDirective.For(name, directives);
             if (result.Store is not { } store || !store.HasVariable(name)) return told == null ? Plain : Styled(told, null, null);
             double value = store.GetVariable(name);
-            string? text = told?.Display is { } display ? Format(value, display)
-                : records != null && records.TryGetValue(name, out var format) && double.IsFinite(value) ? DiagramScene.Number(value, format) : null;
+            string? text = (told?.Display ?? format(name)) is { } display ? Format(value, display) : null;
             return told == null ? text == null ? Plain : Plain with { Value = text } : Styled(told, text, InOtherUnits(value, store.GetUnit(name), told.AltUnits));
         };
     }

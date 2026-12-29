@@ -146,7 +146,7 @@ public sealed class PrintJob
         _pdf.NewPage(_width, _height);
         _title = title;
         _pdf.Text(Margin, Margin - 14, title, 11, bold: true);
-        string file = Path.GetFileName(_session.ModelPath), page = $"{_pdf.PageCount}";
+        string file = Path.GetFileName(_session?.ModelPath) ?? "", page = $"{_pdf.PageCount}";
         _pdf.Text(_width - Margin - PdfWriter.Measure(new[] { new TextRun(file, 0, false, false, false) }, 9), Margin - 14, file, 9);
         _pdf.Line(Margin, Margin - 8, _width - Margin, Margin - 8);
         _pdf.Text(_width / 2 - 3, _height - Margin / 2, page, 9);

@@ -101,6 +101,22 @@ public sealed partial class EesVariableInfo
     public bool IsStringVariable { get; set; }
     /// <summary>How EES shows the value: 3 automatically, 1 with fixed decimals, 2 as a power of ten, 4 text; then the number of figures.</summary>
     internal (byte Style, byte Digits) Format { get; set; } = (3, 3);
+    /// <summary>The same as text: F2 for two decimals, E3 for a power of ten, A5 for that many figures; empty for the automatic format.</summary>
+    /// <exception cref="FormatException">There is no such format.</exception>
+    public string Display
+    {
+        get => Format switch { (1, var d) => $"F{d}", (2, var d) => $"E{d}", (3, not 3 and var d) => $"A{d}", _ => "" };
+        set
+        {
+            string text = value?.Trim() ?? "";
+            if (text == Display || Format.Style == 4) return;
+            int style = text.Length == 0 ? 2 : "FEA".IndexOf(char.ToUpperInvariant(text[0]));
+            byte digits = 3;
+            if (style < 0 || text.Length > 1 && !(byte.TryParse(text.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out digits) && digits <= 12))
+                throw new FormatException($"'{text}' is no display format. Write F2 for two decimals, E3 for a power of ten with three, A5 for five figures, or nothing for the automatic format.");
+            Format = ((byte)(style + 1), digits);
+        }
+    }
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
     internal int RecordIndex { get; set; } = -1;
 }

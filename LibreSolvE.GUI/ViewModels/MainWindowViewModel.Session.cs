@@ -177,7 +177,7 @@ public partial class MainWindowViewModel
     /// <param name="part">The window that is chosen first, such as Diag; null for the equations and the solution.</param>
     private void Print(string? part) => WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
     {
-        KpiSummary = StatusText = "Ready";
+        StatusText = "Ready";
         if (_window == null) return;
         var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2);
         await dialog.ShowDialog(_window);

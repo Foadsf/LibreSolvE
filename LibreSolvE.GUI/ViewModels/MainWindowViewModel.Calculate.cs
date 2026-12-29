@@ -85,7 +85,11 @@ public partial class MainWindowViewModel
         KpiSummary = StatusText = "Stopped";
     }
 
-    private void RunFile() => Solve(null);
+    private void RunFile()
+    {
+        Record("Solve");
+        Solve(null);
+    }
 
     private void Solve(Action? afterwards)
     {
@@ -165,6 +169,7 @@ public partial class MainWindowViewModel
         string yColumn = SweepPlotY.Trim();
         if (StoredTable is { } table)
         {
+            Record(Core.Session.MacroText.SolveTable(table.Name));
             WithSession($"Solving {table.Name}", session => session.SolveTable(table), result =>
                 ShowTable(table.Name, result, result.Columns.Contains(yColumn, StringComparer.OrdinalIgnoreCase) ? yColumn : table.ComputedColumns.FirstOrDefault() ?? ""));
             return;
@@ -213,12 +218,20 @@ public partial class MainWindowViewModel
                     if (range.Length != 2) throw new FormatException("Give each varied variable its limits, for example x=0..10, y=1..5.");
                     return (sides[0].Trim(), Parse(range[0].Trim(), sides[0].Trim()), Parse(range[1].Trim(), sides[0].Trim()));
                 }).ToList()
-                : new List<(string, double, double)> { (decision, Parse(OptLower, "Lower"), Parse(OptUpper, "Upper")) };
+                : OptLower.Trim().Length + OptUpper.Trim().Length > 0 ? new List<(string, double, double)> { (decision, Parse(OptLower, "Lower"), Parse(OptUpper, "Upper")) }
+                : decision.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(name =>
+                {
+                    var row = VariableInfoRows.FirstOrDefault(r => r.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                    double Limit(string? text) => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) ? v : throw new FormatException($"{name} needs limits: fill in Lower and Upper here or in Variable Info (F9).");
+                    return (name, Limit(row?.LowerShown), Limit(row?.UpperShown));
+                }).ToList();
             if (OptObjective.Trim().Length == 0 || decision.Length == 0) throw new FormatException("Name the variable to optimize and the variable to vary.");
-            spec = new OptimizationSpec(OptObjective.Trim(), bounds, OptMaximize, GetSelectedOptAlgo());
+            spec = new OptimizationSpec(OptObjective.Trim(), bounds, OptMaximize, GetSelectedOptAlgo(), SensitivityPercent: OptSensitivity.Trim().Length == 0 ? 0 : Parse(OptSensitivity.Trim().TrimEnd('%'), "Sensitivity"));
+            if (spec.SensitivityPercent is < 0 or > 100) throw new FormatException("The sensitivity is a part of the range from 0 to 100 percent.");
         }
         catch (FormatException ex) { ErrorBanner = ex.Message; return; }
 
+        Record(Core.Session.MacroText.Optimize(spec, ForEachRun ? StoredTable?.Name : null));
         string goal = $"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}";
         if (ForEachRun && StoredTable is { } table)
             WithSession("Min/Max Table", session => session.OptimizeTable(table, spec, 1, int.MaxValue), result =>
@@ -230,7 +243,8 @@ public partial class MainWindowViewModel
             WithSession("Min/Max", session => session.Optimize(spec), best =>
             {
                 if (best.Solution != null) ShowSolution(best.Solution, BuildActiveSolverSettings(lenient: true));
-                AnalysisOutputText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}\n" + string.Concat(best.OptimalDecisionVariables.Select(d => $"  at {d.Key} = {TextGrid.Number(d.Value)}\n")) + $"\n{best.Evaluations} solutions, {best.AlgorithmUsed}";
+                AnalysisOutputText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}\n" + string.Concat(best.OptimalDecisionVariables.Select(d => $"  at {d.Key} = {TextGrid.Number(d.Value)}\n")) + $"\n{best.Evaluations} solutions, {best.AlgorithmUsed}"
+                    + (best.Sensitivity.Count == 0 ? "" : $"\n\nEach variable moved by {spec.SensitivityPercent:0.##} % of its range, the others at the optimum:\n\n{best.SensitivityText()}");
                 KpiSummary = StatusText = $"{goal} = {TextGrid.Number(best.OptimalObjective)}";
             });
     }
@@ -246,6 +260,7 @@ public partial class MainWindowViewModel
         }
         catch (FormatException ex) { ErrorBanner = ex.Message; return; }
 
+        Record(Core.Session.MacroText.Uncertainty(targets, inputs, ForEachRun ? StoredTable?.Name : null));
         if (ForEachRun && StoredTable is { } table)
             WithSession("Uncertainty Table", session => session.PropagateTable(table, targets, inputs, 1, int.MaxValue), result =>
             {

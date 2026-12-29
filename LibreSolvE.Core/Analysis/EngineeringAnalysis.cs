@@ -1004,6 +1004,9 @@ public sealed partial class UncertaintyResult
     public List<UncertaintyContribution> Contributions { get; } = new();
 }
 
+/// <summary>The optimized variable when one of the others is a little below and above its optimum. Null where the model does not solve.</summary>
+public sealed record OptimumSensitivity(string Variable, double Lower, double? AtLower, double Optimum, double Higher, double? AtHigher);
+
 public sealed partial class OptimizationResult
 {
     /// <summary>Why no optimum was found.</summary>
@@ -1015,6 +1018,19 @@ public sealed partial class OptimizationResult
     public string AlgorithmUsed { get; set; } = "";
     public Dictionary<string, double> OptimalDecisionVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int Evaluations { get; set; }
+    /// <summary>How flat the optimum is, for each variable that was varied; empty unless it was asked for.</summary>
+    public List<OptimumSensitivity> Sensitivity { get; } = new();
+
+    /// <summary>The sensitivity as a table; empty text without one.</summary>
+    public string SensitivityText()
+    {
+        if (Sensitivity.Count == 0) return "";
+        static string N(double? v) => v is { } n ? n.ToString("G6", System.Globalization.CultureInfo.InvariantCulture) : "no solution";
+        int wide = Math.Max(10, Sensitivity.Max(s => s.Variable.Length)), goal = Math.Max(13, ObjectiveVariable.Length + 2);
+        string head = $"{"".PadRight(wide)} {"lower",12} {ObjectiveVariable.PadLeft(goal)} {"optimum",12} {"higher",12} {ObjectiveVariable.PadLeft(goal)}\n";
+        return head + string.Concat(Sensitivity.Select(s => $"{s.Variable.PadRight(wide)} {N(s.Lower),12} {N(s.AtLower).PadLeft(goal)} {N(s.Optimum),12} {N(s.Higher),12} {N(s.AtHigher).PadLeft(goal)}\n"));
+    }
+
     /// <summary>All variables at the optimum, as after EES's Min/Max command.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public LseExecutionResult? Solution { get; set; }
