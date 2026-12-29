@@ -34,9 +34,12 @@ public sealed class Preferences
     /// <summary>The saved preferences, or those of a new installation when there are none or the file is damaged.</summary>
     public static Preferences Load(string? path = null)
     {
+        path ??= DefaultPath;
+        // Reading a file that is not there costs more time than all of the rest: the exception.
+        if (!File.Exists(path)) return new();
         try
         {
-            var read = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path ?? DefaultPath), Format) ?? new();
+            var read = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path), Format) ?? new();
             read.LibraryFolders ??= new();
             read.SkippedLibraries ??= new();
             read.UnitSystem ??= "";

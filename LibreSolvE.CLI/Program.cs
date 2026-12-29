@@ -608,11 +608,7 @@ internal static class Program
         // Solution table
         if (result.Store != null)
         {
-            var tbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.SlateBlue3);
-            tbl.AddColumn("[bold cyan]Variable[/]");
-            tbl.AddColumn(new TableColumn("[bold cyan]Value[/]").RightAligned());
-            tbl.AddColumn("[bold cyan]Units[/]");
-            tbl.AddColumn("[bold cyan]Source[/]");
+            var rows = new List<(string Name, string Value, string Units, string Source)>();
 
             var bound = result.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             const int LongArray = 200;
@@ -622,29 +618,30 @@ internal static class Program
             {
                 var values = names.Select(result.Store.GetVariable).ToList();
                 string unit = result.Store.GetUnit(names[0]);
-                tbl.AddRow(Markup.Escape(array + "[...]"),
+                rows.Add((Markup.Escape(array + "[...]"),
                     string.Create(CultureInfo.InvariantCulture, $"{values.Min():G6} to {values.Max():G6}"),
-                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]");
+                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]"));
             }
             var looks = LibreSolvE.Core.Session.VariableLook.In(result, null);
             foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 if (name.EndsWith(']') && arrays.ContainsKey(name[..name.IndexOf('[')])) continue;
-                if (looks(name).Hidden) continue;
+                var look = looks(name);
+                if (look.Hidden) continue;
                 double val = result.Store.GetVariable(name);
                 string unit = result.Store.GetUnit(name);
                 string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
-                tbl.AddRow(
+                rows.Add((
                     Markup.Escape(name),
-                    looks(name).Value ?? val.ToString("G10", CultureInfo.InvariantCulture),
-                    (string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]") + (looks(name).Alternate is { } other ? $" [grey]= {Markup.Escape(other)}[/]" : ""),
-                    src);
+                    look.Value ?? val.ToString("G10", CultureInfo.InvariantCulture),
+                    (string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]") + (look.Alternate is { } other ? $" [grey]= {Markup.Escape(other)}[/]" : ""),
+                    src));
             }
             foreach (var kvp in result.Store.GetAllStringVariables().OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
             {
-                tbl.AddRow(Markup.Escape(kvp.Key), $"'{Markup.Escape(kvp.Value)}'", "[grey]-[/]", "[blue]String[/]");
+                rows.Add((Markup.Escape(kvp.Key), $"'{Markup.Escape(kvp.Value)}'", "[grey]-[/]", "[blue]String[/]"));
             }
-            AnsiConsole.Write(tbl);
+            WriteSolution(rows);
         }
 
         foreach (var b in result.BoundInputs)
@@ -708,6 +705,33 @@ internal static class Program
 
         if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
             AnsiConsole.MarkupLine($"[green]Saved {result.Plots.Count} SVG plot(s) to {Markup.Escape(plotDir)}[/]");
+    }
+
+    /// <summary>The table of the variables. A long one is written as plain text: drawing it in colour takes longer than solving the model.</summary>
+    private static void WriteSolution(List<(string Name, string Value, string Units, string Source)> rows)
+    {
+        if (rows.Count <= 1000)
+        {
+            var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.SlateBlue3);
+            table.AddColumn("[bold cyan]Variable[/]").AddColumn(new TableColumn("[bold cyan]Value[/]").RightAligned()).AddColumn("[bold cyan]Units[/]").AddColumn("[bold cyan]Source[/]");
+            foreach (var row in rows) table.AddRow(row.Name, row.Value, row.Units, row.Source);
+            AnsiConsole.Write(table);
+            return;
+        }
+        rows = rows.ConvertAll(r => (Plain(r.Name), Plain(r.Value), Plain(r.Units), Plain(r.Source)));
+        int name = Math.Max(8, rows.Max(r => r.Name.Length)), value = Math.Max(5, rows.Max(r => r.Value.Length)), units = Math.Max(5, rows.Max(r => r.Units.Length)), source = Math.Max(6, rows.Max(r => r.Source.Length));
+        var text = new System.Text.StringBuilder((name + value + units + source + 14) * (rows.Count + 4));
+        string Line(char left, char middle, char right) => $"{left}{string.Join(middle, new[] { name, value, units, source }.Select(w => new string('─', w + 2)))}{right}";
+        void Row((string Name, string Value, string Units, string Source) r)
+            => text.Append("│ ").Append(r.Name.PadRight(name)).Append(" │ ").Append(r.Value.PadLeft(value)).Append(" │ ").Append(r.Units.PadRight(units)).Append(" │ ").Append(r.Source.PadRight(source)).AppendLine(" │");
+        text.AppendLine(Line('╭', '┬', '╮'));
+        Row(("Variable", "Value", "Units", "Source"));
+        text.AppendLine(Line('├', '┼', '┤'));
+        foreach (var row in rows) Row(row);
+        text.AppendLine(Line('╰', '┴', '╯'));
+        Console.Write(text);
+
+        static string Plain(string markup) => markup.Contains('[') || markup.Contains(']') ? Markup.Remove(markup) : markup;
     }
 
     private static void RenderSweep(ParametricTableResult sw)

@@ -6,7 +6,7 @@ using Xunit;
 
 namespace LibreSolvE.Conformance;
 
-/// <summary>A long text is read in parts on several processors. It has to come out as if it had been read in one piece.</summary>
+/// <summary>A long text has to come out as its statements one by one do, and its mistakes with their lines.</summary>
 public class LongTextTests
 {
     private static string Model(int equations, string tail = "")
@@ -22,7 +22,7 @@ public class LongTextTests
     [Fact]
     public void A_long_text_reads_the_same_as_its_statements_one_by_one()
     {
-        // The short text is read in one piece, so it tells what the beginning of the long one has to be.
+        // The short text tells what the beginning of the long one has to be.
         var (brief, full) = (LseEngine.ParseToAst(Model(1200)), LseEngine.ParseToAst(Model(9000)));
         Assert.Equal(1 + 1200 + 400, brief.Statements.Count);
         Assert.Equal(1 + 9000 + 3000, full.Statements.Count);

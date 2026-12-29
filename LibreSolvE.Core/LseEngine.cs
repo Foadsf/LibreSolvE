@@ -165,38 +165,45 @@ public static partial class LseEngine
 
     public static EesFileNode ParseToAst(string sourceText)
     {
-        var inputStream = new AntlrInputStream(sourceText);
-        var lexer = new EesLexer(inputStream);
-        var tokenStream = new CommonTokenStream(lexer);
-        var parser = new EesParser(tokenStream);
         var lines = SourceLines.Of(sourceText);
-        var errorListener = new BetterErrorListener(lines);
-        parser.RemoveErrorListeners();
-        lexer.RemoveErrorListeners();
-        lexer.AddErrorListener(errorListener);
-
-        if (ParseInParts(tokenStream, lines, errorListener) is { } whole) return whole;
-
-        var parseTree = Tree(parser, tokenStream, errorListener);
-        if (lines != null)
-            foreach (var token in tokenStream.GetTokens().OfType<CommonToken>()) token.Line = lines.Own(token.Line);
-        var astBuilder = new AstBuilderVisitor();
-        var root = astBuilder.VisitEesFile(parseTree);
-        if (root is not EesFileNode fileNode)
-            throw new InvalidOperationException("AST root was not EesFileNode.");
-        return fileNode;
+        var reader = new EquationReader(sourceText, lines);
+        var file = new EesFileNode();
+        AntlrInputStream? characters = null;
+        (int Index, int Line)? before = null;
+        while (!reader.AtEnd)
+        {
+            var place = reader.Place;
+            if (!reader.AtDefinition && reader.Next() is { } statement) { file.Statements.Add(statement); before = place; continue; }
+            characters ??= new AntlrInputStream(sourceText);
+            if (reader.AtDefinition && Definition(characters, place, lines, file) is { } next)
+            {
+                if (next < 0) break;
+                before = null;
+                if (reader.ContinueAt(next)) continue;
+                place = reader.Place;
+            }
+            // From the statement before, because the words of a message depend on what a mistake comes after.
+            if (before != null) file.Statements.RemoveAt(file.Statements.Count - 1);
+            Add(ParseByGrammar(characters, before ?? place, lines), file);
+            break;
+        }
+        return file;
     }
+
+    /// <summary>What the grammar files alone make of a text. <see cref="ParseToAst"/> gives the same, faster.</summary>
+    internal static EesFileNode ParseByGrammar(string sourceText) => ParseByGrammar(new AntlrInputStream(sourceText), (0, 1), SourceLines.Of(sourceText));
 
     /// <summary>
     /// Two-stage parsing: the fast SLL prediction accepts nearly every valid text, and whatever it accepts is what full LL
     /// prediction gives. Only a text it rejects is parsed again, with full prediction and error reporting.
     /// </summary>
-    private static EesParser.EesFileContext Tree(EesParser parser, CommonTokenStream tokens, BetterErrorListener errorListener)
+    private static EesFileNode ParseByGrammar(AntlrInputStream characters, (int Index, int Line) from, SourceLines? lines)
     {
-        parser.RemoveErrorListeners();
-        parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.SLL;
-        parser.ErrorHandler = new BailErrorStrategy();
-        try { return parser.eesFile(); }
+        var errorListener = new BetterErrorListener(lines);
+        var parser = FastParser(characters, from, errorListener);
+        var tokens = (CommonTokenStream)parser.TokenStream;
+        EesParser.EesFileContext tree;
+        try { tree = parser.eesFile(); }
         catch (Antlr4.Runtime.Misc.ParseCanceledException)
         {
             tokens.Seek(0);
@@ -204,65 +211,63 @@ public static partial class LseEngine
             parser.AddErrorListener(errorListener);
             parser.ErrorHandler = new DefaultErrorStrategy();
             parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.LL;
-            return parser.eesFile();
+            tree = parser.eesFile();
         }
+        UseOwnLines(tokens, lines);
+        return (EesFileNode)new AstBuilderVisitor().VisitEesFile(tree);
     }
 
-    private const int TokensPerPart = 12_000;
+    private static EesParser FastParser(AntlrInputStream characters, (int Index, int Line) from, BetterErrorListener errorListener)
+    {
+        characters.Seek(from.Index);
+        int column = 0;
+        while (column < from.Index && characters.LA(-1 - column) != '\n') column++;
+        var lexer = new EesLexer(characters) { Line = from.Line, Column = column };
+        lexer.RemoveErrorListeners();
+        lexer.AddErrorListener(errorListener);
+        var parser = new EesParser(new CommonTokenStream(lexer)) { ErrorHandler = new BailErrorStrategy() };
+        parser.RemoveErrorListeners();
+        parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.SLL;
+        return parser;
+    }
 
     /// <summary>
-    /// Reads a long text on several processors. After the last END no block is open, so the equations there can be read in parts that
-    /// begin where an equation ended. An error is told by the part that has it. Null when the text is short.
+    /// Reads one function, procedure or subprogram and tells where the text goes on, -1 for its end. Null when that is not certain: with a
+    /// mistake, or when more follows on the line of its END.
     /// </summary>
-    private static EesFileNode? ParseInParts(CommonTokenStream stream, SourceLines? lines, BetterErrorListener errorListener)
+    private static int? Definition(AntlrInputStream characters, (int Index, int Line) from, SourceLines? lines, EesFileNode file)
     {
-        if (Environment.ProcessorCount < 2) return null;
-        stream.Fill();
-        var tokens = stream.GetTokens();
-        if (tokens.Count < 3 * TokensPerPart) return null;
-        int start = 0;
-        for (int i = tokens.Count - 1; i >= 0; i--)
-            if (tokens[i].Type is EesLexer.END or EesLexer.ENDCASE or EesLexer.ENDIF)
-            {
-                start = i + 1;
-                // END may be followed by the name of what it ends.
-                while (start < tokens.Count && tokens[start].Type is not (EesLexer.SEMI or TokenConstants.EOF)) start++;
-                break;
-            }
-        var ends = new List<int>();
-        for (int i = Math.Max(start, TokensPerPart); i < tokens.Count - TokensPerPart / 2; i++)
-            if (tokens[i].Type == EesLexer.SEMI && (ends.Count == 0 || i - ends[^1] > TokensPerPart)) ends.Add(i + 1);
-        if (ends.Count == 0) return null;
-        ends.Add(tokens.Count);
-
-        var parts = new EesFileNode[ends.Count];
-        var errors = new Exception?[parts.Length];
-        Parallel.For(0, parts.Length, p =>
+        try
         {
-            try
+            var parser = FastParser(characters, from, new BetterErrorListener(lines));
+            var tokens = (CommonTokenStream)parser.TokenStream;
+            var item = parser.topLevelItem();
+            var next = tokens.LT(1);
+            if (next.Type != TokenConstants.EOF && tokens.LT(-1).Type != EesLexer.SEMI) return null;
+            UseOwnLines(tokens, lines);
+            switch (new AstBuilderVisitor().Visit(item))
             {
-                int from = p == 0 ? 0 : ends[p - 1];
-                var part = new List<IToken>(ends[p] - from + 1);
-                // A copy, because a stream numbers its tokens from its own first one.
-                for (int i = from; i < ends[p]; i++) part.Add(new CommonToken(tokens[i]));
-                if (part[^1].Type != TokenConstants.EOF) part.Add(new CommonToken(TokenConstants.EOF) { Line = part[^1].Line, Column = part[^1].Column });
-                var ofPart = new CommonTokenStream(new ListTokenSource(part));
-                var tree = Tree(new EesParser(ofPart), ofPart, errorListener);
-                if (lines != null) foreach (var token in part.OfType<CommonToken>()) token.Line = lines.Own(token.Line);
-                parts[p] = (EesFileNode)new AstBuilderVisitor().VisitEesFile(tree);
+                case FunctionDefNode function: file.Functions.Add(function); break;
+                case ProcedureDefNode procedure: file.Procedures.Add(procedure); break;
+                case SubprogramDefNode subprogram: file.Subprograms.Add(subprogram); break;
+                default: return null;
             }
-            catch (Exception ex) { errors[p] = ex; }
-        });
-        if (errors.FirstOrDefault(e => e != null) is { } first) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
-        var whole = parts[0];
-        foreach (var part in parts.Skip(1))
-        {
-            whole.Functions.AddRange(part.Functions);
-            whole.Procedures.AddRange(part.Procedures);
-            whole.Subprograms.AddRange(part.Subprograms);
-            whole.Statements.AddRange(part.Statements);
+            return next.Type == TokenConstants.EOF ? -1 : next.StartIndex;
         }
-        return whole;
+        catch (Exception mistake) when (mistake is Antlr4.Runtime.Misc.ParseCanceledException or ParsingException) { return null; }
+    }
+
+    private static void UseOwnLines(CommonTokenStream tokens, SourceLines? lines)
+    {
+        if (lines != null) foreach (var token in tokens.GetTokens().OfType<CommonToken>()) token.Line = lines.Own(token.Line);
+    }
+
+    private static void Add(EesFileNode part, EesFileNode whole)
+    {
+        whole.Functions.AddRange(part.Functions);
+        whole.Procedures.AddRange(part.Procedures);
+        whole.Subprograms.AddRange(part.Subprograms);
+        whole.Statements.AddRange(part.Statements);
     }
 
     /// <summary>The version of LibreSolvE, as every frontend shows it.</summary>
@@ -376,7 +381,6 @@ public static partial class LseEngine
             (result.DataDirectives, result.MacroAfter, result.MacroAfterEveryRun) = (pp.DataDirectives, pp.MacroAfterSource, pp.MacroAfterEveryRun);
             string expandedSource = pp.ExpandedSource;
             // A long text is read while its directives and units are looked up.
-            var reading = expandedSource.Length > 100_000 && Environment.ProcessorCount > 1 ? Task.Run(() => ParseToAst(expandedSource)) : null;
             var superset = SupersetDirectiveParser.Extract(expandedSource);
             var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
             if (options.VariableUnits != null)
@@ -388,7 +392,7 @@ public static partial class LseEngine
                         unitsDict[kvp.Key] = kvp.Value;
             }
 
-            var fileNode = reading?.GetAwaiter().GetResult() ?? ParseToAst(expandedSource);
+            var fileNode = ParseToAst(expandedSource);
             result.ParseSucceeded = true;
             result.Ast = fileNode;
             (result.SourceText, result.ExpandedText) = (sourceText, expandedSource);

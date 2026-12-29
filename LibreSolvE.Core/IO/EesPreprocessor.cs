@@ -129,6 +129,11 @@ public static partial class EesPreprocessor
     private static partial Regex StringCompareRegexPattern();
     private static readonly Regex StringCompareRegex = StringCompareRegexPattern();
 
+    // Nearly every line is an equation. These tests are cheap and spare it the regular expressions, which took longer than reading the equations.
+    private static bool Has(string line, string word) => line.Contains(word, StringComparison.OrdinalIgnoreCase);
+    private static bool MayBeHeader(string trimmed) => trimmed.Length > 0 && trimmed[0] is 'F' or 'f' or 'P' or 'p' or 'S' or 's' or 'M' or 'm';
+    private static bool IsHeader(string trimmed) => MayBeHeader(trimmed) && HeaderRegex.IsMatch(trimmed);
+
     public static EesPreprocessResult Process(string sourceText, EesPreprocessContext? ctx = null)
     {
         ctx ??= new EesPreprocessContext();
@@ -149,13 +154,14 @@ public static partial class EesPreprocessor
         foreach (var raw in rawLines)
         {
             string trimmed = raw.Trim();
-            if (HeaderRegex.IsMatch(trimmed)) inBody = true;
+            bool command = trimmed.StartsWith('$');
+            if (IsHeader(trimmed)) inBody = true;
             else if (inBody && Regex.IsMatch(trimmed, @"^END\b(?!\s*(IF|CASE))", RegexOptions.IgnoreCase)) inBody = false;
             if (macro) { macro = !trimmed.StartsWith("$EndMacro", StringComparison.OrdinalIgnoreCase); continue; }
-            macro = RunMacroAfterRegex.Match(trimmed) is { Success: true } starts && starts.Groups[2].Value.Trim().Length == 0;
-            if (Regex.Match(trimmed, @"^\$([A-Za-z_]+)") is { Success: true } directive) Remark(directive.Groups[1].Value, result);
-            if (Regex.IsMatch(trimmed, @"^\$IF(NOT)?\b", RegexOptions.IgnoreCase)) conditionals++;
-            else if (Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase)) conditionals--;
+            macro = command && RunMacroAfterRegex.Match(trimmed) is { Success: true } starts && starts.Groups[2].Value.Trim().Length == 0;
+            if (command && Regex.Match(trimmed, @"^\$([A-Za-z_]+)") is { Success: true } directive) Remark(directive.Groups[1].Value, result);
+            if (command && Regex.IsMatch(trimmed, @"^\$IF(NOT)?\b", RegexOptions.IgnoreCase)) conditionals++;
+            else if (command && Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase)) conditionals--;
             if (trimmed.StartsWith("$UnitSystem", StringComparison.OrdinalIgnoreCase))
                 unitSys.ApplyDirective(trimmed);
             else if (trimmed.StartsWith("$Complex", StringComparison.OrdinalIgnoreCase))
@@ -168,7 +174,7 @@ public static partial class EesPreprocessor
                 result.CheckUnitsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
             else if (trimmed.StartsWith("$Warnings", StringComparison.OrdinalIgnoreCase))
                 result.WarningsEnabled = !trimmed.Contains("Off", StringComparison.OrdinalIgnoreCase);
-            else if (conditionals <= 0 && StringAssignRegex.Match(trimmed) is { Success: true } sm)
+            else if (conditionals <= 0 && trimmed.Contains('\'') && StringAssignRegex.Match(trimmed) is { Success: true } sm)
                 stringVars[sm.Groups[1].Value] = sm.Groups[2].Value;
         }
 
@@ -187,9 +193,10 @@ public static partial class EesPreprocessor
         {
             string trimmed = line.Trim();
             bool parentActive = ifStack.Count == 0 || ifStack.Peek().Active;
+            bool command = trimmed.StartsWith('$');
 
             // Handle $RunMacroAfter ... $EndMacro, and $RunMacroAfter file.emf
-            if (!inMacro && RunMacroAfterRegex.Match(trimmed) is { Success: true } runMacro)
+            if (command && !inMacro && RunMacroAfterRegex.Match(trimmed) is { Success: true } runMacro)
             {
                 bool wanted = parentActive;
                 if (wanted) result.MacroAfterEveryRun = runMacro.Groups[1].Success;
@@ -234,7 +241,7 @@ public static partial class EesPreprocessor
             }
 
             // Handle $IF / $IFNOT / $ELSEIF / $ELSE / $ENDIF
-            if (Regex.IsMatch(trimmed, @"^\$IFNOT\b", RegexOptions.IgnoreCase))
+            if (command && Regex.IsMatch(trimmed, @"^\$IFNOT\b", RegexOptions.IgnoreCase))
             {
                 string cond = trimmed.Length > 6 ? trimmed[6..].Trim() : string.Empty;
                 bool eval = !EvaluateCondition(cond, ctx, unitSys, stringVars, result.ComplexModeRequested);
@@ -243,7 +250,7 @@ public static partial class EesPreprocessor
                 outLines.Add("{ $IFNOT }");
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^\$IF\b", RegexOptions.IgnoreCase))
+            if (command && Regex.IsMatch(trimmed, @"^\$IF\b", RegexOptions.IgnoreCase))
             {
                 string cond = trimmed.Length > 3 ? trimmed[3..].Trim() : string.Empty;
                 bool eval = EvaluateCondition(cond, ctx, unitSys, stringVars, result.ComplexModeRequested);
@@ -252,7 +259,7 @@ public static partial class EesPreprocessor
                 outLines.Add("{ $IF }");
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^\$ELSEIF\b", RegexOptions.IgnoreCase))
+            if (command && Regex.IsMatch(trimmed, @"^\$ELSEIF\b", RegexOptions.IgnoreCase))
             {
                 if (ifStack.Count > 0)
                 {
@@ -265,7 +272,7 @@ public static partial class EesPreprocessor
                 outLines.Add("{ $ELSEIF }");
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^\$ELSE\b", RegexOptions.IgnoreCase))
+            if (command && Regex.IsMatch(trimmed, @"^\$ELSE\b", RegexOptions.IgnoreCase))
             {
                 if (ifStack.Count > 0)
                 {
@@ -276,7 +283,7 @@ public static partial class EesPreprocessor
                 outLines.Add("{ $ELSE }");
                 continue;
             }
-            if (Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase))
+            if (command && Regex.IsMatch(trimmed, @"^\$ENDIF\b", RegexOptions.IgnoreCase))
             {
                 if (ifStack.Count > 0) ifStack.Pop();
                 outLines.Add("{ $ENDIF }");
@@ -312,8 +319,8 @@ public static partial class EesPreprocessor
             else
             {
                 // $Input and $Import 'clipboard' name values that come from outside. They stay undefined unless the caller supplies them.
-                var inpMatch = InputDirectiveRegex.Match(trimmed);
-                var impMatch = ImportClipboardRegex.Match(trimmed);
+                var inpMatch = command ? InputDirectiveRegex.Match(trimmed) : Match.Empty;
+                var impMatch = command ? ImportClipboardRegex.Match(trimmed) : Match.Empty;
                 if (inpMatch.Success || impMatch.Success)
                 {
                     string names = inpMatch.Success ? inpMatch.Groups[1].Value : Regex.Replace(impMatch.Groups[1].Value, @"""[^""]*""|\{[^}]*\}", "");
@@ -325,27 +332,27 @@ public static partial class EesPreprocessor
                 }
 
                 // A lone END closes a subprogram: IF, REPEAT and DUPLICATE have endings of their own or appear in the main program only.
-                if (HeaderRegex.IsMatch(trimmed)) subprogramDepth = 1;
+                if (IsHeader(trimmed)) subprogramDepth = 1;
                 else if (subprogramDepth > 0 && Regex.IsMatch(trimmed, @"^END\b(?!\s*(IF|CASE))", RegexOptions.IgnoreCase)) subprogramDepth = 0;
-                if (subprogramDepth == 0 && DataDirectiveRegex.IsMatch(trimmed)) result.DataDirectives.Add(WithoutLineComments(trimmed));
+                if (command && subprogramDepth == 0 && DataDirectiveRegex.IsMatch(trimmed)) result.DataDirectives.Add(WithoutLineComments(trimmed));
 
                 string emitLine = line;
 
                 // EES ignores what follows END on its line: "End Kelvin_ber(x)", "end thermal conductivity".
-                emitLine = KeywordAsNameRegex.Replace(emitLine, m => m.Groups[1].Success ? m.Value : m.Groups[2].Value + m.Groups[3].Value + m.Groups[4].Value + "_");
-                var endLine = EndWithTrailerRegex.Match(emitLine);
-                if (endLine.Success) emitLine = endLine.Groups[1].Value;
+                bool ends = Has(emitLine, "END");
+                if (ends || Has(emitLine, "AND")) emitLine = KeywordAsNameRegex.Replace(emitLine, m => m.Groups[1].Success ? m.Value : m.Groups[2].Value + m.Groups[3].Value + m.Groups[4].Value + "_");
+                if (ends && EndWithTrailerRegex.Match(emitLine) is { Success: true } endLine) emitLine = endLine.Groups[1].Value;
 
-                emitLine = GluedHeaderRegex.Replace(emitLine, "$1 ");      // "FunctionF3D_32(w,h,d)" is accepted by EES
-                if (HeaderRegex.IsMatch(emitLine)) emitLine = DoubledCommaRegex.Replace(emitLine, ",");     // "function F3D_69(r_c, r_1,r_2,,r_3)", also EES's
+                if (MayBeHeader(trimmed)) emitLine = GluedHeaderRegex.Replace(emitLine, "$1 ");      // "FunctionF3D_32(w,h,d)" is accepted by EES
+                if (IsHeader(emitLine.TrimStart())) emitLine = DoubledCommaRegex.Replace(emitLine, ",");     // "function F3D_69(r_c, r_1,r_2,,r_3)", also EES's
 
                 // In the text of Call Error and Call Warning, EES lets a quoted name stand unescaped: 'The number of sides 'N' must be ...'
-                var message = ErrorMessageRegex.Match(emitLine);
+                var message = Has(emitLine, "CALL") ? ErrorMessageRegex.Match(emitLine) : Match.Empty;
                 if (message.Success && !Regex.IsMatch(message.Groups[2].Value, @"'\s*,|''"))
                     emitLine = message.Groups[1].Value + message.Groups[2].Value.Replace("'", "''") + message.Groups[3].Value;
 
                 // Normalize single-line procedural IF cond THEN stmt -> append ENDIF so ANTLR never steals an enclosing ENDIF
-                if (!trimmed.StartsWith("$") && !trimmed.StartsWith("\"") && !trimmed.StartsWith("{"))
+                if (!command && Has(emitLine, "THEN") && !trimmed.StartsWith("\"") && !trimmed.StartsWith("{"))
                 {
                     var slm = SingleLineIfRegex.Match(emitLine);
                     if (slm.Success)

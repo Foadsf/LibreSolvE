@@ -565,20 +565,25 @@ public partial class StatementExecutor
                 lhsCount[lv.Name] = lhsCount.GetValueOrDefault(lv.Name) + 1;
 
         // Multi-pass seeding of simple scalar definitions (e.g., `M = 21`, `n = 5`, `L = 1.0`) so DUPLICATE bounds work
+        List<EquationNode>? open = null;
         for (int pass = 0; pass < 4; pass++)
         {
             bool progress = false;
-            foreach (var stmt in statements)
+            var later = new List<EquationNode>();
+            foreach (var eq in open ?? statements.OfType<EquationNode>())
             {
-                if (stmt is not EquationNode eq) continue;
                 if (eq.LeftHandSide is not VariableNode lv || lv.Name.EndsWith('$')) continue;
                 if (lhsCount.GetValueOrDefault(lv.Name) > 1) continue;
                 if (_variableStore.IsUserExplicitlySet(lv.Name)) continue;
-                if (ContainsIntegral(eq.RightHandSide)) continue;
+                if (pass == 0 && ContainsIntegral(eq.RightHandSide)) continue;
 
                 var rhsVars = CollectVars(eq.RightHandSide);
                 if (rhsVars.Contains(lv.Name)) continue;
-                if (rhsVars.All(v => _variableStore.IsExplicitlySet(v)))
+                later.Add(eq);
+                bool known = true;
+                foreach (string v in rhsVars)
+                    if (!_variableStore.IsExplicitlySet(v)) { known = false; break; }
+                if (known)
                 {
                     try
                     {
@@ -594,6 +599,7 @@ public partial class StatementExecutor
                 }
             }
             if (!progress) break;
+            open = later;
         }
     }
 

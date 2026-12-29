@@ -937,11 +937,21 @@ public static class UnitChecker
 
         // Bidirectional iterative dimensional propagation (forward + backward algebra)
         var eqList = equations.ToList();
+        var names = eqList.ConvertAll(NamesIn);
+        var unknown = new int[eqList.Count];
         for (int pass = 0; pass < 8; pass++)
         {
             bool changed = false;
-            foreach (var eq in eqList)
+            for (int e = 0; e < eqList.Count; e++)
             {
+                var eq = eqList[e];
+                // It tells nothing new when all its variables are known, or when none became known since the last time.
+                if (names[e] is { } ofEquation)
+                {
+                    int open = ofEquation.Count(n => !dims.ContainsKey(n));
+                    if (open == 0 || pass > 0 && open == unknown[e]) continue;
+                    unknown[e] = open;
+                }
                 // Forward: `x = rhs`
                 if (eq.LeftHandSide is VariableNode lv && !dims.ContainsKey(lv.Name))
                 {
@@ -1019,6 +1029,29 @@ public static class UnitChecker
         }
 
         return report;
+    }
+
+    /// <summary>The names of the variables in an equation; null when it has parts whose names are not known in advance.</summary>
+    private static List<string>? NamesIn(EquationNode equation)
+    {
+        var names = new List<string>();
+        return Add(equation.LeftHandSide) && Add(equation.RightHandSide) ? names : null;
+
+        bool Add(ExpressionNode node)
+        {
+            switch (node)
+            {
+                case VariableNode v: names.Add(v.Name); return true;
+                case NumberNode or StringLiteralNode: return true;
+                case UnaryOperationNode u: return Add(u.Operand);
+                case BinaryOperationNode b: return Add(b.Left) && Add(b.Right);
+                case NamedArgNode a: return Add(a.Value);
+                case FunctionCallNode f:
+                    foreach (var argument in f.Arguments) if (!Add(argument)) return false;
+                    return true;
+                default: return false;
+            }
+        }
     }
 
     private static bool TryInferSingleUnknown(
