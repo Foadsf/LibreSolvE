@@ -122,7 +122,7 @@ public partial class MainWindow : Window
             (ctrl, Key.K) => Run(vm.CheckEquationsCommand),
             (ctrlAlt, Key.F) => Run(vm.ToggleFuncInfoCommand),
             (ctrlAlt, Key.U) or (ctrlAlt, Key.S) => () => UnitSystemButton.Flyout?.ShowAt(UnitSystemButton),
-            (ctrl, Key.OemPlus) or (ctrl, Key.Add) => Run(vm.ZoomInCommand),
+            (ctrl, Key.OemPlus) or (ctrlShift, Key.OemPlus) or (ctrl, Key.Add) => Run(vm.ZoomInCommand),
             (ctrl, Key.OemMinus) or (ctrl, Key.Subtract) => Run(vm.ZoomOutCommand),
             (KeyModifiers.None, Key.Escape) => Dismiss(vm),
             _ => null
@@ -222,7 +222,7 @@ public partial class MainWindow : Window
             {
                 Editor.Focus();
                 Editor.CaretIndex = position;
-                Editor.ScrollToLine(line);
+                Editor.Reveal();
             };
             BookmarksMenu.Items.Add(item);
         }
@@ -359,7 +359,7 @@ public partial class MainWindow : Window
         Editor.Focus();
         Editor.CaretIndex = start;
         (Editor.SelectionStart, Editor.SelectionEnd) = (start, end < 0 ? text.Length : end);
-        Editor.ScrollToLine(line - 1);
+        Editor.Reveal();
     }
 
     private void OnEditMenuOpened(object? sender, RoutedEventArgs e)
@@ -429,6 +429,7 @@ public partial class MainWindow : Window
         Editor.CaretIndex = at + vm.FindText.Length;
         Editor.SelectionStart = at;
         Editor.SelectionEnd = at + vm.FindText.Length;
+        Editor.Reveal();
     }
 
     protected override void OnDataContextChanged(EventArgs e)

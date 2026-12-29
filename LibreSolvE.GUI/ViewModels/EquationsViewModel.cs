@@ -14,28 +14,27 @@ namespace LibreSolvE.GUI.ViewModels
             {
                 if (SetProperty(ref _equationText, value))
                 {
-                    OnPropertyChanged(nameof(LineNumbersText));
+                    int lines = value.AsSpan().Count('\n') + 1;
+                    if (lines != _lines)
+                    {
+                        _lines = lines;
+                        _lineNumbers = string.Join("\n", Enumerable.Range(1, lines));
+                        OnPropertyChanged(nameof(LineNumbersText));
+                    }
                     OnPropertyChanged(nameof(LineCountSummary));
                 }
             }
         }
 
-        public string LineNumbersText
-        {
-            get
-            {
-                int lines = string.IsNullOrEmpty(_equationText)
-                    ? 1
-                    : _equationText.Count(c => c == '\n') + 1;
-                return string.Join("\n", Enumerable.Range(1, lines));
-            }
-        }
+        private int _lines = 1;
+        private string _lineNumbers = "1";
+        public string LineNumbersText => _lineNumbers;
 
         public string LineCountSummary
         {
             get
             {
-                int lines = string.IsNullOrEmpty(_equationText) ? 0 : _equationText.Count(c => c == '\n') + 1;
+                int lines = string.IsNullOrEmpty(_equationText) ? 0 : _lines;
                 return lines == 1 ? "1 line" : $"{lines} lines";
             }
         }

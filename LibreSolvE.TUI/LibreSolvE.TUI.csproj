@@ -3,6 +3,8 @@
   <PropertyGroup>
     <!-- Tables run faster without the second recompilation: 18 % less time and 30 % less CPU measured. -->
     <TieredPGO>false</TieredPGO>
+    <!-- The collector that works beside the program made reading a long model three times slower. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>lse-tui</AssemblyName>

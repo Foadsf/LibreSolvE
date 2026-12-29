@@ -41,6 +41,26 @@ public sealed class EquationPresenter : TextPresenter
     private bool _dark;
     private double _size;
     private IReadOnlyList<ValueSpan<TextRunProperties>> _styles = Array.Empty<ValueSpan<TextRunProperties>>();
+    private int[] _starts = { 0 };
+    private Size _letter;
+    /// <summary>Of a long text: the lines that are seen now, and those that are laid out around them and around the caret.</summary>
+    private (int First, int Last) _seen = (0, 100), _around, _aroundCaret;
+    private bool _inPart;
+
+    public EquationPresenter() => EffectiveViewportChanged += (_, e) =>
+    {
+        if (_letter.Height <= 0 || e.EffectiveViewport.Height <= 0) return;
+        _seen = ((int)Math.Max(0, e.EffectiveViewport.Top / _letter.Height), (int)Math.Clamp(e.EffectiveViewport.Bottom / _letter.Height, 0, _starts.Length));
+        if (_inPart && (_seen.First < _around.First || _seen.Last > _around.Last)) InvalidateTextLayout();
+    };
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        // The caret gets its place from the layout, so the line it goes to must be there first.
+        if (_inPart && change.Property == CaretIndexProperty && EquationText.LineOf(_starts, CaretIndex) is var line
+            && !(line > _around.First && line < _around.Last) && !(line > _aroundCaret.First && line < _aroundCaret.Last)) InvalidateTextLayout();
+        base.OnPropertyChanged(change);
+    }
 
     protected override TextLayout CreateTextLayout()
     {
@@ -54,7 +74,18 @@ public sealed class EquationPresenter : TextPresenter
             var italic = new Typeface(FontFamily, FontStyle.Italic, FontWeight, FontStretch);
             var bold = new Typeface(FontFamily, FontStyle, FontWeight.SemiBold, FontStretch);
             var looks = Enum.GetValues<EquationPart>().ToDictionary(p => p, p => (TextRunProperties)new GenericTextRunProperties(p switch { EquationPart.Heading or EquationPart.Keyword => bold, EquationPart.Hidden => italic, _ => typeface }, FontSize, null, EquationInk.Of(p, dark)));
+            _starts = EquationText.StartsOf(text);
+            using (var letter = new TextLayout("0", typeface, FontSize, Foreground, letterSpacing: LetterSpacing)) _letter = new Size(letter.Width, LineHeight > 0 ? LineHeight : letter.Height);
             _styles = EquationColors.Of(text).Where(p => p.Part != EquationPart.Number).Select(p => new ValueSpan<TextRunProperties>(p.Start, p.Length, looks[p.Part])).ToList();
+        }
+        _inPart = _starts.Length > EquationText.Short && TextWrapping == TextWrapping.NoWrap;
+        if (_inPart)
+        {
+            int page = _seen.Last - _seen.First + 1, caret = EquationText.LineOf(_starts, CaretIndex);
+            _around = (_seen.First - page, _seen.Last + page);
+            _aroundCaret = (caret - page, caret + page);
+            var plain = new GenericTextRunProperties(typeface, FontSize, null, Foreground);
+            return new TextLayout(new EquationText(text, _starts, _styles, plain, _letter, _around, _aroundCaret), new GenericTextParagraphProperties(plain, TextAlignment, TextWrapping, _letter.Height, LetterSpacing));
         }
         return new TextLayout(text, typeface, FontSize, Foreground, TextAlignment, TextWrapping, maxWidth: double.PositiveInfinity, maxHeight: double.PositiveInfinity, lineHeight: LineHeight, letterSpacing: LetterSpacing, textStyleOverrides: _styles);
     }
@@ -84,8 +115,7 @@ public sealed class EditorLines : Control
         double height = text.TextLayout.TextLines[0].Height;
         bool dark = ActualThemeVariant == ThemeVariant.Dark;
         string all = Text ?? "";
-        int line = 0;
-        for (int i = 0; i < Math.Min(Caret, all.Length); i++) if (all[i] == '\n') line++;
+        int line = all.AsSpan(0, Math.Min(Caret, all.Length)).Count('\n');
         context.FillRectangle(SceneDrawing.BrushOf(dark ? "#1A2436" : "#F3F7FC"), new Rect(0, text.Bounds.Top + line * height, Bounds.Width, height));
         if (ErrorLine < 1) return;
         var wrong = new Rect(0, text.Bounds.Top + (ErrorLine - 1) * height, Bounds.Width, height);
@@ -193,6 +223,7 @@ public sealed class EquationEditor : TextBox
         if (e.Key == Key.Space && e.KeyModifiers == KeyModifiers.Control) { Offer(1); e.Handled = true; return; }
         if (!_popup.IsOpen)
         {
+            if (e.Key is Key.PageDown or Key.PageUp && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift) { Page(e.Key == Key.PageDown ? 1 : -1, e.KeyModifiers == KeyModifiers.Shift); e.Handled = true; return; }
             if (e.Key == Key.Tab && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift && SelectedText.Contains('\n')) { Indent(e.KeyModifiers == KeyModifiers.Shift); e.Handled = true; }
             return;
         }
@@ -249,6 +280,35 @@ public sealed class EquationEditor : TextBox
         (SelectionStart, SelectionEnd) = (start, start + changed.Length);
     }
 
+    private double LineStep => _text is { } shown && shown.TextLayout.TextLines.Count > 0 ? shown.TextLayout.TextLines[0].Height : 0;
+
+    /// <summary>Moves the caret and the view by what is visible. The editor is as high as its text and the pane around it scrolls, so the text box itself knows no pages.</summary>
+    private void Page(int way, bool select)
+    {
+        if (this.FindAncestorOfType<ScrollViewer>() is not { } pane || LineStep is not (> 0 and var step)) return;
+        string text = Text ?? "";
+        int[] starts = EquationText.StartsOf(text);
+        int from = CaretIndex, line = EquationText.LineOf(starts, from), rows = Math.Max(1, (int)(pane.Viewport.Height / step) - 1);
+        int to = Math.Clamp(line + way * rows, 0, starts.Length - 1);
+        int end = to + 1 < starts.Length ? starts[to + 1] - 1 : text.Length;
+        if (end > starts[to] && end < text.Length && text[end - 1] == '\r') end--;
+        int at = to == line ? way > 0 ? text.Length : 0 : Math.Min(starts[to] + from - starts[line], end);
+        int anchor = SelectionStart;
+        pane.Offset = pane.Offset.WithY(Math.Clamp(pane.Offset.Y + way * rows * step, 0, Math.Max(0, pane.Extent.Height - pane.Viewport.Height)));
+        CaretIndex = at;
+        if (select) (SelectionStart, SelectionEnd) = (anchor, at);
+        else (SelectionStart, SelectionEnd) = (at, at);
+    }
+
+    /// <summary>Scrolls to the caret after a jump, with lines above and below it; does nothing when its line is well in view.</summary>
+    public void Reveal()
+    {
+        if (this.FindAncestorOfType<ScrollViewer>() is not { } pane || LineStep is not (> 0 and var step)) return;
+        double y = Padding.Top + (CaretLine - 1) * step;
+        if (y >= pane.Offset.Y + step && y + 3 * step <= pane.Offset.Y + pane.Viewport.Height) return;
+        pane.Offset = pane.Offset.WithY(Math.Clamp(y - pane.Viewport.Height / 3, 0, Math.Max(0, pane.Extent.Height - pane.Viewport.Height)));
+    }
+
     /// <summary>The line of the caret, counted from 1.</summary>
-    public int CaretLine => (Text ?? "").Take(CaretIndex).Count(c => c == '\n') + 1;
+    public int CaretLine => (Text ?? "").AsSpan(0, Math.Min(CaretIndex, (Text ?? "").Length)).Count('\n') + 1;
 }
