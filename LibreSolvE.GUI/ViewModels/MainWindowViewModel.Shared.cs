@@ -83,7 +83,7 @@ public partial class MainWindowViewModel
     private void ShowValues(LseExecutionResult result)
     {
         var formats = VariableInfoRows.Where(r => !string.IsNullOrWhiteSpace(r.Display)).GroupBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Display, StringComparer.OrdinalIgnoreCase);
-        SolutionVM.UpdateResults(result.Succeeded ? result.Store : null, withArrays: DisplayDirectives.Of(result).ArraysInSolution != false, VariableLook.WithFormats(result, name => formats.GetValueOrDefault(name)));
+        SolutionVM.UpdateResults(result.Succeeded ? result.Store : null, withArrays: DisplayDirectives.Of(result).ArraysInSolution != false, VariableLook.WithFormats(result, name => formats.GetValueOrDefault(name)), !result.Succeeded);
     }
 
     // ----- Uncertainty information (.UNC) -----

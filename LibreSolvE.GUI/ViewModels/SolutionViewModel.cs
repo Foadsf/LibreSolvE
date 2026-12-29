@@ -84,8 +84,9 @@ public class SolutionViewModel : ViewModelBase
         ApplyFilter();
     }
 
-    public void UpdateResults(VariableStore? store, bool withArrays = true, Func<string, LibreSolvE.Core.Session.VariableLook>? looks = null)
+    public void UpdateResults(VariableStore? store, bool withArrays = true, Func<string, LibreSolvE.Core.Session.VariableLook>? looks = null, bool failed = false)
     {
+        _failed = failed;
         var items = new List<VariableResultItem>();
         if (store != null)
         {
@@ -136,13 +137,26 @@ public class SolutionViewModel : ViewModelBase
                 Variables.Add(item);
             }
         }
+        OnPropertyChanged(nameof(EmptyNote));
+        OnPropertyChanged(nameof(IsEmpty));
     }
+
+    /// <summary>In place of the values when there are none.</summary>
+    public string EmptyNote => Variables.Count > 0 ? ""
+        : _allVariables.Count > 0 ? "No variable matches the filter."
+        : _failed ? "No solution. The message at the top says why; Residuals (F11) shows how far each equation got."
+        : "Solve with F2 to see the values here.";
+    public bool IsEmpty => Variables.Count == 0;
+    private bool _failed;
+
+    /// <summary>A comma belongs to names of matrices: T[1,2].</summary>
+    private static string Cell(string text) => text.AsSpan().IndexOfAny(",\"\n") < 0 ? text : "\"" + text.Replace("\"", "\"\"") + "\"";
 
     public string ExportCsv()
     {
         var lines = new List<string> { "Variable,Value,Units,Source" };
         foreach (var v in _allVariables)
-            lines.Add($"{v.Name},{v.ValueFormatted},{v.Units},{v.Source}");
+            lines.Add(string.Join(',', new[] { v.Name, v.ValueFormatted, v.Units, v.Source }.Select(Cell)));
         return string.Join(Environment.NewLine, lines);
     }
 }

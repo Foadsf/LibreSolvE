@@ -295,7 +295,8 @@ of ethylene glycol brine (EES adds a heat of mixing: 97.1 against 73.6 kJ/kg at 
 and the viscosity and conductivity of air and steam (up to 2 %). All 50 of EES's `.LIB` files parse.
 
 **Limits.** An integration stops with an error, not with a partial result, after 2,000,000
-fixed steps. A result whose equations are not satisfied is reported as not solved.
+fixed steps. A result whose equations are not satisfied is reported as not solved, with the lines and how far they got. When equations
+repeat each other and leave variables free, one solution is shown with a warning that there are more.
 
 **Not supported**
 
@@ -304,7 +305,9 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
-- EES's Make Distributable Program, Debug window, Report window and Library Manager. The macro window does not record what you do in the menus.
+- EES's Report window, in which a report is composed by hand; LSE writes a finished report as HTML or LaTeX.
+- `.VAR`, `.EPT` and `.UNC` files written by EES. Their layout is not published; LSE writes and reads its own, which are text.
+- Distributable programs made by EES are not opened. LSE's own Make Distributable Program packs models together with LSE.
 - A text file (`.lse`) holds the equations only. The apps ask before they save a model with tables or a Diagram window as text.
 - Purge Unused Variables leaves an empty record in the `.EES` file where it removes one between others, because tables and
   plots refer to variables by position.
@@ -316,7 +319,10 @@ Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the o
 the engine and compressor cycles, use random numbers (`Beer.EES`, `curvefit.ees`), were stored with other
 equations (`DFQ_1.ees`, `DualAxes.EES`).
 
-Speed has not been compared with EES, because EES was not run for this comparison.
+Speed has not been compared with EES, because EES was not run for this comparison. EES's documented limits are 6,000
+equations (Commercial), 12,000 (Professional) and 24,000 (64-bit Professional). LSE has no such limit: on a laptop with
+an Intel i5-8365U it reads and solves 24,000 coupled linear equations in about 3 s and 50,000 in about 5 s, the start
+of the program included.
 
 ---
 

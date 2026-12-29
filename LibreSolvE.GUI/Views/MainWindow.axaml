@@ -645,7 +645,7 @@
                                                       SelectedItem="{Binding SolutionVM.SelectedPrecision}"
                                                       Width="112"
                                                       FontSize="11.5"
-                                                      ToolTip.Tip="Format Solution Significant Figures (EES TFormatSolnDlg)" />
+                                                      ToolTip.Tip="How many figures of the values to show" />
                                         </StackPanel>
                                         <TextBox
                                                  Watermark="Filter variables or units..."
@@ -695,6 +695,8 @@
                                         </Grid>
                                         <Border DockPanel.Dock="Top" Height="1" Background="{DynamicResource BorderHairline}" Margin="0,0,0,4" />
 
+                                        <TextBlock DockPanel.Dock="Top" IsVisible="{Binding SolutionVM.IsEmpty}" Text="{Binding SolutionVM.EmptyNote}" TextWrapping="Wrap" TextAlignment="Center"
+                                                   Foreground="{DynamicResource TextMuted}" FontSize="12.5" Margin="24,40" />
                                         <ScrollViewer>
                                             <ItemsControl ItemsSource="{Binding SolutionVM.Variables}">
                                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
@@ -781,7 +783,7 @@
                                                                 <TextBlock Grid.Column="0" Text="{Binding Index, StringFormat='Block {0}'}" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimary}" FontSize="12" />
                                                                 <TextBlock Grid.Column="1" Text="{Binding Size, StringFormat='{}{0} eq.'}" FontSize="12" Foreground="{DynamicResource TextPrimary}" />
                                                                 <TextBlock Grid.Column="2" Text="{Binding Method}" Foreground="{DynamicResource AccentSecondary}" FontSize="12" />
-                                                                <TextBlock Grid.Column="3" Text="{Binding Iterations, StringFormat='{}{0} steps'}" Foreground="{DynamicResource TextMuted}" FontSize="12" />
+                                                                <TextBlock Grid.Column="3" Text="{Binding Steps}" Foreground="{DynamicResource TextMuted}" FontSize="12" />
                                                                 <TextBlock Grid.Column="4" Text="{Binding MaxResidual}" FontFamily="Consolas,Monospace" FontSize="11.5" Foreground="{DynamicResource TextPrimary}" />
                                                                 <StackPanel Grid.Column="5" Spacing="1">
                                                                     <TextBlock Text="{Binding Variables}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondary}" FontSize="11.5" />
@@ -808,7 +810,7 @@
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Grid.Column="0" Text="{Binding Line, StringFormat='L{0}'}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11.5" />
                                                             <TextBlock Grid.Column="1" Text="{Binding BlockLabel}" Foreground="{DynamicResource AccentPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" />
-                                                            <TextBlock Grid.Column="2" Text="{Binding Residual}" Foreground="{DynamicResource AccentSecondary}" FontFamily="Consolas,Monospace" FontSize="11.5" />
+                                                            <TextBlock Grid.Column="2" Text="{Binding Residual}" Classes="residual" Classes.fails="{Binding Fails}" FontFamily="Consolas,Monospace" FontSize="11.5" />
                                                             <TextBlock Grid.Column="3" Text="{Binding RelResidual}" Foreground="{DynamicResource TextMuted}" FontFamily="Consolas,Monospace" FontSize="11" />
                                                             <TextBlock Grid.Column="4" Text="{Binding Equation}" Foreground="{DynamicResource TextPrimary}" FontFamily="Consolas,Monospace" FontSize="11.5" TextTrimming="CharacterEllipsis" />
                                                         </Grid></Button>

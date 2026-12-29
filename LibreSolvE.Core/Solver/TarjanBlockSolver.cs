@@ -42,6 +42,8 @@ public sealed class SolveReport
     public double MaxResidual { get; set; }
     public double ElapsedMs { get; set; }
     public string? DiagnosticsMessage { get; set; }
+    /// <summary>What to know about a solution that was found.</summary>
+    public List<string> Remarks { get; } = new();
     /// <summary>More variables than equations. <see cref="FreeVariables"/> lists the ones that could be specified.</summary>
     public bool Underspecified { get; set; }
     public List<string> FreeVariables { get; } = new();
@@ -219,7 +221,13 @@ public sealed partial class TarjanBlockSolver
 
             diag = diag with { DependsOnBlocks = depBlocks };
             report.Blocks.Add(diag);
-            if (!diag.Converged) allOk = false;
+            if (!diag.Converged)
+            {
+                if (allOk) report.DiagnosticsMessage = Explain(blockEqs, blockVars, collectVars);
+                allOk = false;
+            }
+            else if (allOk && _settings.LooksForFreeVariables && Undetermined(blockEqs, blockVars, collectVars) is { Count: > 0 } free)
+                report.Remarks.Add($"{string.Join(", ", free.Take(12))} can have other values as well: some of the equations on lines {string.Join(", ", blockEqs.Select(e => e.Line).Where(l => l > 0).Distinct().OrderBy(l => l).Take(12))} say the same thing twice. One of many solutions is shown.");
         }
 
         bool resOk = VerifyResiduals(equations, report);

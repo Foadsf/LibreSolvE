@@ -249,13 +249,20 @@
         </Style>
 
         <!-- The names of the windows above the results -->
+        <Style Selector="TextBlock.residual">
+            <Setter Property="Foreground" Value="{DynamicResource AccentSecondary}" />
+        </Style>
+        <Style Selector="TextBlock.residual.fails">
+            <Setter Property="Foreground" Value="{DynamicResource ErrInk}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <Style Selector="Button.window">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="8,5" />
-            <Setter Property="Margin" Value="0,0,2,2" />
+            <Setter Property="Padding" Value="6,5" />
+            <Setter Property="Margin" Value="0,0,1,2" />
             <Setter Property="FontSize" Value="12" />
         </Style>
         <Style Selector="Button.window:pointerover /template/ ContentPresenter">

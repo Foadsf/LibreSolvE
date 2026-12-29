@@ -47,8 +47,14 @@ public class ScottPlotViewModel : ViewModelBase
 
 public sealed record ExampleItem(string Name, string Category, string? FilePath, string? EmbeddedCode);
 
-public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables, string FlowMeta = "");
-public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation);
+public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables, string FlowMeta = "")
+{
+    public string Steps => Iterations == 1 ? "1 step" : $"{Iterations} steps";
+}
+public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation, bool Holds = true)
+{
+    public bool Fails => !Holds;
+}
 public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
 public sealed record FunctionRefItem(string Name, string Category, string Signature);
 
@@ -888,7 +894,7 @@ public partial class MainWindowViewModel : ViewModelBase
             foreach (var er in res.SolveReport.Residuals)
             {
                 string blkLbl = er.BlockIndex >= 0 ? $"{er.BlockIndex}" : "–";
-                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
+                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation, er.RelativeResidual <= 1e-4));
             }
         }
         HasNoBlocks = BlockRows.Count == 0;

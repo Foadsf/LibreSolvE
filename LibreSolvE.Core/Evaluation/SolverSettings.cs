@@ -27,6 +27,8 @@ public class SolverSettings
     public SolverType SolverType { get; set; } = SolverType.HybridNewton;
     public OdeIntegrationMethod OdeMethod { get; set; } = OdeIntegrationMethod.Auto;
     public double Tolerance { get; set; } = 1e-9;
+    /// <summary>Whether to say so when a solved group of equations leaves some of its variables free. Costs about one step of the solver.</summary>
+    public bool LooksForFreeVariables { get; set; }
     public double ChangeTolerance { get; set; } = 1e-9;
     public int MaxIterations { get; set; } = 1000;
     public double MaxTimeSeconds { get; set; } = 60.0;

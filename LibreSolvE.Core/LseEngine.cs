@@ -413,6 +413,7 @@ public static partial class LseEngine
             }
 
             var settings = options.SolverSettings.Clone();
+            settings.LooksForFreeVariables = options.Overrides == null;
             if (superset.RequestedSolver.HasValue) settings.SolverType = superset.RequestedSolver.Value;
             if (pdeInfo?.RequestedOdeMethod.HasValue == true) settings.OdeMethod = pdeInfo.RequestedOdeMethod.Value;
             if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
@@ -508,7 +509,7 @@ public static partial class LseEngine
             result.Store = store;
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, options.DiagramInputs, execAst, store)).ToList();
-            if (ok) result.Notes = pp.Remarks.Concat(NotesOf(executor, store)).ToList();
+            if (ok) result.Notes = pp.Remarks.Concat(NotesOf(executor, store)).Concat(executor.LastSolveReport?.Remarks ?? new()).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
