@@ -371,7 +371,9 @@
                 BorderThickness="0,1,0,0"
                 Padding="14,6">
             <DockPanel>
-                <TextBlock DockPanel.Dock="Right"
+                <TextBlock DockPanel.Dock="Right" IsVisible="{Binding HasSaid}" Text="{Binding Said}" ToolTip.Tip="{Binding Said}" AutomationProperties.LiveSetting="Polite"
+                           Foreground="{DynamicResource TextPrimary}" FontSize="12" Margin="16,0,0,0" MaxWidth="820" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" IsVisible="{Binding !HasSaid}"
                            HorizontalAlignment="Right"
                            Text="F1 Keys  ·  F2 Solve  ·  F3 Table  ·  F4 Min/Max  ·  F6 Uncertainty  ·  F8 Units  ·  F9 Variable Info  ·  F10 Formatted"
                            Foreground="{DynamicResource TextMuted}"

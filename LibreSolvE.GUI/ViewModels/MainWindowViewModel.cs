@@ -133,7 +133,34 @@ public partial class MainWindowViewModel : ViewModelBase
     private LseExecutionResult? _lastResult;
 
     private string _statusText = "Ready";
-    public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+    public string StatusText { get => _statusText; set { SetProperty(ref _statusText, value); Say(); } }
+
+    /// <summary>What was done last, such as "Saved: a.ees". The status bar shows it beside the result of solving, in place of the list of keys, for a while.</summary>
+    public string Said { get; private set; } = "";
+    public bool HasSaid => Said.Length > 0;
+    private Avalonia.Threading.DispatcherTimer? _forget;
+
+    private void Say()
+    {
+        string said = StatusText ?? "", result = KpiSummary ?? "";
+        if (said == result || said == "Ready") said = "";
+        else if (result.Length > 0 && said.StartsWith(result + " · ", StringComparison.Ordinal)) said = said[(result.Length + 3)..];
+        if (said.Length > 0)
+        {
+            _forget ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromSeconds(20), Avalonia.Threading.DispatcherPriority.Background, (_, _) => { _forget!.Stop(); Show(""); });
+            _forget.Stop();
+            _forget.Start();
+        }
+        Show(said);
+
+        void Show(string text)
+        {
+            if (Said == text) return;
+            Said = text;
+            OnPropertyChanged(nameof(Said));
+            OnPropertyChanged(nameof(HasSaid));
+        }
+    }
 
     private string _windowTitle = "LibreSolvE Studio";
     public string WindowTitle { get => _windowTitle; set => SetProperty(ref _windowTitle, value); }
