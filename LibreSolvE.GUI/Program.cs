@@ -1,4 +1,4 @@
-﻿using Avalonia;
+using Avalonia;
 using LibreSolvE.Core;
 using System;
 using System.Linq;
@@ -53,6 +53,8 @@ sealed class Program
     public static AppBuilder BuildAvaloniaApp()
         => AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            // Without a graphics card, every blink of the cursor would otherwise take a new image of the whole window.
+            .With(new X11PlatformOptions { UseRetainedFramebuffer = true })
             .WithInterFont()
             .LogToTrace();
 }
