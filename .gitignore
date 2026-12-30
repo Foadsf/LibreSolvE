@@ -28,6 +28,7 @@
 *.pch
 *.pdb
 *.props
+!Directory.Build.props
 *.sdf
 *.tlog
 *.tmp
