@@ -19,6 +19,8 @@ public sealed class PrintDialog : Window
     public PrinterSettings Settings { get; private set; }
     /// <summary>Whether the pages go into a file that is asked for next.</summary>
     public bool ToFile { get; private set; }
+    /// <summary>Shows the pages of the chosen windows, upright or landscape, and says so in the dialog.</summary>
+    public Action<IReadOnlyList<string>, bool, Action<string>>? Preview { get; set; }
 
     public PrintDialog(IReadOnlyList<(string Name, string Window)> parts, string? chosen, PrinterSettings settings, IReadOnlyList<string> printers)
     {
@@ -42,13 +44,22 @@ public sealed class PrintDialog : Window
 
         var print = new Button { Content = "Print", IsDefault = true };
         var cancel = new Button { Content = "Cancel", IsCancel = true };
-        void Check() => print.IsEnabled = ticks.Any(t => t.IsChecked == true);
+        var preview = new Button { Content = "Preview" };
+        ToolTip.SetTip(preview, "The pages in your PDF viewer; nothing is printed");
+        preview.Classes.Add("subtle");
+        cancel.Classes.Add("subtle");
+        print.Classes.Add("accent");
+        var said = new TextBlock { FontSize = 11, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetLiveSetting(said, AutomationLiveSetting.Polite);
+        List<string> Chosen() => parts.Where((_, i) => ticks[i].IsChecked == true).Select(p => p.Name).ToList();
+        preview.Click += (_, _) => { said.Text = "Preparing the pages..."; Preview?.Invoke(Chosen(), landscape.IsChecked == true, text => said.Text = text); };
+        void Check() => preview.IsEnabled = print.IsEnabled = ticks.Any(t => t.IsChecked == true);
         foreach (var tick in ticks) tick.IsCheckedChanged += (_, _) => Check();
         Check();
         cancel.Click += (_, _) => Close();
         print.Click += (_, _) =>
         {
-            Parts = parts.Where((_, i) => ticks[i].IsChecked == true).Select(p => p.Name).ToList();
+            Parts = Chosen();
             ToFile = (string?)printer.SelectedItem == file;
             Settings = new PrinterSettings(ToFile ? null : (string?)printer.SelectedItem, landscape.IsChecked == true, (int)(copies.Value ?? 1));
             Close();
@@ -63,9 +74,10 @@ public sealed class PrintDialog : Window
                 Label("Windows"), new ScrollViewer { MaxHeight = 260, Content = list },
                 Label("Printer"), printer,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { landscape, new TextBlock { Text = "Copies", VerticalAlignment = VerticalAlignment.Center }, copies } },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { print, cancel } }
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { said, preview, print, cancel } }
             }
         };
+        Opened += (_, _) => preview.IsVisible = Preview != null;
         Opened += (_, _) => print.Focus(); // Enter on a check box would only change it
     }
 }

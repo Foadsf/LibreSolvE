@@ -7,7 +7,7 @@ namespace LibreSolvE.Core.IO;
 /// <summary>Where the points of a stored curve came from.</summary>
 public enum EesPlotSource { Fixed = 0, Parametric = 1, Lookup = 2, Arrays = 3, Integral = 4 }
 
-public sealed class EesPlotCurve
+public sealed record EesPlotCurve
 {
     /// <summary>The first 20 values of a 3-D record, or the first 3 of a contour record, describe the grid.</summary>
     internal double[] RawX = Array.Empty<double>();
@@ -21,6 +21,8 @@ public sealed class EesPlotCurve
     public int TableNumber { get; init; } = 1;
     /// <summary>For a curve that was made here: the name of its table.</summary>
     internal string? TableName { get; init; }
+    /// <summary>Which curve of the plot in the file it is, from 0; -1 for one that was made here.</summary>
+    internal int Index { get; set; } = -1;
     /// <summary>The curve as it is in the file.</summary>
     internal EesSections.Curve? Stored { get; init; }
     public int FirstRow { get; init; }
@@ -38,6 +40,8 @@ public sealed class EesPlotCurve
     public int SymbolSize { get; init; }
     public int Color { get; init; }
     public int BarOffset { get; init; }
+    /// <summary>Only every so many points has a symbol.</summary>
+    public int SymbolEvery { get; init; } = 1;
     /// <summary>Contour lines: every two points are a separate piece of line.</summary>
     public bool IsPieces { get; init; }
     public bool Smoothed { get; init; }
@@ -55,6 +59,8 @@ public sealed class EesPlot
     public string Title { get; init; } = string.Empty;
     public (int Left, int Top, int Right, int Bottom) Frame { get; init; }
     public int NumberSize { get; init; }
+    /// <summary>The power of ten and the slope of the numbers on the x, y, right and top axis.</summary>
+    public (int Power, int Angle)[] NumberLooks { get; init; } = new (int, int)[4];
     public bool IsThreeDimensional { get; init; }
     public List<EesPlotCurve> Curves { get; } = new();
     public List<PlotText> Texts { get; } = new();
@@ -81,17 +87,18 @@ public sealed class EesPlot
         if (Curves.Count == 0) return plot;
 
         EesPlotCurve first = Curves.FirstOrDefault(c => !c.OnRightAxis && !c.OnTopAxis) ?? Curves[0];
-        settings.XAxis = first.X;
-        settings.YAxis = first.Y;
+        PlotAxis With(PlotAxis axis, int which) => axis with { Power = NumberLooks[which].Power, Angle = NumberLooks[which].Angle };
+        settings.XAxis = With(first.X, 0);
+        settings.YAxis = With(first.Y, 1);
         settings.XLabel = LabelFor(1, first.XName, t => t.Angle == 0 && t.Curve == 0 && t.Top >= Frame.Bottom);
         settings.YLabel = LabelFor(2, first.YName, t => t.Angle == 90 && t.Curve == 0 && t.Left < Frame.Left);
         settings.IsPolar = first.X.Step < 0; // how EES marks a polar plot
-        if (settings.IsPolar) (settings.XAxis, settings.YAxis) = (first.X with { IsLog = false }, first.Y with { IsLog = false });
+        if (settings.IsPolar) (settings.XAxis, settings.YAxis) = (settings.XAxis with { IsLog = false, ZeroLine = false, Power = 0 }, settings.YAxis with { IsLog = false, ZeroLine = false, Power = 0 });
         settings.Clockwise = (first.PolarOptions & 1) != 0;
         settings.ZeroAtTop = (first.PolarOptions & 2) != 0;
         // EES keeps the curves of a property plot on "the right axis" with the scale of the left one.
-        if (Curves.FirstOrDefault(c => c.OnRightAxis && !SameScale(c.Y, first.Y)) is { } right) settings.RightAxis = right.Y;
-        if (Curves.FirstOrDefault(c => c.OnTopAxis && !SameScale(c.X, first.X)) is { } top) settings.TopAxis = top.X;
+        if (Curves.FirstOrDefault(c => c.OnRightAxis && !SameScale(c.Y, first.Y)) is { } right) settings.RightAxis = With(right.Y, 2);
+        if (Curves.FirstOrDefault(c => c.OnTopAxis && !SameScale(c.X, first.X)) is { } top) settings.TopAxis = With(top.X, 3);
 
         foreach (EesPlotCurve curve in Curves)
         {
@@ -103,8 +110,8 @@ public sealed class EesPlot
             if (GridOf(curve, 3) is { } grid)
             {
                 plot.Grid = grid;
-                settings.XAxis = Between(curve.X, grid.XMin, grid.XMax);
-                settings.YAxis = Between(curve.Y, grid.YMin, grid.YMax);
+                settings.XAxis = Between(settings.XAxis!, grid.XMin, grid.XMax);
+                settings.YAxis = Between(settings.YAxis!, grid.YMin, grid.YMax);
                 continue;
             }
             plot.Series.Add(curve.IsPieces ? SeriesOf(curve, Pieces(curve.RawX), Pieces(curve.RawY)) : SeriesOf(curve, curve.RawX, curve.RawY));
@@ -128,21 +135,25 @@ public sealed class EesPlot
 
     private static PlotAxis Between(PlotAxis axis, double min, double max) => axis with { Min = min, Max = max };
 
+    /// <summary>EES's lines 0..8.</summary>
+    internal static (string Style, double Width) LineOf(int code) => code switch
+    {
+        1 => ("solid", 1.2), 2 => ("dotted", 1.2), 3 => ("solid", 2.4), 4 => ("dashed", 1.2), 5 => ("dotted", 2.4),
+        6 => ("dashed", 2.4), 7 => ("dashdot", 1.2), 8 => ("dashdot", 2.4), _ => ("none", 0.0)
+    };
+
+    private static readonly string[] Markers = { "circle", "square", "triangle", "bowtie", "triangledown", "hourglass", "diamond" };
+
+    /// <summary>EES's symbols 0..15, and 16 and 17 for bars.</summary>
+    internal static (string Style, bool Filled) MarkerOf(int code) => code switch
+    {
+        >= 1 and <= 14 => (Markers[(code - 1) % 7], code >= 8), 15 => ("cross", false), 16 or 17 => ("bar", false), _ => ("none", false)
+    };
+
     internal static PlotSeries SeriesOf(EesPlotCurve curve, IEnumerable<double> x, IEnumerable<double> y)
     {
-        var (line, width) = curve.Line switch
-        {
-            1 => ("solid", 1.2), 2 => ("dotted", 1.2), 3 => ("solid", 2.4), 4 => ("dashed", 1.2), 5 => ("dotted", 2.4),
-            6 => ("dashed", 2.4), 7 => ("dashdot", 1.2), 8 => ("dashdot", 2.4), _ => ("none", 0.0)
-        };
-        string[] markers = { "circle", "square", "triangle", "bowtie", "triangledown", "hourglass", "diamond" };
-        string marker = curve.Symbol switch
-        {
-            >= 1 and <= 14 => markers[(curve.Symbol - 1) % 7],
-            15 => "cross",
-            16 or 17 => "bar",
-            _ => "none"
-        };
+        var (line, width) = LineOf(curve.Line);
+        var (marker, filled) = MarkerOf(curve.Symbol);
         return new PlotSeries
         {
             Curve = curve,
@@ -154,9 +165,10 @@ public sealed class EesPlot
             LineStyle = line,
             LineWidth = width,
             MarkerStyle = marker,
-            MarkerFilled = curve.Symbol is >= 8 and <= 14,
+            MarkerFilled = filled,
             MarkerSize = curve.SymbolSize,
             BarOffset = curve.BarOffset,
+            MarkerEvery = curve.SymbolEvery,
             Smooth = curve.Smoothed,
             OnRightAxis = curve.OnRightAxis,
             OnTopAxis = curve.OnTopAxis,
@@ -246,9 +258,16 @@ public static class EesPlotReader
             }
             else if (curve.Role == EesSections.CurveRole.ErrorBars) (plot.Curves[^1].XErrors, plot.Curves[^1].YErrors) = (first, second);
         }
+        for (int i = 0; i < plot.Curves.Count; i++) plot.Curves[i].Index = i;
         plot.Texts.AddRange(stored.Texts.Select(t => TextOf(t)));
-        plot.Shapes.AddRange(stored.Shapes.Select(s => ShapeOf(s.Record)).OfType<PlotShape>());
+        plot.Shapes.AddRange(stored.Shapes.Select(ShapeOf).OfType<PlotShape>());
         return plot;
+    }
+
+    private static (int Power, int Angle) Look(ReadOnlySpan<byte> window, int axis)
+    {
+        int power = I16(window, 0x18F + 2 * axis), angle = I16(window, 0x197 + 2 * axis);
+        return (power is >= -30 and <= 30 ? power : 0, angle is >= -90 and <= 90 ? angle : 0);
     }
 
     private static EesPlot OfWindow(ReadOnlySpan<byte> window, EesSections.Plot? stored = null) => new()
@@ -257,7 +276,9 @@ public static class EesPlotReader
         Title = Text(window, 0x1BF, 255),
         Frame = (I16(window, 0), I16(window, 2), I16(window, 4), I16(window, 6)),
         NumberSize = Math.Clamp((int)I16(window, 0x2E), 8, 40),
-        IsThreeDimensional = window[0x155] != 0
+        IsThreeDimensional = window[0x155] != 0,
+        // Files of older versions have something else in place of the slope of the top axis.
+        NumberLooks = new[] { Look(window, 0), Look(window, 1), Look(window, 2), (Look(window, 3).Power, 0) }
     };
 
     private sealed class Reader(byte[] data, int position)
@@ -333,7 +354,7 @@ public static class EesPlotReader
             int shapeCount = U16();
             NeedSize(ShapeSize);
             for (int i = 0; i < shapeCount; i++)
-                if (ShapeOf(Take(ShapeSize)) is { } shape) shapes.Add(shape);
+                if (ShapeOf(new EesSections.Shape { Record = Take(ShapeSize).ToArray() }) is { Kind: < PlotShapeKind.Polygon } shape) shapes.Add(shape);
 
             while (!TakeSize(WindowSize))
             {
@@ -366,12 +387,12 @@ public static class EesPlotReader
         double F(int at) => EesBinaryCodec.ReadFloat80(r, at);
         PlotNumberFormat Format(int code) => code switch
         {
-            0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
+            0 => PlotNumberFormat.Scientific, 1 => PlotNumberFormat.Fixed, 2 => PlotNumberFormat.Hidden, 5 => PlotNumberFormat.Engineering, 6 => PlotNumberFormat.Time, 7 => PlotNumberFormat.Significant, 8 => PlotNumberFormat.Date, _ => PlotNumberFormat.Automatic
         };
         return new EesPlotCurve
         {
-            X = new PlotAxis { Min = F(0x10), Max = F(0x24), Step = F(0xD4), IsLog = r[0x0C] != 0, Grid = r[0x0E] != 0, Decimals = r[0x9B], Format = Format(r[0x9F]), MinorTicks = Math.Max(0, (int)(sbyte)r[0xA1]) },
-            Y = new PlotAxis { Min = F(0x1A), Max = F(0x2E), Step = F(0xDE), IsLog = r[0x0D] != 0, Grid = r[0x0F] != 0, Decimals = r[0x9D], Format = Format(r[0xA0]), MinorTicks = Math.Max(0, (int)(sbyte)r[0xA3]) },
+            X = new PlotAxis { Min = F(0x10), Max = F(0x24), Step = F(0xD4), IsLog = r[0x0C] != 0, Grid = r[0x0E] != 0, Decimals = r[0x9B], Format = Format(r[0x9F]), MinorTicks = Math.Abs((int)I16(r, 0xA1)), MinorGrid = r[0x0E] != 0 && I16(r, 0xA1) < 0, ZeroLine = I16(r, 0xB0) != 0 },
+            Y = new PlotAxis { Min = F(0x1A), Max = F(0x2E), Step = F(0xDE), IsLog = r[0x0D] != 0, Grid = r[0x0F] != 0, Decimals = r[0x9D], Format = Format(r[0xA0]), MinorTicks = Math.Abs((int)I16(r, 0xA3)), MinorGrid = r[0x0F] != 0 && I16(r, 0xA3) < 0, ZeroLine = I16(r, 0xB2) != 0 },
             Stored = stored,
             TableNumber = Math.Max(1, EesSections.I(r, 0xB8)),
             FirstRow = I16(r, 0x38),
@@ -391,7 +412,8 @@ public static class EesPlotReader
             Smoothed = r[0xAF] != 0,
             PolarOptions = r[0xB0],
             FollowsTable = r[0xBD] != 0,
-            BarOffset = I16(r, 0xBE)
+            BarOffset = I16(r, 0xBE),
+            SymbolEvery = Math.Max(1, (int)I16(r, 0xA7))
         };
     }
 
@@ -411,19 +433,26 @@ public static class EesPlotReader
         };
     }
 
-    internal static PlotShape? ShapeOf(ReadOnlySpan<byte> r)
+    internal static PlotShape? ShapeOf(EesSections.Shape stored)
     {
+        byte[] r = stored.Record;
         PlotShapeKind kind;
         switch (r[0])
         {
-            case 0: kind = r[53] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
+            case 0: kind = r[0x35] != 0 ? PlotShapeKind.Arrow : PlotShapeKind.Line; break;
             case 1: kind = PlotShapeKind.Box; break;
             case 2: kind = PlotShapeKind.Ellipse; break;
+            case 3: kind = PlotShapeKind.Picture; break;
+            case 9: kind = PlotShapeKind.Polygon; break;
             default: return null;
         }
         return new PlotShape(kind, I16(r, 5), I16(r, 7), I16(r, 9), I16(r, 11))
         {
-            Fill = kind == PlotShapeKind.Ellipse ? $"#{r[0x12]:X2}{r[0x13]:X2}{r[0x14]:X2}" : null
+            Color = $"#{r[0x0D]:X2}{r[0x0E]:X2}{r[0x0F]:X2}",
+            Fill = kind is PlotShapeKind.Box or PlotShapeKind.Ellipse or PlotShapeKind.Polygon && r[0x41] != 0 ? $"#{r[0x11]:X2}{r[0x12]:X2}{r[0x13]:X2}" : null,
+            SeesThrough = kind is PlotShapeKind.Box or PlotShapeKind.Ellipse or PlotShapeKind.Polygon && r[0x4D] != 0,
+            LineType = I16(r, 1),
+            Stored = stored
         };
     }
 }

@@ -39,6 +39,24 @@ internal static class Program
             return 0;
         }
 
+        // The libraries and Default Info of the Preferences count here too. A comparison with EES has to be the same on every computer.
+        bool ownPreferences = !args.Contains("--no-preferences");
+        args = args.Where(a => a != "--no-preferences").ToArray();
+        var libraries = new List<string>();
+        while (Array.IndexOf(args, "--library") is >= 0 and var at)
+        {
+            if (at + 1 == args.Length || args[at + 1].Trim().Length == 0) { Console.Error.WriteLine("Error: --library needs a folder."); return 2; }
+            libraries.Add(args[at + 1]);
+            args = args.Where((_, i) => i != at && i != at + 1).ToArray();
+        }
+        if (args.Length == 0) { PrintUsage(); return 0; }
+        if (ownPreferences && args[0].ToLowerInvariant() is not ("verify-ees" or "bench")) Preferences.Load().Apply();
+        foreach (string folder in libraries)
+        {
+            try { UserlibLoader.LoadFolder(folder); }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { Console.Error.WriteLine($"Error: {ex.Message}"); return 2; }
+        }
+
         string cmd = args[0].ToLowerInvariant();
         if (cmd == "import-ris") return RunImportRis(args.Skip(1).ToArray());
         if (cmd == "macro") return RunMacro(args.Skip(1).ToArray());
@@ -273,7 +291,10 @@ internal static class Program
         if (!string.IsNullOrEmpty(paramSpec) && result.ParseSucceeded)
         {
             if (TryParseParamSpec(paramSpec, out var spec))
-                cliSweep = LseEngine.RunParametricSweep(source, spec, options);
+            {
+                try { cliSweep = LseEngine.RunParametricSweep(source, spec, options); }
+                catch (InvalidOperationException wrong) { Console.Error.WriteLine(wrong.Message); return 2; }
+            }
             else
             {
                 Console.Error.WriteLine($"Invalid --parametric format '{paramSpec}'. Expected Var=start..end:steps");
@@ -590,11 +611,7 @@ internal static class Program
         // Solution table
         if (result.Store != null)
         {
-            var tbl = new Table().Border(TableBorder.Rounded).BorderColor(Color.SlateBlue3);
-            tbl.AddColumn("[bold cyan]Variable[/]");
-            tbl.AddColumn(new TableColumn("[bold cyan]Value[/]").RightAligned());
-            tbl.AddColumn("[bold cyan]Units[/]");
-            tbl.AddColumn("[bold cyan]Source[/]");
+            var rows = new List<(string Name, string Value, string Units, string Source)>();
 
             var bound = result.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             const int LongArray = 200;
@@ -604,27 +621,30 @@ internal static class Program
             {
                 var values = names.Select(result.Store.GetVariable).ToList();
                 string unit = result.Store.GetUnit(names[0]);
-                tbl.AddRow(Markup.Escape(array + "[...]"),
+                rows.Add((Markup.Escape(array + "[...]"),
                     string.Create(CultureInfo.InvariantCulture, $"{values.Min():G6} to {values.Max():G6}"),
-                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]");
+                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]", $"[grey]{names.Count} values[/]"));
             }
+            var looks = LibreSolvE.Core.Session.VariableLook.In(result, null);
             foreach (var name in result.Store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
             {
                 if (name.EndsWith(']') && arrays.ContainsKey(name[..name.IndexOf('[')])) continue;
+                var look = looks(name);
+                if (look.Hidden) continue;
                 double val = result.Store.GetVariable(name);
                 string unit = result.Store.GetUnit(name);
                 string src = bound.Contains(name) ? "[yellow]Input[/]" : result.Store.IsUserExplicitlySet(name) ? "[grey]Explicit[/]" : "[green]Solved[/]";
-                tbl.AddRow(
+                rows.Add((
                     Markup.Escape(name),
-                    val.ToString("G10", CultureInfo.InvariantCulture),
-                    string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]",
-                    src);
+                    look.Value ?? val.ToString("G10", CultureInfo.InvariantCulture),
+                    (string.IsNullOrEmpty(unit) ? "[grey]-[/]" : $"[cyan][[{Markup.Escape(unit)}]][/]") + (look.Alternate is { } other ? $" [grey]= {Markup.Escape(other)}[/]" : ""),
+                    src));
             }
             foreach (var kvp in result.Store.GetAllStringVariables().OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
             {
-                tbl.AddRow(Markup.Escape(kvp.Key), $"'{Markup.Escape(kvp.Value)}'", "[grey]-[/]", "[blue]String[/]");
+                rows.Add((Markup.Escape(kvp.Key), $"'{Markup.Escape(kvp.Value)}'", "[grey]-[/]", "[blue]String[/]"));
             }
-            AnsiConsole.Write(tbl);
+            WriteSolution(rows);
         }
 
         foreach (var b in result.BoundInputs)
@@ -688,6 +708,33 @@ internal static class Program
 
         if (!string.IsNullOrEmpty(plotDir) && result.Plots.Count > 0)
             AnsiConsole.MarkupLine($"[green]Saved {result.Plots.Count} SVG plot(s) to {Markup.Escape(plotDir)}[/]");
+    }
+
+    /// <summary>The table of the variables. A long one is written as plain text: drawing it in colour takes longer than solving the model.</summary>
+    private static void WriteSolution(List<(string Name, string Value, string Units, string Source)> rows)
+    {
+        if (rows.Count <= 1000)
+        {
+            var table = new Table().Border(TableBorder.Rounded).BorderColor(Color.SlateBlue3);
+            table.AddColumn("[bold cyan]Variable[/]").AddColumn(new TableColumn("[bold cyan]Value[/]").RightAligned()).AddColumn("[bold cyan]Units[/]").AddColumn("[bold cyan]Source[/]");
+            foreach (var row in rows) table.AddRow(row.Name, row.Value, row.Units, row.Source);
+            AnsiConsole.Write(table);
+            return;
+        }
+        rows = rows.ConvertAll(r => (Plain(r.Name), Plain(r.Value), Plain(r.Units), Plain(r.Source)));
+        int name = Math.Max(8, rows.Max(r => r.Name.Length)), value = Math.Max(5, rows.Max(r => r.Value.Length)), units = Math.Max(5, rows.Max(r => r.Units.Length)), source = Math.Max(6, rows.Max(r => r.Source.Length));
+        var text = new System.Text.StringBuilder((name + value + units + source + 14) * (rows.Count + 4));
+        string Line(char left, char middle, char right) => $"{left}{string.Join(middle, new[] { name, value, units, source }.Select(w => new string('─', w + 2)))}{right}";
+        void Row((string Name, string Value, string Units, string Source) r)
+            => text.Append("│ ").Append(r.Name.PadRight(name)).Append(" │ ").Append(r.Value.PadLeft(value)).Append(" │ ").Append(r.Units.PadRight(units)).Append(" │ ").Append(r.Source.PadRight(source)).AppendLine(" │");
+        text.AppendLine(Line('╭', '┬', '╮'));
+        Row(("Variable", "Value", "Units", "Source"));
+        text.AppendLine(Line('├', '┼', '┤'));
+        foreach (var row in rows) Row(row);
+        text.AppendLine(Line('╰', '┴', '╯'));
+        Console.Write(text);
+
+        static string Plain(string markup) => markup.Contains('[') || markup.Contains(']') ? Markup.Remove(markup) : markup;
     }
 
     private static void RenderSweep(ParametricTableResult sw)
@@ -1314,11 +1361,11 @@ internal static class Program
         }
         if (topic == "constants" || topic == "const")
         {
-            var tbl = new Table().Title($"[bold cyan]LibreSolvE Built-In Constants ({VariableStore.GetAllBuiltInConstants().Count} SI/Eng Constants)[/]")
+            var tbl = new Table().Title($"[bold cyan]LibreSolvE Built-In Constants ({VariableStore.AllConstants().Count} SI/Eng Constants)[/]")
                 .Border(TableBorder.Rounded).BorderColor(Color.DeepSkyBlue4);
             tbl.AddColumn("[bold cyan]Constant[/]").AddColumn("[green]SI Value[/]").AddColumn("SI Units")
                .AddColumn("[yellow]Eng Value[/]").AddColumn("Eng Units").AddColumn("Description");
-            foreach (var c in VariableStore.GetAllBuiltInConstants())
+            foreach (var c in VariableStore.AllConstants())
                 tbl.AddRow(Markup.Escape(c.Name), c.SiValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.SiUnit),
                            c.EngValue.ToString("G7", CultureInfo.InvariantCulture), Markup.Escape(c.EngUnit), Markup.Escape(c.Description));
             AnsiConsole.Write(tbl);
@@ -1417,6 +1464,8 @@ internal static class Program
         Console.WriteLine("  --plot-dir <dir>               Save the plots of the file and of {$PLOT ...} as SVG");
         Console.WriteLine("  --export-csv <file.csv>        Export solution, integral, or parametric table as CSV");
         Console.WriteLine("  --no-files                     Do not carry out $Export, $SaveTable, $RunMacroAfter ... after solving");
+        Console.WriteLine("  --library <folder>             Use the .LIB, .LKT and DLL files in a folder; may be given more than once");
+        Console.WriteLine("  --no-preferences               Leave out the libraries and Default Info that the apps keep in their Preferences");
         Console.WriteLine("  --json                         Machine-readable JSON output");
         Console.WriteLine("  -q, --quiet                    Suppress console output (exit code only)");
     }

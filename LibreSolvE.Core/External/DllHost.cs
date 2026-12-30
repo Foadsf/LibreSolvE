@@ -104,8 +104,6 @@ internal sealed class DllHost
 
     // ------------------------------------------------------------------ the program
 
-    private static string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "LibreSolvE");
-
     private void Start()
     {
         string program = Unpacked();
@@ -117,7 +115,7 @@ internal sealed class DllHost
                 ?? throw new InvalidOperationException("The external routines of EES are Windows DLLs. Install Wine to use them, or set LSE_WINE to it.");
             start = new ProcessStartInfo(wine);
             start.ArgumentList.Add(program);
-            string folder = Environment.GetEnvironmentVariable("LSE_WINEPREFIX") is { Length: > 0 } own ? own : Path.Combine(DataFolder, "wine");
+            string folder = Environment.GetEnvironmentVariable("LSE_WINEPREFIX") is { Length: > 0 } own ? own : Path.Combine(Session.Preferences.DataFolder, "wine");
             Directory.CreateDirectory(folder);
             start.Environment["WINEPREFIX"] = folder;
             start.Environment["WINEDEBUG"] = "-all";
@@ -152,7 +150,7 @@ internal sealed class DllHost
         using var inside = typeof(DllHost).Assembly.GetManifestResourceStream($"lse-dll-host-{_bits}.exe")!;
         var bytes = new byte[inside.Length];
         inside.ReadExactly(bytes);
-        string folder = Path.Combine(DataFolder, "bin"), file = Path.Combine(folder, $"lse-dll-host-{_bits}-{Convert.ToHexString(SHA256.HashData(bytes))[..12]}.exe");
+        string folder = Path.Combine(Session.Preferences.DataFolder, "bin"), file = Path.Combine(folder, $"lse-dll-host-{_bits}-{Convert.ToHexString(SHA256.HashData(bytes))[..12]}.exe");
         if (File.Exists(file) && File.ReadAllBytes(file).AsSpan().SequenceEqual(bytes)) return file;
         Directory.CreateDirectory(folder);
         string unfinished = file + "." + Environment.ProcessId;

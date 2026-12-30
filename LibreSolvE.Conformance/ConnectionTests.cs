@@ -115,7 +115,8 @@ public sealed class ConnectionTests : IDisposable
         {
             for (int i = 0; i < 100 && !(File.Exists(here) && File.Exists(there)); i++) Thread.Sleep(20);
             var heard = new List<string>();
-            var device = Task.Run(() =>
+            // A thread of its own: in a full test run the pool may have none free for seconds.
+            var device = Task.Factory.StartNew(() =>
             {
                 using var line = new SerialLine(there, timeOut: 5000);
                 line.Write("READY\r\n");
@@ -123,7 +124,7 @@ public sealed class ConnectionTests : IDisposable
                 line.Write("4.3E1\r\n");
                 heard.Add(line.ReadLine());
                 line.Write("Q7.25\r\n");
-            });
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             var (session, _, error) = Play($"""
                 P$='{here}'
                 NewLookup 'Log' Rows=1 Cols=2
@@ -241,5 +242,32 @@ public sealed class ConnectionTests : IDisposable
             Assert.Equal("10", octave.Execute("disp(sum(b(:)))"));
         }
         finally { Environment.SetEnvironmentVariable(variable, before); }
+    }
+
+    [Fact]
+    public void A_report_follows_the_solution_and_is_printed_and_saved()
+    {
+        string folder = Directory.CreateTempSubdirectory("lse").FullName, file = Path.Combine(folder, "tank.lse");
+        try
+        {
+            File.WriteAllText(file, "T_1 = 300 [K]\nm = 2 [kg]\ngas$ = 'Air'\nn = 2*2\n");
+            File.WriteAllText(Path.Combine(folder, "tank.report.md"), "# Tank of {gas$}\n\nThe *mass* is **{m}** and {T_1:name} = {T_1:value}; 2*3 stays.\n- first {n}\n- {nothing}\n\n{Formatted Equations}\n\n{New Page}\n\n{Solution}\n");
+            using var session = new ModelSession(file);
+            Assert.True(session.Solve().Succeeded);
+            Assert.Contains(PrintJob.PartsOf(session), p => p.Name == "Rep");
+            var report = ModelReport.Read(session, session.ReportText);
+            Assert.Equal(new[] { "nothing" }, report.Missing);
+            string html = report.ToHtml("tank");
+            Assert.Contains("<h1>Tank of Air</h1>", html);
+            Assert.Contains("<b>2 kg</b>", html);
+            Assert.Contains("= 300; 2*3 stays.", html);
+            Assert.Contains("<li>first 4</li>", html);
+            Assert.Contains("<svg", html);
+            var strips = report.Layout(499);
+            Assert.Single(strips, s => s.NewPage);
+            Assert.All(strips, s => Assert.True(s.Height >= 0 && s.Scale > 0));
+            Assert.Contains("/Count 2", System.Text.Encoding.Latin1.GetString(PrintJob.ReportPdf(session, session.ReportText)));
+        }
+        finally { Directory.Delete(folder, true); }
     }
 }

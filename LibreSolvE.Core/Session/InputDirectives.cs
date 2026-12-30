@@ -4,22 +4,32 @@ using LibreSolvE.Core.Evaluation;
 
 namespace LibreSolvE.Core.Session;
 
-/// <summary>The directives that take effect before or inside a solution: $Import, $ImportText, $ClearLookup, $StopCriteria and $CopyToLookup.</summary>
+/// <summary>The directives that take effect before or inside a solution: $Import, $ImportText, $OpenLookup, $ClearLookup, $StopCriteria and $CopyToLookup.</summary>
 internal static class InputDirectives
 {
     private static IEnumerable<CommandText> Those(IEnumerable<string> directives, params string[] names) =>
         directives.Select(CommandText.Parse).Where(d => names.Contains(d.Name, StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Clears what $ClearLookup names, and reads the values of the $Import directives.</summary>
+    /// <summary>Opens and clears the Lookup tables that $OpenLookup and $ClearLookup name, and reads the values of the $Import directives.</summary>
     public static (Dictionary<string, double> Numbers, Dictionary<string, string> Texts) Read(IReadOnlyList<string> directives, EesFileNode model, LseRunOptions options, LookupTableStore tables)
     {
         var numbers = new Dictionary<string, double>(options.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
         var texts = new Dictionary<string, string>(options.TextOverrides ?? new(), StringComparer.OrdinalIgnoreCase);
-        var wanted = Those(directives, "$Import", "$ImportText", "$ClearLookup").ToList();
+        var wanted = Those(directives, "$Import", "$ImportText", "$OpenLookup", "$ClearLookup").ToList();
         if (wanted.Count == 0) return (numbers, texts);
         var scope = ModelScope.BeforeSolving(model, options, tables);
         foreach (var directive in wanted)
         {
+            if (directive.Name.Equals("$OpenLookup", StringComparison.OrdinalIgnoreCase))
+            {
+                string opened = OpenLookup(directive, scope, tables, options.BaseDirectory);
+                if (directive.Arguments.Count < 2) continue;
+                string variable = directive.Arguments[1];
+                if (!ModelScope.IsText(variable)) throw new FormatException($"$OpenLookup: {variable} is to have the name of the table, so it must be a string variable such as {variable}$.");
+                texts[variable] = opened;
+                scope.Set(variable, new DataCell(double.NaN, opened));
+                continue;
+            }
             if (directive.Name.Equals("$ClearLookup", StringComparison.OrdinalIgnoreCase))
             {
                 string name = scope.Text(directive.Need(0, "the name of a Lookup table"));
@@ -37,6 +47,23 @@ internal static class InputDirectives
             }
         }
         return (numbers, texts);
+    }
+
+    /// <summary>$OpenLookup 'file' Name$ /Rename='Table'. As in EES, a table that is already open stays, with what was changed in it, until the file changes.</summary>
+    private static string OpenLookup(CommandText directive, ModelScope scope, LookupTableStore tables, string? folder)
+    {
+        string word = directive.Need(0, "the name of a file");
+        if (word.StartsWith('?')) throw new FormatException("$OpenLookup: write the name of the file in place of the question mark.");
+        if (directive.Has("Format")) throw new NotSupportedException("$OpenLookup: a format file is not supported.");
+        string path = ModelFiles.Resolve(scope.Text(word), folder);
+        if (!File.Exists(path)) throw new FileNotFoundException($"$OpenLookup: there is no file '{path}'.");
+        string name = directive.Option("Rename") is { Length: > 0 } given ? scope.Text(given) : Path.GetFileNameWithoutExtension(path);
+        var from = (path, File.GetLastWriteTimeUtc(path));
+        if (tables.GetAllTables().Any(t => t.OpenedFrom == from && t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return name;
+        var table = LookupTableStore.LoadFile(path);
+        (table.Name, table.OpenedFrom) = (name, from);
+        tables.AddTable(table);
+        return name;
     }
 
     /// <summary>The values that an Import or ImportText line reads, with the variables they are for.</summary>
@@ -179,6 +206,7 @@ internal static class TableEdit
         after = Math.Clamp(after, 0, table.Rows.Count);
         for (int i = 0; i < count; i++) table.Rows.Insert(after, Resized(Array.Empty<double>(), table.Columns.Count));
         if (count > 0) MoveText(table, (r, c) => (r >= after ? r + count : r, c));
+        table.Look.InsertRows(after, count);
     }
 
     public static void DeleteRows(LookupTable table, int first, int count)
@@ -186,6 +214,7 @@ internal static class TableEdit
         int last = Math.Min(first + count - 1, table.Rows.Count);
         if (first < 1 || last < first) return;
         table.Rows.RemoveRange(first - 1, last - first + 1);
+        table.Look.DeleteRows(first - 1, last - first + 1);
         MoveText(table, (r, c) => r < first - 1 ? (r, c) : r >= last ? (r - (last - first + 1), c) : null);
     }
 
@@ -205,12 +234,41 @@ internal static class TableEdit
         MoveText(table, (r, c) => (r, c >= after ? c + 1 : c));
     }
 
+    public static void RenameColumn(LookupTable table, int column, string name, string unit)
+    {
+        string old = table.Columns[column];
+        name = name.Trim();
+        if (name.Length == 0) throw new FormatException("The column needs a name.");
+        if (Enumerable.Range(0, table.Columns.Count).Any(c => c != column && table.Columns[c].Equals(name, StringComparison.OrdinalIgnoreCase))) throw new FormatException($"Table '{table.Name}' already has a column '{name}'.");
+        if (name != old)
+        {
+            int colour = table.Look.ColumnColour(old);
+            table.Look.SetColumn(old, 0);
+            table.Columns[column] = name;
+            table.Look.SetColumn(name, colour);
+            if (table.Formats.Remove(old, out string? format)) table.Formats[name] = format;
+        }
+        SetUnit(table, column, unit.Trim().Trim('[', ']'));
+    }
+
     public static void DeleteColumn(LookupTable table, int column)
     {
         for (int r = 0; r < table.Rows.Count; r++) table.Rows[r] = Resized(table.Rows[r], table.Columns.Count).Where((_, c) => c != column).ToArray();
+        table.Look.SetColumn(table.Columns[column], 0);
+        table.Formats.Remove(table.Columns[column]);
         table.Columns.RemoveAt(column);
         if (column < table.Units.Count) table.Units.RemoveAt(column);
         MoveText(table, (r, c) => c == column ? null : (r, c > column ? c - 1 : c));
+    }
+
+    /// <param name="order">For each new place the column that comes there.</param>
+    public static void OrderColumns(LookupTable table, int[] order)
+    {
+        while (table.Units.Count < table.Columns.Count) table.Units.Add("");
+        var (names, units) = (order.Select(c => table.Columns[c]).ToList(), order.Select(c => table.Units[c]).ToList());
+        for (int c = 0; c < order.Length; c++) (table.Columns[c], table.Units[c]) = (names[c], units[c]);
+        for (int r = 0; r < table.Rows.Count; r++) { double[] row = Resized(table.Rows[r], order.Length); table.Rows[r] = order.Select(c => row[c]).ToArray(); }
+        MoveText(table, (r, c) => (r, Array.IndexOf(order, c)));
     }
 
     private static void MoveText(LookupTable table, Func<int, int, (int, int)?> to)

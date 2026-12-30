@@ -540,6 +540,20 @@ public static class DimensionalUnits
         return map;
     }
 
+    /// <summary>The usual units of each kind of quantity, for the Units List.</summary>
+    public static IReadOnlyList<(string Kind, string[] Units)> UnitsByKind() => new (string, string[])[]
+    {
+        ("Acceleration", new[] { "m/s^2", "ft/s^2" }), ("Angle", new[] { "deg", "rad" }), ("Area", new[] { "m^2", "cm^2", "mm^2", "km^2", "ft^2", "in^2" }),
+        ("Conductivity", new[] { "W/m-K", "kW/m-K", "Btu/hr-ft-R" }), ("Current", new[] { "A", "mA" }), ("Density", new[] { "kg/m^3", "g/cm^3", "lbm/ft^3" }),
+        ("Diffusivity", new[] { "m^2/s", "cm^2/s", "ft^2/s" }), ("Energy", new[] { "J", "kJ", "MJ", "kWh", "Btu", "cal", "kcal", "ft-lbf" }),
+        ("Energy per mass", new[] { "J/kg", "kJ/kg", "Btu/lbm" }), ("Energy per mole", new[] { "kJ/kmol", "Btu/lbmol" }), ("Force", new[] { "N", "kN", "MN", "lbf" }), ("Frequency", new[] { "Hz", "kHz", "MHz", "1/s" }),
+        ("Heat flux", new[] { "W/m^2", "kW/m^2", "Btu/hr-ft^2" }), ("Heat transfer coefficient", new[] { "W/m^2-K", "kW/m^2-K", "Btu/hr-ft^2-R" }), ("Length", new[] { "m", "mm", "cm", "km", "ft", "in", "mi" }),
+        ("Mass", new[] { "kg", "g", "mg", "lbm" }), ("Mass flow rate", new[] { "kg/s", "kg/h", "g/s", "lbm/s", "lbm/hr" }), ("Power", new[] { "W", "kW", "MW", "hp", "Btu/hr" }),
+        ("Pressure", new[] { "Pa", "kPa", "MPa", "bar", "atm", "psia", "psi" }), ("Resistance", new[] { "ohm", "kohm" }), ("Specific heat and entropy", new[] { "J/kg-K", "kJ/kg-K", "Btu/lbm-R" }),
+        ("Specific volume", new[] { "m^3/kg", "ft^3/lbm" }), ("Temperature", new[] { "C", "K", "F", "R" }), ("Time", new[] { "s", "min", "hr", "day", "ms" }), ("Velocity", new[] { "m/s", "km/hr", "ft/s", "mph" }),
+        ("Viscosity", new[] { "Pa-s", "kg/m-s", "lbm/ft-s" }), ("Voltage", new[] { "V", "mV", "kV" }), ("Volume", new[] { "m^3", "L", "cm^3", "ft^3", "gal", "in^3" }), ("Volume flow rate", new[] { "m^3/s", "m^3/h", "L/s", "ft^3/s", "gal/min" })
+    };
+
     // Canonical human-readable derived unit table (coherent SI scale = 1.0)
     private static readonly (DimensionVector Dim, string Unit, (double Scale, string Prefixed)[]? Prefixes)[] CanonicalDerived =
     {
@@ -890,6 +904,10 @@ public sealed class UnitCheckReport
     public Dictionary<string, DimensionVector> InferredDimensions { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> InferredUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int EquationsChecked { get; set; }
+    /// <summary>The lines of equations that a $CheckUnits Off leaves out.</summary>
+    public HashSet<int> UncheckedLines { get; } = new();
+    /// <summary>As the Units column of EES's Residuals window: OK, ? for a problem, X for an equation that is not checked.</summary>
+    public string StatusOf(int line) => UncheckedLines.Contains(line) ? "X" : Issues.Any(i => i.Line == line) ? "?" : "OK";
     public bool HasDimensionErrors => Issues.Any(i => i.Severity == UnitIssueSeverity.Error);
     public bool HasScaleWarnings => Issues.Any(i => i.Severity == UnitIssueSeverity.Warning);
     public bool IsConsistent => Issues.Count == 0;
@@ -909,7 +927,9 @@ public static class UnitChecker
     public static UnitCheckReport Check(
         IEnumerable<EquationNode> equations,
         IReadOnlyDictionary<string, string> variableUnits,
-        UnitSystemConfig? unitSystem = null)
+        UnitSystemConfig? unitSystem = null,
+        Func<int, bool>? isUnchecked = null,
+        IEnumerable<(string Name, string Unit)>? constants = null)
     {
         unitSystem ??= new UnitSystemConfig();
         var report = new UnitCheckReport();
@@ -920,14 +940,30 @@ public static class UnitChecker
             if (DimensionalUnits.TryParse(kvp.Value, out var dv))
                 dims[kvp.Key] = dv;
         }
+        var fixedOnes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, unit) in constants ?? Array.Empty<(string, string)>())
+            if (!dims.ContainsKey(name) && DimensionalUnits.TryParse(unit, out var of)) { dims[name] = of; fixedOnes.Add(name); }
 
         // Bidirectional iterative dimensional propagation (forward + backward algebra)
         var eqList = equations.ToList();
+        var names = eqList.ConvertAll(NamesIn);
+        var unknown = new int[eqList.Count];
+        // m*g*z/1000 is in kJ although its units say J: such an equation cannot tell the units of a variable.
+        var converts = eqList.ConvertAll(e => HasBareConversion(e.LeftHandSide) || HasBareConversion(e.RightHandSide));
         for (int pass = 0; pass < 8; pass++)
         {
             bool changed = false;
-            foreach (var eq in eqList)
+            for (int e = 0; e < eqList.Count; e++)
             {
+                var eq = eqList[e];
+                if (converts[e]) continue;
+                // It tells nothing new when all its variables are known, or when none became known since the last time.
+                if (names[e] is { } ofEquation)
+                {
+                    int open = ofEquation.Count(n => !dims.ContainsKey(n));
+                    if (open == 0 || pass > 0 && open == unknown[e]) continue;
+                    unknown[e] = open;
+                }
                 // Forward: `x = rhs`
                 if (eq.LeftHandSide is VariableNode lv && !dims.ContainsKey(lv.Name))
                 {
@@ -961,6 +997,7 @@ public static class UnitChecker
 
         foreach (var kvp in dims)
         {
+            if (fixedOnes.Contains(kvp.Key)) continue;
             report.InferredDimensions[kvp.Key] = kvp.Value;
             report.InferredUnits[kvp.Key] = variableUnits.TryGetValue(kvp.Key, out var orig) && !string.IsNullOrWhiteSpace(orig)
                 ? orig
@@ -969,6 +1006,7 @@ public static class UnitChecker
 
         foreach (var eq in eqList)
         {
+            if (isUnchecked?.Invoke(eq.Line) == true) { report.UncheckedLines.Add(eq.Line); continue; }
             report.EquationsChecked++;
             var localIssues = new List<UnitCheckIssue>();
             var lhs = InferDimension(eq.LeftHandSide, dims, unitSystem, localIssues, eq);
@@ -983,7 +1021,7 @@ public static class UnitChecker
                 {
                     report.Issues.Add(new UnitCheckIssue(
                         eq.Line,
-                        eq.ToString() ?? "",
+                        Evaluation.CallTrace.Readable(eq.ToString() ?? ""),
                         $"Dimensional mismatch at line {eq.Line}: LHS has dimensions [{lhs.Value.FormatDimensions()}] while RHS has [{rhs.Value.FormatDimensions()}].",
                         "Check missing physical constants or unit conversion factors.",
                         UnitIssueSeverity.Error));
@@ -996,7 +1034,7 @@ public static class UnitChecker
                     string ru = DimensionalUnits.FormatCanonicalUnit(rhs.Value);
                     report.Issues.Add(new UnitCheckIssue(
                         eq.Line,
-                        eq.ToString() ?? "",
+                        Evaluation.CallTrace.Readable(eq.ToString() ?? ""),
                         $"Unit scale mismatch at line {eq.Line}: LHS is [{lu}] while RHS is [{ru}] (ratio {factor:G6}).",
                         $"Multiply RHS by CONVERT('{ru}', '{lu}') = {factor:G6}, or enable {{$UNITS auto}}.",
                         UnitIssueSeverity.Warning));
@@ -1006,6 +1044,41 @@ public static class UnitChecker
 
         return report;
     }
+
+    /// <summary>The names of the variables in an equation; null when it has parts whose names are not known in advance.</summary>
+    private static List<string>? NamesIn(EquationNode equation)
+    {
+        var names = new List<string>();
+        return Add(equation.LeftHandSide) && Add(equation.RightHandSide) ? names : null;
+
+        bool Add(ExpressionNode node)
+        {
+            switch (node)
+            {
+                case VariableNode v: names.Add(v.Name); return true;
+                case NumberNode or StringLiteralNode: return true;
+                case UnaryOperationNode u: return Add(u.Operand);
+                case BinaryOperationNode b: return Add(b.Left) && Add(b.Right);
+                case NamedArgNode a: return Add(a.Value);
+                case FunctionCallNode f:
+                    foreach (var argument in f.Arguments) if (!Add(argument)) return false;
+                    return true;
+                default: return false;
+            }
+        }
+    }
+
+    /// <summary>Whether a product or quotient has a factor such as 1000 or 1E-6 without units.</summary>
+    private static bool HasBareConversion(ExpressionNode node) => node switch
+    {
+        BinaryOperationNode { Operator: BinaryOperator.Multiply or BinaryOperator.Divide } b => IsPowerOfTen(b.Left) || IsPowerOfTen(b.Right) || HasBareConversion(b.Left) || HasBareConversion(b.Right),
+        BinaryOperationNode { Operator: BinaryOperator.Add or BinaryOperator.Subtract } b => HasBareConversion(b.Left) || HasBareConversion(b.Right),
+        UnaryOperationNode u => HasBareConversion(u.Operand),
+        _ => false
+    };
+
+    private static bool IsPowerOfTen(ExpressionNode node)
+        => node is NumberNode { UnitAnnotation: null or "", Value: > 0 } n && Math.Abs(Math.Log10(n.Value)) is >= 3 and var power && Math.Abs(power - Math.Round(power)) < 1e-12;
 
     private static bool TryInferSingleUnknown(
         ExpressionNode expr,

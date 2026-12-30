@@ -252,4 +252,24 @@ g = 9.81 [m/s^2]
         Assert.InRange(res.Store.GetVariable("Pi_1"), 0.6249, 0.6251);
         Assert.InRange(res.Store.GetVariable("Pi_2"), 199999.0, 200001.0);
     }
+
+    [Fact]
+    public void CheckUnits_Off_leaves_out_the_equations_after_it()
+    {
+        // The example of EES's help: the constant 3 has no units.
+        const string text = "Y=2 [m]\nX=3 + 4*Y + 5*Y^2\nZ=Y+1 [s]\n";
+        UnitCheckReport Of(string source) => LseEngine.Run(source).UnitReport!;
+        Assert.Equal(new[] { "OK", "?", "?" }, new[] { 1, 2, 3 }.Select(Of(text).StatusOf));
+
+        string off = Core.Session.UnitCheckLines.Set(text, 2, on: false);
+        Assert.Equal("Y=2 [m]\n$CheckUnits Off\nX=3 + 4*Y + 5*Y^2\n$CheckUnits On\nZ=Y+1 [s]\n", off);
+        Assert.Equal(new[] { "OK", "X", "?" }, new[] { 1, 3, 5 }.Select(Of(off).StatusOf));
+        Assert.Equal(text, Core.Session.UnitCheckLines.Set(off, 3, on: true));
+
+        // An equation inside a longer part that is off, line ends of Windows, and an equation of several lines.
+        Assert.Equal("$CheckUnits Off\r\na=1\r\n$CheckUnits On\r\nb=2+ &\r\n 3\r\n$CheckUnits Off", Core.Session.UnitCheckLines.Set("$CheckUnits Off\r\na=1\r\nb=2+ &\r\n 3", 3, on: true));
+        Assert.Equal("a note", Core.Session.UnitCheckLines.Set("a note", 1, on: false));
+        // How EES decides when to check on its own is nothing that LSE needs.
+        Assert.Equal("?", Of("$CheckUnits AutoOff\n" + text).StatusOf(3));
+    }
 }

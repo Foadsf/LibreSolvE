@@ -16,7 +16,7 @@ namespace LibreSolvE.GUI.Views;
 public sealed class DiagramItemDialog : Window
 {
     private readonly StackPanel _rows = new() { Spacing = 8 };
-    private readonly TextBlock _wrong = new() { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TextBlock _wrong = new() { [!TextBlock.ForegroundProperty] = new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("ErrInk"), TextWrapping = TextWrapping.Wrap, IsVisible = false };
 
     public DiagramItemDialog(Diagram diagram, DiagramItem item, IReadOnlyList<EesVariableInfo> variables)
     {
@@ -69,6 +69,12 @@ public sealed class DiagramItemDialog : Window
         AutomationProperties.SetName(back, "Fill colour");
         if (colored) Row(drawn ? "Line colour" : "Text colour", ink);
         if (colored && item.Kind != DiagramKind.Line) Row("Fill colour", Side(back, filled));
+        ComboBox? line = drawn ? Row(item.Kind == DiagramKind.Line ? "Line" : "Outline", new ComboBox { ItemsSource = item.Kind == DiagramKind.Line ? LineTypes : AreaTypes, SelectedIndex = item.Kind == DiagramKind.Line ? Math.Clamp(item.LineType - 1, 0, 7) : item.LineType == -1 ? 4 : Math.Clamp(item.LineType - 1, 0, 3) }) : null;
+        ComboBox? arrow = item.Kind == DiagramKind.Line ? new ComboBox { ItemsSource = new[] { "No arrow", "Filled arrow", "White arrow", "Open arrow" }, SelectedIndex = item.Arrow switch { 0 => 0, 1 or 3 => 1, 2 => 2, _ => 3 } } : null;
+        CheckBox both = Tick("At both ends", item.HasBothArrows && item.Arrow > 0);
+        if (arrow != null) { AutomationProperties.SetName(arrow, "Arrow"); Row("Arrow", Side(arrow, both)); }
+        TextBox? corner = item.Kind == DiagramKind.Box ? Row("Round corners", Number(item.Corner, "Round corners")) : null;
+        TextBox? angle = Diagram.CanTurn(item) && item.Kind != DiagramKind.Line ? Row("Angle in degrees", Number(Diagram.AngleOf(item), "Angle in degrees")) : null;
         Row("", hidden);
         _rows.Children.Add(_wrong);
 
@@ -92,7 +98,10 @@ public sealed class DiagramItemDialog : Window
                     textColor: colored ? ColorOf(ink) : null, backColor: colored && item.Kind != DiagramKind.Line ? ColorOf(back) : null, filled: colored && item.Kind != DiagramKind.Line ? filled.IsChecked : null,
                     withName: shows ? withName.IsChecked : null, withUnits: shows ? withUnits.IsChecked : null, hidden: hidden.IsChecked,
                     action: action != null ? (CalculateAction)action.SelectedIndex : null, table: table != null ? (int)Value(table, "Table number") : null,
-                    options: entries != null && !entries.SequenceEqual(Diagram.OptionsOf(item)) ? entries : null, whenOff: off?.Text, whenOn: on?.Text);
+                    options: entries != null && !entries.SequenceEqual(Diagram.OptionsOf(item)) ? entries : null, whenOff: off?.Text, whenOn: on?.Text,
+                    lineType: line == null ? null : item.Kind != DiagramKind.Line && line.SelectedIndex == 4 ? -1 : line.SelectedIndex + 1,
+                    arrow: arrow == null ? null : arrow.SelectedIndex switch { 0 => 0, 1 => item.Arrow == 3 ? 3 : 1, 2 => 2, _ => 4 }, bothEnds: arrow != null ? both.IsChecked : null,
+                    corner: corner != null ? (int)Value(corner, "Round corners") : null, angle: angle != null ? Value(angle, "Angle in degrees") : null);
                 if (place != r) diagram.Move(item, place);
                 Close(true);
             }
@@ -101,6 +110,9 @@ public sealed class DiagramItemDialog : Window
         Content = new StackPanel { Margin = new Thickness(16), Spacing = 14, Children = { _rows, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { ok, cancel } } } };
         Opened += (_, _) => (caption ?? (Control?)variable ?? left).Focus();
     }
+
+    private static readonly string[] LineTypes = { "Thin", "Thick", "Dotted", "Dashed", "Thick dotted", "Thick dashed", "Dash-dotted", "Thick dash-dotted" };
+    private static readonly string[] AreaTypes = { "Thin", "Thick", "Dotted", "None", "Raised" };
 
     private static StackPanel Side(params Control[] controls)
     {

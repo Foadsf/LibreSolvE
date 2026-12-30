@@ -15,7 +15,7 @@ internal sealed partial class WorkbenchWindow
 {
     private void EditorKey(Key key)
     {
-        _editor.SetFocus();
+        ShowEquations();
         _editor.ProcessKey(new KeyEvent(key, new KeyModifiers { Ctrl = true }));
     }
 
@@ -27,13 +27,14 @@ internal sealed partial class WorkbenchWindow
     }
 
     /// <summary>Lets the user pick one line; null when none was chosen.</summary>
-    private static int? Choose(string title, IReadOnlyList<string> lines)
+    private static int? Choose(string title, IReadOnlyList<string> lines, string button = "Open", int selected = 0)
     {
         int? chosen = null;
         var dialog = new Dialog(title, 76, Math.Min(lines.Count, 14) + 5);
         var list = new ListView(lines.ToList()) { X = 1, Y = 0, Width = Dim.Fill(1), Height = Dim.Fill(2) };
+        if (selected > 0) list.SelectedItem = selected;
         list.OpenSelectedItem += e => { chosen = e.Item; Application.RequestStop(); };
-        var open = new Button("Open", true);
+        var open = new Button(button, true);
         open.Clicked += () => { chosen = list.SelectedItem; Application.RequestStop(); };
         var cancel = new Button("Cancel");
         cancel.Clicked += () => Application.RequestStop();
@@ -65,7 +66,6 @@ internal sealed partial class WorkbenchWindow
             // A $UnitSystem line counts more than the setting of the file, and a text file has only that line.
             if (!_doc.IsBinarySource || UnitSystemConfig.IsChosenIn(Source)) _editor.Text = chosen.WriteInto(Source);
             _doc.UnitSystem = chosen;
-            DropSession();
             SolveCurrent();
         });
     }
@@ -81,7 +81,6 @@ internal sealed partial class WorkbenchWindow
         if (residual is <= 0 or >= 1 || change is <= 0 or >= 1) throw new FormatException("Residuals and change must lie between 0 and 1.");
         if (iterations is < 10 or > 65000 || iterations % 1 != 0) throw new FormatException("Iterations must be a whole number from 10 to 65000.");
         (_doc.ResidualTolerance, _doc.ChangeTolerance, _doc.MaxIterations) = (residual, change, (int)iterations);
-        DropSession();
         Banner("Stop criteria set.");
     });
 
@@ -89,6 +88,23 @@ internal sealed partial class WorkbenchWindow
     {
         _referenceView.Text = VariableStore.ListConstants((_lastResult?.UnitSystem ?? _doc.UnitSystem).IsSI);
         ShowTab(_referenceView);
+    }
+
+    /// <summary>EES's Add New Constant window. The constant counts in all models on this computer.</summary>
+    private void AddConstant()
+    {
+        Field name = Field.Typed("Name, such as k_steel# or fluid#$"), about = Field.Typed("Description"), si = Field.Typed("SI value, or text"), siUnit = Field.Typed("SI units"), english = Field.Typed("English value (empty: the same)"), englishUnit = Field.Typed("English units");
+        Form("Add New Constant", "Add", new[] { name, about, si, siUnit, english, englishUnit }, () =>
+        {
+            string n = name.Text.Trim();
+            bool same = english.Text.Trim().Length == 0;
+            var made = n.EndsWith('$') ? new ConstantInfo(n, about.Text.Trim(), double.NaN, "", double.NaN, "", si.Text.Trim().Trim('\''))
+                : new ConstantInfo(n, about.Text.Trim(), Parse(si.Text), siUnit.Text.Trim(), Parse(same ? si.Text : english.Text), (same ? siUnit : englishUnit).Text.Trim());
+            UserConstants.Add(made);
+            ShowConstants();
+            Banner($"{made.Name} is kept for all models.");
+            return true;
+        });
     }
 
     private void ShowFunctions()
@@ -112,15 +128,13 @@ internal sealed partial class WorkbenchWindow
 
     private void ResetGuesses()
     {
-        foreach (var info in _doc.Variables) (info.GuessValue, info.HasNonDefaultGuess) = (1, false);
-        DropSession();
+        foreach (var info in _doc.Variables) info.ResetGuess();
         Banner("All guess values are 1 again.");
     }
 
     private void ResetLimits()
     {
-        foreach (var info in _doc.Variables) (info.LowerBound, info.UpperBound) = (null, null);
-        DropSession();
+        foreach (var info in _doc.Variables) info.ResetLimits();
         Banner("All limits are removed.");
     }
 

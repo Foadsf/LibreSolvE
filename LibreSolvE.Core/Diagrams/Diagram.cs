@@ -133,6 +133,12 @@ public sealed class DiagramItem
     /// <summary>The colours of the letters or lines, and of what is behind or in them, as #RRGGBB.</summary>
     public string Ink => Metafile.Color(TextColor);
     public string Paper => Metafile.Color(BackColor);
+    /// <summary>Lines: 1 thin, 2 thick, 3 dotted, 4 dashed, 5 and 6 the same but thick, 7 and 8 dash-dotted. Areas: 1 thin, 2 thick, 3 dotted, 4 none, -1 raised.</summary>
+    public int LineType => I16(1);
+    /// <summary>0 none, 1 filled, 2 open, 4 two strokes.</summary>
+    public int Arrow => Kind == DiagramKind.Line ? Record[0x35] : 0;
+    public bool HasBothArrows => Kind == DiagramKind.Line && Record[0x38] == 0;
+    public int Corner => Kind == DiagramKind.Box ? Math.Max(0, I16(0x3B)) : 0;
     public bool IsFilled => Text != null ? Opaque : I16(0x41) != 0;
 
     public bool IsText => Variable is { } v && Session.ModelScope.IsText(v);
@@ -200,7 +206,7 @@ public sealed class DiagramItem
 /// <summary>
 /// The Diagram windows of a model: texts, pictures and drawings, and the controls through which values enter and leave it.
 /// </summary>
-public sealed class Diagram
+public sealed partial class Diagram
 {
     private readonly EesSections _sections;
     private readonly List<DiagramItem> _items;
@@ -221,6 +227,9 @@ public sealed class Diagram
 
     /// <summary>The Diagram was in front when the file was saved.</summary>
     public bool IsInFront => IsShown && _sections.AfterWindows == 7;
+
+    /// <summary>Stands behind the drawings on a plot, which no variables change.</summary>
+    internal static Diagram OnPlot { get; } = new(new EesSections(), new(), Array.Empty<DiagramWindow>());
 
     private Diagram(EesSections sections, List<DiagramItem> items, IReadOnlyList<DiagramWindow> windows) => (_sections, _items, Windows) = (sections, items, windows);
 
@@ -504,13 +513,14 @@ public sealed class Diagram
     public DiagramItem Add(DiagramKind kind, int window, double left, double top)
     {
         DiagramItem item;
-        if (kind is DiagramKind.Line or DiagramKind.Box or DiagramKind.Ellipse)
+        if (kind is DiagramKind.Line or DiagramKind.Box or DiagramKind.Ellipse or DiagramKind.Polygon)
         {
-            var shape = new EesSections.Shape { Record = NewRecord(EesSections.ShapeSize, (0, kind switch { DiagramKind.Line => 0, DiagramKind.Box => 1, _ => 2 }), (1, 1), (0x11, 0xFF), (0x12, 0xFF), (0x13, 0xFF), (0x38, 1), (0x3B, kind == DiagramKind.Line ? 3 : 0)) };
+            var shape = new EesSections.Shape { Record = NewRecord(EesSections.ShapeSize, (0, kind switch { DiagramKind.Line => 0, DiagramKind.Box => 1, DiagramKind.Ellipse => 2, _ => 9 }), (1, 1), (0x11, 0xFF), (0x12, 0xFF), (0x13, 0xFF), (0x38, 1), (0x3B, kind == DiagramKind.Line ? 3 : 0)) };
             _sections.DiagramShapes.Add(shape);
             item = new DiagramItem { Shape = shape, Kind = kind };
             item.Put16(0x39, window);
             item.Rect = new(left, top, kind == DiagramKind.Line ? 120 : 100, kind == DiagramKind.Line ? 0 : 70);
+            if (kind == DiagramKind.Polygon) SetCorners(item, new Plotting.ScenePoint[] { new(left, top + 70), new(left + 50, top), new(left + 100, top + 70) });
             // Shapes are drawn before the texts.
             _items.Insert(_items.FindLastIndex(i => i.Shape != null) + 1, item);
         }
@@ -571,7 +581,7 @@ public sealed class Diagram
     public (string Off, string On) StatementsOf(DiagramItem checkBox) => (EesBinaryCodec.DecodeText(checkBox.Shape!.Strings![1]), EesBinaryCodec.DecodeText(checkBox.Shape.Strings[2]));
 
     /// <summary>Changes how an item looks and what it is about. Null leaves something as it is.</summary>
-    public void Set(DiagramItem item, string? caption = null, EesVariableInfo? variable = null, int? fontSize = null, bool? bold = null, bool? italic = null, uint? textColor = null, uint? backColor = null, bool? filled = null, bool? withName = null, bool? withUnits = null, bool? hidden = null, CalculateAction? action = null, int? table = null, IReadOnlyList<string>? options = null, string? whenOff = null, string? whenOn = null)
+    public void Set(DiagramItem item, string? caption = null, EesVariableInfo? variable = null, int? fontSize = null, bool? bold = null, bool? italic = null, uint? textColor = null, uint? backColor = null, bool? filled = null, bool? withName = null, bool? withUnits = null, bool? hidden = null, CalculateAction? action = null, int? table = null, IReadOnlyList<string>? options = null, string? whenOff = null, string? whenOn = null, int? lineType = null, int? arrow = null, bool? bothEnds = null, int? corner = null, double? angle = null)
     {
         void Flag(int at, bool? on) { if (on is { } value) item.Record[at] = (byte)(value ? 1 : 0); }
         bool isText = item.Text != null;
@@ -593,6 +603,17 @@ public sealed class Diagram
         }
         if (isText) { Flag(0x35, withName); Flag(0x34, withUnits); }
         if (hidden is { } hide) item.IsHidden = hide;
+        if (!isText && item.Kind is DiagramKind.Line or DiagramKind.Box or DiagramKind.Ellipse or DiagramKind.Polygon)
+        {
+            if (lineType is { } type) item.Put16(1, type);
+            if (item.Kind == DiagramKind.Line)
+            {
+                if (arrow is { } head) item.Record[0x35] = (byte)Math.Clamp(head, 0, 4);
+                if (bothEnds is { } both) item.Record[0x38] = (byte)(both ? 0 : 1);
+            }
+            else if (item.Kind == DiagramKind.Box && corner is { } round) item.Put16(0x3B, Math.Max(0, round));
+        }
+        if (angle is { } degrees && CanTurn(item) && item.Kind != DiagramKind.Line) Turn(item, degrees - AngleOf(item));
         if (item.Kind == DiagramKind.CalculateButton)
         {
             if (action is { } what) item.Put16(1, (int)what);

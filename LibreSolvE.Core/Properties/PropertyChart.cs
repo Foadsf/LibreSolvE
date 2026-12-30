@@ -17,6 +17,54 @@ public static class PropertyChart
         ["HS"] = ('S', 'H', 'P', 'T'), ["TH"] = ('H', 'T', 'P', 'S'), ["TRHO"] = ('D', 'T', 'P', 'S')
     };
 
+    /// <summary>The first fluid that the equations name, of those that can condense if there is one: the one that a property plot is most likely for.</summary>
+    public static string? FluidOf(string? equations)
+    {
+        var words = System.Text.RegularExpressions.Regex.Matches(EesText(equations), @"[A-Za-z][\w#\-]*").Select(m => m.Value).Distinct(StringComparer.OrdinalIgnoreCase);
+        var known = ThermophysicalProperties.SupportedFluids.ToDictionary(f => f, f => f, StringComparer.OrdinalIgnoreCase);
+        // N2 may be the name of a variable, but Steam and R134a hardly are.
+        var named = words.Where(w => w.Length > 2 && known.ContainsKey(w)).Select(w => known[w]).ToList();
+        return named.Find(f => !ThermophysicalProperties.IsIdealGasFluid(f)) ?? named.FirstOrDefault();
+        static string EesText(string? s) => System.Text.RegularExpressions.Regex.Replace(s ?? "", "\"[^\"]*\"|\\{[^}]*\\}|//[^\n]*", " ");
+    }
+
+    /// <summary>The types of plot that a fluid can have.</summary>
+    public static IEnumerable<string> TypeNames => Types.Keys;
+
+    /// <summary>What stays constant along the two sets of lines, and round values of it that spread over the plot.</summary>
+    public static (string First, double[] FirstValues, string Second, double[] SecondValues) Suggested(string fluid, string type, UnitSystemConfig units)
+    {
+        if (!Types.TryGetValue(type.ToUpperInvariant(), out var axes)) throw new ArgumentException($"'{type}' is not a type of property plot.");
+        bool condenses = !ThermophysicalProperties.IsIdealGasFluid(fluid);
+        double critical = condenses ? ThermophysicalProperties.GetTCrit(Name(fluid)) : 0, low = condenses ? ThermophysicalProperties.GetTTriple(Name(fluid)) : 300, cold = condenses ? Math.Max(low + 1, 0.62 * critical) : 300, warm = condenses ? 0.97 * critical : 1500;
+        double T(double kelvin) => ThermophysicalProperties.FromKelvin(kelvin, units);
+        double Of(string function, params (string, double)[] state) => ThermophysicalProperties.Evaluate(function, fluid, state.ToDictionary(s => s.Item1, s => s.Item2), units);
+        double[] Values(char property)
+        {
+            try
+            {
+                double p0 = condenses ? Of("Pressure", ("T", T(cold)), ("x", 0)) : DimensionalUnitsPressure(10, units), p1 = condenses ? Of("Pressure", ("T", T(warm)), ("x", 0)) : DimensionalUnitsPressure(1000, units);
+                (double from, double to, bool even) = property switch
+                {
+                    'P' => (p0, p1, false),
+                    'T' => (T(cold), T(condenses ? critical * 1.25 : warm), true),
+                    'V' => condenses ? (Of("Volume", ("T", T(warm)), ("x", 1)), Of("Volume", ("T", T(cold)), ("x", 1)), false) : (Of("Volume", ("T", T(cold)), ("P", p1)), Of("Volume", ("T", T(warm)), ("P", p0)), false),
+                    _ => condenses ? (Of("Entropy", ("T", T(cold)), ("x", 0.2)), Of("Entropy", ("T", T(cold)), ("x", 1)) * 1.06, true) : (Of("Entropy", ("T", T(cold)), ("P", p1)), Of("Entropy", ("T", T(warm)), ("P", p0)), true)
+                };
+                if (even)
+                {
+                    double step = PlotScene.NiceStep((to - from) / 6), start = Math.Ceiling(from / step) * step;
+                    return Enumerable.Range(0, 6).Select(i => Math.Round(start + i * step, 10)).Where(v => v <= to + step).ToArray();
+                }
+                return Enumerable.Range(0, 6).Select(i => TwoDigits(from * Math.Pow(to / from, i / 5.0))).Distinct().ToArray();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { return Array.Empty<double>(); } // the fluid has no such data
+        }
+        static double TwoDigits(double v) { double p = Math.Pow(10, Math.Floor(Math.Log10(v)) - 1); return double.Parse((Math.Round(v / p) * p).ToString("G3", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture); }
+        static string Word(char p) => p switch { 'P' => "Pressure", 'V' => "Volume", 'S' => "Entropy", _ => "Temperature" };
+        return (Word(axes.First), Values(axes.First), Word(axes.Second), Values(axes.Second));
+    }
+
     public static PlotData Create(string fluid, string type, IReadOnlyList<double> first, IReadOnlyList<double> second, bool quality, UnitSystemConfig units)
     {
         string key = new string(type.Where(char.IsLetter).ToArray()).ToUpperInvariant();
@@ -114,6 +162,8 @@ public static class PropertyChart
 
     private static string Name(string fluid) => fluid.ToUpperInvariant() is "STEAM" or "STEAM_IAPWS" or "STEAM_NBS" ? "WATER" : fluid.ToUpperInvariant();
     private static string ModelNumber(double v) => v.ToString("G4", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>One atmosphere in the units of the model.</summary>
+    public static double Atmosphere(UnitSystemConfig units) => UnitConverter(101.325, units);
     private static double DimensionalUnitsPressure(double kPa, UnitSystemConfig units) => UnitConverter(kPa, units);
     private static double UnitConverter(double kPa, UnitSystemConfig units) => units.PressureUnit.ToUpperInvariant() switch { "PA" => kPa * 1000, "BAR" => kPa / 100, "MPA" => kPa / 1000, "ATM" => kPa / 101.325, "PSIA" or "PSI" => kPa / 6.894757, _ => kPa };
 
@@ -174,7 +224,7 @@ public static class PropertyChart
     /// <summary>AirH2O at one pressure: lines of relative humidity, wet bulb temperature and volume.</summary>
     public static PlotData Psychrometric(IReadOnlyList<double> wetBulbs, IReadOnlyList<double> volumes, double? pressure, bool mollier, UnitSystemConfig units)
     {
-        double p = pressure ?? UnitConverter(101.325, units);
+        double p = pressure ?? Atmosphere(units);
         double T(double celsius) => ThermophysicalProperties.FromKelvin(celsius + 273.15, units);
         double Air(string function, params (string, double)[] state) { try { return ThermophysicalProperties.Evaluate(function, "AirH2O", state.Append(("P", p)).ToDictionary(s => s.Item1, s => s.Item2), units); } catch (Exception ex) when (ex is not OutOfMemoryException) { return double.NaN; } }
         const double last = 50, most = 0.045;

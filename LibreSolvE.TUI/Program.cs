@@ -72,7 +72,9 @@ internal static class Program
         Application.Init();
         try
         {
-            var win = new WorkbenchWindow(initialFile, macro);
+            var preferences = Preferences.Load();
+            preferences.Apply();
+            var win = new WorkbenchWindow(initialFile, macro, preferences);
             Application.Top.Add(win);
             Application.Run();
         }
@@ -89,7 +91,7 @@ internal sealed partial class WorkbenchWindow : Window
     private readonly ListView _fileList;
     private readonly TextView _editor;
     private readonly TabView _tabs;
-    private readonly TextView _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView, _macroView, _referenceView;
+    private readonly TextView _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView, _macroView, _referenceView, _debugView;
     private readonly Label _banner;
 
     private List<string> _entries = new();
@@ -98,7 +100,7 @@ internal sealed partial class WorkbenchWindow : Window
     private EesDocument _doc = new(); // keeps the Variable Info, and everything else a binary .EES holds
     private SolverType _solverType = SolverType.HybridNewton;
     private LseExecutionResult? _lastResult;
-    private string _search = "", _saved = "";
+    private string _saved = "";
     private CancellationTokenSource? _running;
 
     // Midnight Navy + Crisp Cyan + Emerald Engineering Palette
@@ -129,8 +131,9 @@ internal sealed partial class WorkbenchWindow : Window
         Disabled = Application.Driver.MakeAttribute(Color.DarkGray, Color.Cyan)
     };
 
-    public WorkbenchWindow(string? initialFile, string? macro) : base($" LibreSolvE {LseEngine.Version} ")
+    public WorkbenchWindow(string? initialFile, string? macro, Preferences preferences) : base($" LibreSolvE {LseEngine.Version} ")
     {
+        _preferences = preferences;
         X = 0; Y = 0;
         Width = Dim.Fill();
         Height = Dim.Fill();
@@ -141,6 +144,7 @@ internal sealed partial class WorkbenchWindow : Window
         _formattedView = MakeReadOnlyView();
         _blocksView = MakeReadOnlyView();
         _unitsView = MakeReadOnlyView();
+        _debugView = MakeReadOnlyView();
         _tableView = MakeReadOnlyView();
         _plotView = MakeReadOnlyView();
         _macroView = MakeReadOnlyView();
@@ -156,54 +160,100 @@ internal sealed partial class WorkbenchWindow : Window
             ("_File", "Save _As...", Key.Null, "", () => Save(null)),
             ("_File", "_Print...", Key.CtrlMask | Key.P, "Ctrl+P", () => Print()),
             ("_File", "_Recent Files...", Key.Null, "", OpenRecent),
+            ("_File", "Load Li_brary...", Key.Null, "", LoadLibrary),
+            ("_File", "Load _Textbook...", Key.Null, "", LoadTextbook),
+            ("_File", "Open or Cr_eate Macro...", Key.Null, "", EditMacro),
             ("_File", "Play _Macro...", Key.Null, "", ChooseMacro),
             ("_File", "Report (_HTML)...", Key.Null, "", () => SaveReport(".html")),
             ("_File", "Report (_LaTeX)...", Key.Null, "", () => SaveReport(".tex")),
             ("_File", "_Quit", Key.CtrlMask | Key.Q, "Ctrl+Q", Quit),
             ("_Edit", "_Undo", Key.Null, "Ctrl+Z", () => EditorKey(Key.CtrlMask | Key.Z)),
             ("_Edit", "_Redo", Key.Null, "", () => EditorKey(Key.CtrlMask | Key.R)),
-            ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { _editor!.SetFocus(); _editor.Cut(); }),
-            ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { _editor!.SetFocus(); _editor.Copy(); }),
-            ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { _editor!.SetFocus(); _editor.Paste(); }),
-            ("_Edit", "Select _All", Key.Null, "Ctrl+T", () => { _editor!.SetFocus(); _editor.SelectAll(); }),
+            ("_Edit", "Cu_t", Key.Null, "Ctrl+X", () => { ShowEquations(); _editor.Cut(); }),
+            ("_Edit", "_Copy", Key.Null, "Ctrl+C", () => { ShowEquations(); _editor.Copy(); }),
+            ("_Edit", "_Paste", Key.Null, "Ctrl+V", () => { ShowEquations(); _editor.Paste(); }),
+            ("_Edit", "Select _All", Key.Null, "", () => { ShowEquations(); _editor.SelectAll(); }),
+            ("_Edit", "Array _Editor...", Key.Null, "", EditArray),
             ("_Search", "_Find...", Key.CtrlMask | Key.F, "Ctrl+F", Find),
             ("_Search", "Find _Next", Key.F12, "F12", FindNext),
+            ("_Search", "Find _Previous", Key.F12 | Key.ShiftMask, "Shift+F12", () => FindOne(true)),
             ("_Search", "_Replace...", Key.CtrlMask | Key.R, "Ctrl+R", Replace),
             ("_Search", "Go to _Bookmark...", Key.Null, "", GoToBookmark),
             ("_Options", "_Variable Info...", Key.F9, "F9", ShowVariableInfo),
+            ("_Options", "Library Mana_ger...", Key.Null, "", ManageLibraries),
             ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
             ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
             ("_Options", "_Constants", Key.Null, "", ShowConstants),
+            ("_Options", "_Add New Constant...", Key.Null, "", AddConstant),
+            ("_Options", "_Default Info...", Key.Null, "", EditDefaultInfo),
+            ("_Options", "Pr_eferences...", Key.Null, "", EditPreferences),
+            ("_Options", "_Purge Unused Variables...", Key.Null, "", PurgeUnused),
             ("_Options", "Unit _System...", Key.Null, "", ChooseUnitSystem),
-            ("_Options", "Stop C_riteria...", Key.Null, "", ChooseStopCriteria),
+            ("_Options", "S_top Criteria...", Key.Null, "", ChooseStopCriteria),
             ("_Options", "Solver: _Newton (default)", Key.Null, "", () => SetSolver(SolverType.HybridNewton)),
             ("_Options", "Solver: _Levenberg-Marquardt", Key.Null, "", () => SetSolver(SolverType.LevenbergMarquardt)),
             ("_Options", "Solver: Nelder-_Mead", Key.Null, "", () => SetSolver(SolverType.NelderMead)),
             ("_Calculate", "_Check/Format", Key.CtrlMask | Key.K, "Ctrl+K", CheckEquations),
             ("_Calculate", "_Solve", Key.F2, "F2", () => SolveCurrent()),
             ("_Calculate", "Solve _Table...", Key.F3, "F3", SolveTable),
+            ("_Calculate", "Solve Table with _Options...", Key.F3 | Key.ShiftMask, "Shift+F3", SolveSomeRuns),
             ("_Calculate", "_Min/Max...", Key.F4, "F4", () => MinMax(inTable: false)),
             ("_Calculate", "Min/Max Ta_ble...", Key.F5, "F5", () => MinMax(inTable: true)),
             ("_Calculate", "_Uncertainty Propagation...", Key.F6, "F6", () => Uncertainty(inTable: false)),
             ("_Calculate", "Uncertaint_y Table...", Key.F7, "F7", () => Uncertainty(inTable: true)),
+            ("_Calculate", "Ope_n Uncertainties...", Key.Null, "", OpenUncertainty),
+            ("_Calculate", "Sa_ve Uncertainties...", Key.Null, "", SaveUncertainty),
             ("_Calculate", "C_heck Units", Key.F8, "F8", CheckUnits),
             ("_Calculate", "Update _Guesses", Key.CtrlMask | Key.G, "Ctrl+G", UpdateGuesses),
             ("_Calculate", "_Reset Guesses", Key.Null, "", ResetGuesses),
             ("_Calculate", "Reset _Limits", Key.Null, "", ResetLimits),
             ("_Calculate", "Sto_p", Key.Esc, "Esc", Stop),
-            ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", () => _editor!.SetFocus()),
+            ("_Tables", "_New Parametric Table...", Key.Null, "", NewParametric),
+            ("_Tables", "_Edit Parametric Table...", Key.CtrlMask | Key.T, "Ctrl+T", () => { if (_doc.ParametricTables.Count == 0) NewParametric(); else OnTable(EditParametric); }),
+            ("_Tables", "_Retrieve Parametric Table...", Key.Null, "", RetrieveParametric),
+            ("_Tables", "_Store Parametric Table...", Key.Null, "", StoreParametric),
+            ("_Tables", "_Delete Parametric Table...", Key.Null, "", DeleteParametric),
+            ("_Tables", "New _Lookup Table...", Key.Null, "", NewLookup),
+            ("_Tables", "Edit Loo_kup Table...", Key.Null, "", () => OnLookup(EditLookup)),
+            ("_Tables", "_Open Lookup Table...", Key.Null, "", OpenLookup),
+            ("_Tables", "S_ave Lookup Table...", Key.Null, "", SaveLookup),
+            ("_Tables", "Delete Look_up Table...", Key.Null, "", DeleteLookup),
+            ("_Tables", "Linear Re_gression...", Key.Null, "", LinearRegression),
+            ("_Plots", "New _X-Y Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Curves)),
+            ("_Plots", "New _Bar Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Bars)),
+            ("_Plots", "New X-Y-_Z Plot...", Key.Null, "", NewSurfacePlot),
+            ("_Plots", "New Po_lar Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Polar)),
+            ("_Plots", "_Overlay Plot...", Key.Null, "", () => NewPlot(NewPlotKind.Curves, overlay: true)),
+            ("_Plots", "_Modify Plot...", Key.Null, "", ModifyPlot),
+            ("_Plots", "Modify _Axes...", Key.Null, "", ModifyAxes),
+            ("_Plots", "_Exchange X and Y", Key.Null, "", ExchangePlotAxes),
+            ("_Plots", "Delete _Curve...", Key.Null, "", DeleteCurve),
+            ("_Plots", "_Delete Plot Windows...", Key.Null, "", DeletePlots),
+            ("_Plots", "P_roperty Plot...", Key.Null, "", NewPropertyPlot),
+            ("_Plots", "Curve _Fit...", Key.Null, "", CurveFit),
+            ("_Plots", "_Get Data into a Lookup Table...", Key.Null, "", CurveToLookup),
+            ("_Plots", "Re_name Plot...", Key.Null, "", RenamePlot),
+            ("_Plots", "D_uplicate Plot", Key.Null, "", DuplicatePlot),
+            ("_Plots", "_Save Plot...", Key.Null, "", SavePlot),
+            ("_Windows", "_Equations", Key.CtrlMask | Key.E, "Ctrl+E", ShowEquations),
             ("_Windows", "_Formatted Equations", Key.F10, "F10", () => ShowTab(_formattedView)),
             ("_Windows", "_Solution", Key.CtrlMask | Key.U, "Ctrl+U", () => ShowTab(_solutionView)),
             ("_Windows", "_Arrays", Key.CtrlMask | Key.Y, "Ctrl+Y", () => ShowTab(_arraysView)),
             ("_Windows", "_Residuals", Key.F11, "F11", () => ShowTab(_blocksView)),
-            ("_Windows", "_Units", Key.Null, "", () => ShowTab(_unitsView)),
+            ("_Windows", "_Computational Flow", Key.Null, "", ShowFlow),
+            ("_Windows", "_Warnings", Key.CtrlMask | Key.W, "Ctrl+W", () => ShowTab(_unitsView)),
+            ("_Windows", "De_bug", Key.CtrlMask | Key.B, "Ctrl+B", () => ShowTab(_debugView)),
+            ("_Windows", "Textboo_k", Key.Null, "", ShowTextbook),
             ("_Windows", "_Tables", Key.Null, "", () => ShowTab(_tableView)),
             ("_Windows", "_Macro Log", Key.Null, "", () => ShowTab(_macroView)),
             ("_Windows", "_Diagram", Key.CtrlMask | Key.D, "Ctrl+D", () => ShowDiagram(0)),
-            ("_Windows", "_Plots", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
-            ("_Tools", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
-            ("_Tools", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
+            ("_Windows", "_Plots Window", Key.CtrlMask | Key.D1, "Ctrl+1", () => ShowTab(_plotView)),
+            ("_Windows", "Full _Height", Key.CtrlMask | Key.L, "Ctrl+L", () => { _full = !_full; ArrangePanes(_full); }),
+            ("Too_ls", "_Fluid Properties...", Key.Null, "", OpenFluidLookupDialog),
+            ("Too_ls", "_Buckingham Pi...", Key.Null, "", OpenBuckinghamPiDialog),
             ("_Help", "_Keys and Syntax", Key.F1, "F1", ShowHelp),
+            ("_Help", "Help _Index...", Key.Null, "", ShowHelpIndex),
+            ("_Help", "Help for _External Libraries", Key.Null, "", () => ShowHelpIndex(HelpTopics.ExternalLibraries)),
             ("_Help", "_Functions and Fluids", Key.Null, "", ShowFunctions),
         };
         var examples = new MenuBarItem("E_xamples", new[]
@@ -251,18 +301,18 @@ internal sealed partial class WorkbenchWindow : Window
         _banner = new Label("") { X = 0, Y = 1, Width = Dim.Fill(), Height = 1, AutoSize = false, ColorScheme = BannerScheme };
         Add(_banner);
 
-        var explorer = new FrameView(" Files ") { X = 0, Y = 2, Width = 26, Height = Dim.Fill(1), ColorScheme = StudioBase };
+        var explorer = _explorerFrame = new FrameView(" Files ") { X = 0, Y = 2, Width = 26, Height = Dim.Fill(1), ColorScheme = StudioBase };
         _fileList = new ListView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
         _fileList.OpenSelectedItem += OnFileEntryActivated;
         explorer.Add(_fileList);
 
-        var editorFrame = new FrameView(" Equations ") { X = Pos.Right(explorer), Y = 2, Width = Dim.Fill(), Height = Dim.Percent(46), ColorScheme = StudioBase };
+        var editorFrame = _editorFrame = new FrameView(" Equations ") { X = Pos.Right(explorer), Y = 2, Width = Dim.Fill(), Height = Dim.Percent(46), ColorScheme = StudioBase };
         _editor = new TextView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = EditorScheme };
         editorFrame.Add(_editor);
 
-        var results = new FrameView("") { X = Pos.Right(explorer), Y = Pos.Bottom(editorFrame), Width = Dim.Fill(), Height = Dim.Fill(1), ColorScheme = StudioBase };
+        var results = _resultsFrame = new FrameView("") { X = Pos.Right(explorer), Y = Pos.Bottom(editorFrame), Width = Dim.Fill(), Height = Dim.Fill(1), ColorScheme = StudioBase };
         _tabs = new TabView { Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
-        foreach (var (name, view) in new[] { ("Solution", _solutionView), ("Arrays", _arraysView), ("Formatted", _formattedView), ("Residuals", _blocksView), ("Units", _unitsView), ("Tables", _tableView), ("Plots", _plotView), ("Macro", _macroView), ("Reference", _referenceView) })
+        foreach (var (name, view) in new[] { ("Solution", _solutionView), ("Arrays", _arraysView), ("Formatted", _formattedView), ("Residuals", _blocksView), ("Warnings", _unitsView), ("Debug", _debugView), ("Tables", _tableView), ("Plots", _plotView), ("Macro", _macroView), ("Reference", _referenceView) })
             _tabs.AddTab(new TabView.Tab(name, view), view == _solutionView);
         results.Add(_tabs);
         Add(editorFrame, results, explorer);
@@ -288,7 +338,7 @@ internal sealed partial class WorkbenchWindow : Window
         else if (macro == null) LoadTemplate(RankineTemplate, "Rankine cycle");
         else Show(null, "");
         _editor.SetFocus();
-        if (macro != null) Loaded += () => { Stop(); PlayMacro(macro); };
+        Loaded += () => { StartAutosave(); if (macro != null) { Stop(); PlayMacro(macro); } else OfferAutosaved(); };
     }
 
     private static TextView MakeReadOnlyView() => new()
@@ -340,8 +390,34 @@ internal sealed partial class WorkbenchWindow : Window
         LoadFile(full);
     }
 
+    private FrameView _explorerFrame = null!, _editorFrame = null!, _resultsFrame = null!;
+    /// <summary>Full Height was chosen, so that the results stay alone on the screen.</summary>
+    private bool _full;
+
+    /// <summary>The results alone, or below the equations and next to the files.</summary>
+    private void ArrangePanes(bool alone)
+    {
+        if (_editorFrame.Visible != alone) return;
+        _explorerFrame.Visible = _editorFrame.Visible = !alone;
+        (_resultsFrame.X, _resultsFrame.Y) = alone ? (0, 2) : (Pos.Right(_explorerFrame), Pos.Bottom(_editorFrame));
+        LayoutSubviews();
+        SetNeedsDisplay();
+        if (alone) _tabs.SelectedTab?.View.SetFocus();
+        if (_plotView.Text.Length > 0) RenderPlots(_lastResult, _plottedSweep); // as wide as the pane is now
+    }
+
+    private void ShowEquations()
+    {
+        _full = false;
+        if (!_editorFrame.Visible) Banner(Path.GetFileName(ModelPath));
+        ArrangePanes(false);
+        _editor.SetFocus();
+    }
+
     private void ShowTab(TextView view)
     {
+        // A plot needs more lines than half of a usual terminal has. Every other window gets the equations back.
+        ArrangePanes(_full || view == _plotView && Application.Driver.Rows < 60);
         _tabs.SelectedTab = _tabs.Tabs.First(t => t.View == view);
         view.SetFocus();
     }
@@ -359,6 +435,7 @@ internal sealed partial class WorkbenchWindow : Window
         }
         RecentFiles.Add(path);
         Show(path, _doc.EquationsText);
+        if (IsCurrentTop) OfferAutosaved();
     }
 
     private void LoadTemplate(string code, string name)
@@ -371,11 +448,14 @@ internal sealed partial class WorkbenchWindow : Window
     /// <summary>False when the user wants to go on editing.</summary>
     private bool MayDiscard()
     {
-        if (Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram) return true;
+        if (IsSaved) return true;
         int choice = MessageBox.Query("Unsaved changes", $"Save the changes to {(_currentFile == null ? "this model" : Path.GetFileName(_currentFile))}?", "Save", "Don't save", "Cancel");
-        if (choice == 0) { Save(_currentFile); return Source == _saved && (_doc.Diagram?.Version ?? 0) == _savedDiagram; }
+        if (choice == 0) { Save(_currentFile); return IsSaved; }
+        if (choice == 1) DropAutosave();
         return choice == 1;
     }
+
+    private bool IsSaved => Source == _saved && !_tablesChanged && !_variablesChanged && (_doc.Diagram?.Version ?? 0) == _savedDiagram;
 
     private void Quit() { if (MayDiscard()) Application.RequestStop(); }
 
@@ -383,21 +463,22 @@ internal sealed partial class WorkbenchWindow : Window
     {
         if (!MayDiscard()) return;
         _doc = new EesDocument();
-        Show(null, "");
+        Show(null, _preferences.NewModelText(), solve: false);
     }
 
-    private void Show(string? path, string equations)
+    private void Show(string? path, string equations, bool solve = true)
     {
         Stop();
         _currentFile = path;
+        _uncertain = new[] { "", "" };
         _lastResult = null;
         DropSession();
         _editor.Text = equations;
         MarkSaved();
-        foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _tableView, _plotView }) view.Text = "";
+        foreach (var view in new[] { _solutionView, _arraysView, _formattedView, _blocksView, _unitsView, _debugView, _tableView, _plotView }) view.Text = "";
         ShowStoredTables();
         RenderPlots(null, null);
-        if (equations.Length > 0) SolveCurrent();
+        if (solve && equations.Length > 0) SolveCurrent();
         else Banner("New model. F2 solves, F1 lists the keys.");
     }
 
@@ -420,21 +501,21 @@ internal sealed partial class WorkbenchWindow : Window
             if (dialog.Canceled || string.IsNullOrWhiteSpace(dialog.FileName?.ToString())) return;
             path = dialog.FilePath!.ToString()!;
             if (Path.GetExtension(path).Length == 0) path += ".lse";
+            if (!MaySaveText(ref path)) return;
             if (File.Exists(path) && MessageBox.Query("Save As", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
+        }
+        else
+        {
+            string given = path;
+            if (!MaySaveText(ref path)) return;
+            if (path != given && File.Exists(path) && MessageBox.Query("Save", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
         }
         string? note = null;
         try
         {
             if (IsEesPath(path))
             {
-                var copy = _doc.IsBinarySource ? _doc.CloneForEditing() : _doc;
-                copy.EquationsText = Source;
-                if (_lastResult is { Succeeded: true, Store: not null } solved)
-                {
-                    copy.UnitSystem = solved.UnitSystem;
-                    copy.SetSolution(solved.Store, solved.IntegralTable);
-                }
-                _session?.StoreIn(copy);
+                var copy = DocumentToSave();
                 EesBinaryCodec.WriteFile(copy, path);
                 note = copy.SavingNote;
             }
@@ -450,6 +531,31 @@ internal sealed partial class WorkbenchWindow : Window
         MarkSaved();
         Banner($"Saved {Path.GetFileName(path)}{(note == null ? "" : ". " + note)}");
         RefreshFileList();
+    }
+
+    private EesDocument DocumentToSave()
+    {
+        var copy = _doc.IsBinarySource ? _doc.CloneForEditing() : _doc;
+        copy.EquationsText = Source;
+        if (_lastResult is { Succeeded: true, Store: not null } solved)
+        {
+            copy.UnitSystem = solved.UnitSystem;
+            copy.SetSolution(solved.Store, solved.IntegralTable);
+        }
+        _session?.StoreIn(copy);
+        return copy;
+    }
+
+    /// <summary>A text file holds only equations. Changed tables or a changed Diagram go to an .ees file next to it if the user wants; false after Cancel.</summary>
+    private bool MaySaveText(ref string path)
+    {
+        bool diagram = (_doc.Diagram?.Version ?? 0) != _savedDiagram;
+        if (IsEesPath(path) || !_tablesChanged && !diagram && !_variablesChanged) return true;
+        string left = string.Join(" and ", new[] { _tablesChanged ? "the tables" : null, diagram ? "the Diagram window" : null, _variablesChanged ? "what was entered in Variable Info" : null }.OfType<string>());
+        string ees = Path.ChangeExtension(path, ".ees");
+        int choice = MessageBox.Query("Save", $"A text file holds only the equations, not\n{left}.\nAn .ees file holds everything.", "Save as " + Path.GetFileName(ees), "Equations only", "Cancel");
+        if (choice == 0) path = ees;
+        return choice is 0 or 1;
     }
 
     // ----- Solving -----
@@ -468,11 +574,7 @@ internal sealed partial class WorkbenchWindow : Window
             options.SolverSettings.ChangeTolerance = _doc.ChangeTolerance;
             options.SolverSettings.MaxIterations = Math.Max(options.SolverSettings.MaxIterations, _doc.MaxIterations);
             options.VariableUnits = _doc.Variables.Where(v => v.Units.Length > 0).ToDictionary(v => v.Name, v => v.Units, StringComparer.OrdinalIgnoreCase);
-            foreach (var v in _doc.Variables)
-            {
-                if (v.HasNonDefaultGuess) options.SolverSettings.SetGuessValue(v.Name, v.GuessValue);
-                options.SolverSettings.SetBounds(v.Name, v.LowerBound, v.UpperBound);
-            }
+            _doc.ApplyVariableInfo(options.SolverSettings);
         }
         return (_doc, options);
     }
@@ -514,8 +616,11 @@ internal sealed partial class WorkbenchWindow : Window
     private void DropSession()
     {
         if (_session is { } old) System.Threading.Tasks.Task.Run(old.Dispose);
-        _session = null;
+        _session = _before = null;
     }
+
+    /// <summary>The session as it was before the calculation that is running.</summary>
+    private ModelSession? _before;
 
     /// <summary>The clipboard of the desktop where the terminal has one, and otherwise one that this program keeps for itself.</summary>
     private sealed class TerminalClipboard : TextClipboard
@@ -533,16 +638,17 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
     {
+        if (_running == null) _before = _session?.Twin();
         ModelSession? session = _session;
         InBackground(what, (doc, options) =>
         {
             if (session == null) session = new ModelSession(doc, ModelPath, options) { Clipboard = new TerminalClipboard(), Ask = AskFromBackground, AskValue = AskValueFromBackground };
-            else session.Refresh(doc, options);
+            else session.Refresh(doc, options, ModelPath);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
         }, result =>
         {
-            _session = session;
+            (_session, _before) = (session, null);
             show(result);
             if (session!.Messages.Count == 0) return;
             _solutionView.Text = _solutionView.Text + "\n" + string.Join("\n", session.Messages.Select(m => "> " + Wrap(m, 100)));
@@ -585,7 +691,8 @@ internal sealed partial class WorkbenchWindow : Window
         {
             case "Equations": _editor.SetFocus(); break;
             case "Formatted": ShowTab(_formattedView); break;
-            case "Solution" or "Warnings": ShowTab(_solutionView); break;
+            case "Solution": ShowTab(_solutionView); break;
+            case "Warnings": ShowTab(_unitsView); break;
             case "Arrays": ShowTab(_arraysView); break;
             case "Residuals": ShowTab(_blocksView); break;
             case "Plot": ShowTab(_plotView); break;
@@ -607,31 +714,41 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void ChooseMacro()
     {
-        var dialog = new OpenDialog("Play Macro", "An EES macro (.emf)") { DirectoryPath = _currentDir };
-        Application.Run(dialog);
-        if (!dialog.Canceled && dialog.FilePath?.ToString() is { } path && File.Exists(path)) PlayMacro(path);
+        if (MayDiscardMacro() && AskForMacro("Play Macro") is { } path) PlayMacro(path);
     }
 
     private void PlayMacro(string path)
     {
-        string name = Path.GetFileName(path);
+        if (ReadMacro(path)) PlayMacroText(Path.GetFileName(path), _macro);
+    }
+
+    private void PlayMacroText(string name, string text)
+    {
         var log = new List<string>();
         ShowTab(_macroView);
+        string before = "";
         WithSession($"Playing {name}", session =>
         {
+            before = session.Contents();
             session.MayChangeFiles = true;
             var runner = new MacroRunner(session) { Logged = line => { lock (log) log.Add(line); } };
-            try { return runner.RunFile(path) ? null : runner.Error; }
+            try { return runner.Run(text) ? null : runner.Error; }
             finally { session.MayChangeFiles = false; }
         }, error =>
         {
             var played = _session!;
             if (played.ModelPath != Path.GetFullPath(ModelPath) || !ReferenceEquals(played.Document, _doc))
             {
-                (_doc, _currentFile) = (played.Document, played.ModelPath);
+                (_doc, _currentFile) = (played.Document, File.Exists(played.ModelPath) ? played.ModelPath : null);
                 _editor.Text = _doc.EquationsText;
-                MarkSaved();
             }
+            // What was not saved before the macro is still not saved, unless the macro did that or opened another model.
+            if (played.Kept is { } kept)
+            {
+                MarkSaved();
+                (_saved, _tablesChanged) = (kept.Text.Replace("\r", ""), played.Contents() != kept.Contents);
+            }
+            else _tablesChanged |= played.Contents() != before;
             if (played.Solution != null) ShowResult(played.Solution);
             if (played.TableResult is { } table) ShowTable("Table", table);
             _macroView.Text = string.Join("\n", log);
@@ -645,7 +762,10 @@ internal sealed partial class WorkbenchWindow : Window
         if (_running == null) return;
         _running.Cancel();
         _running = null;
-        DropSession(); // the calculation may still be leaving it
+        // The calculation may still be using the session, so the user goes on with the one from before, which has the same plots.
+        var before = _before;
+        DropSession();
+        _session = before;
         Banner("Stopped.");
     }
 
@@ -660,11 +780,12 @@ internal sealed partial class WorkbenchWindow : Window
         RenderUnitsReport(res);
         if (!res.Succeeded)
         {
-            Banner($"{(res.ParseSucceeded ? "Not solved" : "Syntax error")}: {res.FailureMessage}");
-            _solutionView.Text = $"{(res.ParseSucceeded ? "NOT SOLVED" : "SYNTAX ERROR")}\n\n{Wrap(res.FailureMessage ?? "", 90)}";
+            string state = res.NeedsTable is { } table ? $"This model is solved with its table {table}: press F3" : res.ParseSucceeded ? "Not solved" : "Syntax error";
+            Banner(res.NeedsTable != null ? state + "." : $"{state}: {res.FailureMessage}");
+            _solutionView.Text = $"{(res.NeedsTable != null ? state + ". Without the table:" : state.ToUpperInvariant())}\n\n{Wrap(res.FailureMessage ?? "", 90)}";
             _arraysView.Text = "";
             ShowTab(_solutionView);
-            _editor.SetFocus();
+            if (!_full) _editor.SetFocus();
             return;
         }
 
@@ -672,16 +793,7 @@ internal sealed partial class WorkbenchWindow : Window
         if (_doc.Diagram != null) units += " | Ctrl+D Diagram";
         Banner($"Solved in {res.ElapsedMs:F0} ms | {res.UnitSystem} | largest residual {res.SolveReport?.MaxResidual ?? 0:E1} | {units}");
 
-        var outside = res.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var sb = new StringBuilder();
-        var display = DisplayDirectives.Of(res);
-        if (!display.Hidden.Contains("Warnings")) foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
-        if (sb.Length > 0) sb.AppendLine();
-        foreach (string v in res.Store!.GetAllVariableNames().Where(n => display.ArraysInSolution == true || !n.Contains('[')).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
-            sb.AppendLine($"{v,-22} = {TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(outside.Contains(v) ? " not set by the equations" : "")}");
-        foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
-            sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
-        _solutionView.Text = sb.ToString();
+        ShowSolution(res);
         _arraysView.Text = TextGrid.Arrays(res.Store) is { Length: > 0 } arrays ? arrays : "This model has no arrays.";
 
         if (res.IntegralTable.Count > 0)
@@ -698,23 +810,11 @@ internal sealed partial class WorkbenchWindow : Window
         if (res.SolveReport is { } report)
         {
             sb.AppendLine($"{report.BlockCount} blocks, largest {report.MaxBlockSize}, largest residual {report.MaxResidual:E2}\n");
-            foreach (var e in report.Residuals) sb.AppendLine($"block {(e.BlockIndex >= 0 ? e.BlockIndex.ToString() : "0"),4}  residual {e.Residual,9:E1}  relative {e.RelativeResidual,8:E1}  {e.Equation}");
+            foreach (var e in report.Residuals) sb.AppendLine($"block {(e.BlockIndex >= 0 ? e.BlockIndex.ToString() : "0"),4}  residual {e.Residual,9:E1}  relative {e.RelativeResidual,8:E1}  units {res.UnitReport?.StatusOf(e.Line) ?? "",-2}  {e.Equation}");
             if (report.Blocks.Count > 0) sb.AppendLine("\nBlock  Size  Iterations   Residual  Variables");
             foreach (var b in report.Blocks) sb.AppendLine($"{b.BlockIndex,5} {b.Size,5} {b.Iterations,11} {b.MaxResidual,10:E1}  {string.Join(", ", b.Variables.Take(8))}{(b.Variables.Count > 8 ? ", ..." : "")}");
         }
         _blocksView.Text = sb.ToString();
-    }
-
-    private void CheckEquations()
-    {
-        try
-        {
-            var expanded = EesPreprocessor.Process(Source, new EesPreprocessContext { BaseDirectory = Path.GetDirectoryName(Path.GetFullPath(ModelPath)) }).ExpandedSource;
-            var model = LseEngine.ParseToAst(expanded);
-            _formattedView.Text = string.Join("\n", FormattedEquationRenderer.RenderUnicode(model).Select((l, i) => $"{i + 1,3}.  {l}"));
-            Banner($"No syntax errors. {model.Statements.Count} statements, {model.Functions.Count + model.Procedures.Count + model.Subprograms.Count} functions and procedures.");
-        }
-        catch (Exception ex) { MessageBox.ErrorQuery("Check/Format", Wrap(ex.Message, 70), "OK"); }
     }
 
     private void CheckUnits() => SolveCurrent(() =>
@@ -739,6 +839,25 @@ internal sealed partial class WorkbenchWindow : Window
         Banner($"{count} guess values replaced by the solution.");
     }
 
+    private void ShowSolution(LseExecutionResult res)
+    {
+        var outside = res.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder();
+        var display = DisplayDirectives.Of(res);
+        if (!display.Hidden.Contains("Warnings")) foreach (string remark in res.Remarks) sb.AppendLine("! " + Wrap(remark, 100).Replace("\n", "\n  "));
+        if (sb.Length > 0) sb.AppendLine();
+        var looks = VariableLook.In(res, _doc);
+        var keys = res.Store!.GetAllVariableNames().Select(n => (Name: n, Look: looks(n))).Where(k => k.Look.Key != null).OrderBy(k => k.Look.KeyOrder).ToList();
+        foreach (var (name, look) in keys)
+            sb.AppendLine($"KEY {name,-18} = {look.Value ?? TextGrid.Number(res.Store.GetVariable(name)),-14} {(res.Store.GetUnit(name) is { Length: > 0 } u ? "[" + u + "]" : ""),-14} {look.Key}");
+        if (keys.Count > 0) sb.AppendLine();
+        foreach (string v in res.Store.GetAllVariableNames().Where(n => (display.ArraysInSolution == true || !n.Contains('[')) && !looks(n).Hidden).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+            sb.AppendLine($"{v,-22} = {looks(v).Value ?? TextGrid.Number(res.Store.GetVariable(v)),-14} {(res.Store.GetUnit(v) is { Length: > 0 } u ? "[" + u + "]" : ""),-14}{(looks(v).Alternate is { } other ? " = " + other : "")}{(outside.Contains(v) ? " not set by the equations" : "")}");
+        foreach (var (name, text) in res.Store.GetAllStringVariables().OrderBy(t => t.Key, StringComparer.OrdinalIgnoreCase))
+            sb.AppendLine($"{name,-22} = '{text}'{(outside.Contains(name) ? "  not set by the equations" : "")}");
+        _solutionView.Text = sb.ToString();
+    }
+
     // ----- Variable Info -----
 
     private EesVariableInfo InfoOf(string name)
@@ -748,32 +867,56 @@ internal sealed partial class WorkbenchWindow : Window
         return info;
     }
 
-    private static string Limit(double? v, string unlimited) => v?.ToString("G6", CultureInfo.InvariantCulture) ?? unlimited;
-
     private void ShowVariableInfo()
     {
         var names = (_lastResult?.Store?.GetAllVariableNames() ?? _doc.Variables.Select(v => v.Name)).OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance).ToList();
         if (names.Count == 0) { Banner("No variables yet: solve the model first (F2)."); return; }
-        string Row(string n) => InfoOf(n) is var v ? $"{n,-20} {v.GuessValue,12:G6} {Limit(v.LowerBound, "-infinity"),12} {Limit(v.UpperBound, "infinity"),12}  {v.Units}" : "";
+        var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
+        string Row(string n) => InfoOf(n) is var v && v.Entries("-infinity", "infinity") is var e && LibreSolvE.Core.Evaluation.VariableDirective.For(n, directives) is var told
+            ? $"{n,-20} {told?.Guess ?? e.Guess,12} {told?.Lower ?? e.Lower,12} {told?.Upper ?? e.Upper,12}  {(told?.Units != null ? _lastResult?.Store?.GetUnit(n) : v.Units),-10} {told?.Display ?? v.Display,-6}{(told != null ? "  $VarInfo" : "")}" : "";
         var dialog = new Dialog("Variable Information", 84, 22);
-        dialog.Add(new Label($"{"Variable",-20} {"Guess",12} {"Lower",12} {"Upper",12}  Units") { X = 1, Y = 0 });
+        dialog.Add(new Label($"{"Variable",-20} {"Guess",12} {"Lower",12} {"Upper",12}  {"Units",-10} Format") { X = 1, Y = 0 });
         var list = new ListView(names.Select(Row).ToList()) { X = 1, Y = 1, Width = Dim.Fill(1), Height = Dim.Fill(2) };
         list.OpenSelectedItem += e =>
         {
             var info = InfoOf(names[e.Item]);
-            Ask(info.Name, new[] { ("Guess", TextGrid.Number(info.GuessValue)), ("Lower", Limit(info.LowerBound, "-infinity")), ("Upper", Limit(info.UpperBound, "infinity")), ("Units", info.Units) }, values =>
+            var now = info.Entries("-infinity", "infinity");
+            // What a $VarInfo line says counts and is changed in the equations, so it is not offered here.
+            var told = LibreSolvE.Core.Evaluation.VariableDirective.For(info.Name, directives);
+            const string KeyField = "Key variable: comment, - for none";
+            var fields = new[] { ("Guess", now.Guess, told?.Guess), ("Lower", now.Lower, told?.Lower), ("Upper", now.Upper, told?.Upper), ("Units", info.Units, told?.Units), ("Format (F2 N5 E3 G4 T1 D1 H)", info.Display, told?.Display), (KeyField, info.KeyOrder > 0 ? info.KeyComment : "-", told?.Key) };
+            var open = fields.Where(f => f.Item3 == null).Select(f => (f.Item1, f.Item2)).ToArray();
+            if (open.Length == 0) { MessageBox.Query("Variable Information", $"A $VarInfo line in the equations sets everything about {info.Name}.", "OK"); return; }
+            Ask(info.Name, open, values =>
             {
-                double? Bound(string t) => t.Contains("inf", StringComparison.OrdinalIgnoreCase) || t.Length == 0 ? null : Parse(t);
-                double guess = Parse(values[0]);
-                double? low = Bound(values[1]), high = Bound(values[2]);
-                if (low > high || guess < low || guess > high) throw new FormatException("The guess must lie between the limits.");
-                if (guess != Parse(TextGrid.Number(info.GuessValue))) info.SetGuess(guess);
-                (info.LowerBound, info.UpperBound, info.Units) = (low, high, values[3]);
+                string Entry(string label, string kept) => Array.FindIndex(open, f => f.Item1 == label) is >= 0 and var i ? values[i] : kept;
+                var undo = info.Remember();
+                try
+                {
+                    info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
+                    info.Display = Entry("Format (F2 N5 E3 G4 T1 D1 H)", info.Display);
+                }
+                catch (FormatException) { undo(); throw; }
+                info.Units = Entry("Units", info.Units);
+                if (told?.Key == null)
+                {
+                    string key = Entry(KeyField, "").Trim();
+                    // The comment stays for when it is a key variable again, as in EES.
+                    if (key == "-") info.KeyOrder = 0;
+                    else (info.KeyOrder, info.KeyComment) = (info.KeyOrder > 0 ? info.KeyOrder : _doc.Variables.Max(v => v.KeyOrder) + 1, key);
+                }
+                _variablesChanged = true;
+                if (_lastResult is { Succeeded: true } solved) ShowSolution(solved);
             });
             list.SetSource(names.Select(Row).ToList());
             list.SelectedItem = e.Item;
         };
         dialog.Add(list);
+        Button open = new("_Open .VAR..."), save = new("_Save .VAR...");
+        open.Clicked += () => { OpenVariables(names); list.SetSource(names.Select(Row).ToList()); };
+        save.Clicked += () => SaveVariables(names);
+        dialog.AddButton(open);
+        dialog.AddButton(save);
         var close = new Button("Close", true);
         close.Clicked += () => Application.RequestStop();
         dialog.AddButton(close);
@@ -815,7 +958,7 @@ internal sealed partial class WorkbenchWindow : Window
     private void ShowStoredTables()
     {
         if (_doc.ParametricTables.Count > 0)
-            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (as saved; F3 solves it)\n\n" + TextGrid.Of(t)));
+            _tableView.Text = string.Join("\n", _doc.ParametricTables.Select(t => $"{t.Name} (F3 solves it, Ctrl+T edits it)\n\n" + TextGrid.Of(t)));
     }
 
     private void OnTable(Action<EesParametricTable> run)
@@ -824,6 +967,31 @@ internal sealed partial class WorkbenchWindow : Window
         if (tables.Count == 0) { MessageBox.Query("Parametric Table", "This model has no Parametric Table.\nF3 can still vary one variable.", "OK"); return; }
         int choice = tables.Count == 1 ? 0 : MessageBox.Query("Parametric Table", "Which table?", tables.Select(t => NStack.ustring.Make(t.Name)).ToArray());
         if (choice >= 0) run(tables[choice]);
+    }
+
+    private TableRunOptions _tableRuns = new();
+
+    /// <summary>EES's Solve Table window: which runs, and how.</summary>
+    private void SolveSomeRuns()
+    {
+        if (_doc.ParametricTables.Count == 0) { MessageBox.Query("Solve Table", "This model has no Parametric Table.", "OK"); return; }
+        OnTable(table =>
+        {
+            Field first = Field.Typed("First run", "1"), last = Field.Typed("Last run", $"{table.Rows.Count}");
+            Field guesses = Field.Tick("Update guess values", _tableRuns.UpdateGuesses), stop = Field.Tick("Stop if an error occurs", _tableRuns.StopAtError), backwards = Field.Tick("Solve in reverse order", _tableRuns.Backwards);
+            Form($"Solve {table.Name}", "Solve", new[] { first, last, guesses, stop, backwards }, () =>
+            {
+                int a = Count(first.Text, "The first run", 1), b = Count(last.Text, "The last run", table.Rows.Count);
+                if (a > b || b > table.Rows.Count) throw new FormatException($"The runs go from 1 to {table.Rows.Count}.");
+                _tableRuns = new TableRunOptions(a, b, backwards.On, stop.On, guesses.On);
+                WithSession($"Solving {table.Name}", session => session.SolveTable(table, _tableRuns), result =>
+                {
+                    ShowTable(table.Name, result);
+                    Banner($"{table.Name}, runs {a} to {b}: {result.ConvergedRuns} of {b - a + 1} runs solved");
+                });
+                return true;
+            });
+        });
     }
 
     private void SolveTable()
@@ -853,7 +1021,7 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void MinMax(bool inTable)
     {
-        void Run(EesParametricTable? table) => Ask(table == null ? "Min/Max" : $"Min/Max Table: {table.Name}", new[] { ("Optimize", ""), ("Max or Min", "max"), ("Vary", "") }, v =>
+        void Run(EesParametricTable? table) => Ask(table == null ? "Min/Max" : $"Min/Max Table: {table.Name}", new[] { ("Optimize", ""), ("Max or Min", "max"), ("Vary", ""), ("Sensitivity in %", "") }, v =>
         {
             var bounds = v[2].Split(',', StringSplitOptions.RemoveEmptyEntries).Select(part =>
             {
@@ -862,16 +1030,17 @@ internal sealed partial class WorkbenchWindow : Window
                 return range.Length == 2 ? (sides[0].Trim(), Parse(range[0].Trim()), Parse(range[1].Trim())) : throw new FormatException("Give each varied variable its limits, for example x=0..10, y=1..5.");
             }).ToList();
             if (v[0].Length == 0 || bounds.Count == 0) throw new FormatException("Name the variable to optimize and what to vary, for example x=0..10.");
-            var spec = new OptimizationSpec(v[0], bounds, v[1].StartsWith("max", StringComparison.OrdinalIgnoreCase));
+            var spec = new OptimizationSpec(v[0], bounds, v[1].StartsWith("max", StringComparison.OrdinalIgnoreCase), SensitivityPercent: v[3].Length == 0 ? 0 : Parse(v[3].TrimEnd('%')));
+            if (spec.SensitivityPercent is < 0 or > 100) throw new FormatException("The sensitivity is a part of the range from 0 to 100 percent.");
             if (table != null)
                 WithSession("Min/Max Table", session => session.OptimizeTable(table, spec, 1, int.MaxValue), result => ShowTable($"{(spec.Maximize ? "Maximum" : "Minimum")} of {spec.ObjectiveVariable}", result));
             else
                 WithSession("Min/Max", session => session.Optimize(spec), best =>
                 {
                     if (best.Solution != null) ShowResult(best.Solution);
-                    MessageBox.Query("Min/Max", best.Converged
-                        ? $"{(best.IsMaximize ? "Maximum" : "Minimum")} {best.ObjectiveVariable} = {TextGrid.Number(best.OptimalObjective)}\nat {string.Join(", ", best.OptimalDecisionVariables.Select(d => $"{d.Key} = {TextGrid.Number(d.Value)}"))}\n{best.Evaluations} solutions"
-                        : Wrap(best.FailureMessage ?? "No optimum found.", 60), "OK");
+                    Message("Min/Max", best.Converged
+                        ? $"{(best.IsMaximize ? "Maximum" : "Minimum")} {best.ObjectiveVariable} = {TextGrid.Number(best.OptimalObjective)}\nat {string.Join(", ", best.OptimalDecisionVariables.Select(d => $"{d.Key} = {TextGrid.Number(d.Value)}"))}\n{best.Evaluations} solutions" + (best.Sensitivity.Count == 0 ? "" : $"\n\nEach variable moved by {spec.SensitivityPercent:0.##} % of its range:\n{best.SensitivityText()}")
+                        : Wrap(best.FailureMessage ?? "No optimum found.", 60));
                 });
         });
         if (inTable) OnTable(Run);
@@ -880,8 +1049,9 @@ internal sealed partial class WorkbenchWindow : Window
 
     private void Uncertainty(bool inTable)
     {
-        void Run(EesParametricTable? table) => Ask(table == null ? "Uncertainty Propagation" : $"Uncertainty Table: {table.Name}", new[] { ("Calculated", ""), ("Uncertainties", "") }, v =>
+        void Run(EesParametricTable? table) => Ask(table == null ? "Uncertainty Propagation" : $"Uncertainty Table: {table.Name}", new[] { ("Calculated", _uncertain[0]), ("Uncertainties", _uncertain[1]) }, v =>
         {
+            _uncertain = v;
             var targets = v[0].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var inputs = InputUncertainty.ParseList(v[1]);
             if (targets.Length == 0 || inputs.Count == 0) throw new FormatException("Name the calculated variables and the uncertain inputs, for example T=0.5, P=2%.");
@@ -901,13 +1071,38 @@ internal sealed partial class WorkbenchWindow : Window
 
     // ----- Search -----
 
-    private void Find() => Ask("Find", new[] { ("Text", _search) }, v => { _search = v[0]; FindNext(); });
+    private TextSearch _search = new("");
 
-    private void FindNext()
+    private void Find()
     {
-        if (_search.Length == 0) { Find(); return; }
-        if (_editor.FindNextText(_search, out _)) _editor.SetFocus();
-        else Banner($"'{_search}' not found.");
+        Field text = Field.Typed("Find what", _search.What), match = Field.Tick("Match case", _search.MatchCase), word = Field.Tick("Whole names only", _search.WholeWord);
+        Form("Find", "Find Next", new[] { text, match, word }, () =>
+        {
+            _search = new TextSearch(text.Text, match.On, word.On);
+            if (text.Text.Length > 0) FindNext();
+            return true;
+        });
+    }
+
+    private void FindNext() => FindOne(false);
+
+    private void FindOne(bool backwards)
+    {
+        if (_search.What.Length == 0) { Find(); return; }
+        // Places in the text and on its lines: a found text is on one line.
+        string source = Source;
+        string[] lines = source.Split('\n');
+        int here = lines.Take(_editor.CurrentRow).Sum(l => l.Length + 1) + _editor.CurrentColumn;
+        int before = Math.Max(0, _editor.SelectedText?.ToString() is { Length: > 0 } chosen && _search.IsAt(source, here - chosen.Length, here) ? here - chosen.Length : here);
+        int at = _search.Around(source, Math.Min(before, source.Length), Math.Min(here, source.Length), backwards);
+        if (at < 0) { Banner($"'{_search.What}' not found."); return; }
+        int row = source.AsSpan(0, at).Count('\n'), column = at - (at == 0 ? 0 : source.LastIndexOf('\n', at - 1) + 1);
+        ShowEquations();
+        _editor.CursorPosition = new Point(column, row);
+        _editor.SelectionStartRow = row;
+        _editor.SelectionStartColumn = column;
+        _editor.CursorPosition = new Point(column + _search.What.Length, row);
+        Banner($"Line {row + 1}, {_search.Count(source)} in all");
     }
 
     private void GoToBookmark()
@@ -921,7 +1116,7 @@ internal sealed partial class WorkbenchWindow : Window
             Application.RequestStop();
             _editor.CursorPosition = new Point(0, bookmarks[list.SelectedItem].Line);
             _editor.TopRow = bookmarks[list.SelectedItem].Line;
-            _editor.SetFocus();
+            ShowEquations();
         };
         var cancel = new Button("Cancel");
         cancel.Clicked += () => Application.RequestStop();
@@ -931,14 +1126,19 @@ internal sealed partial class WorkbenchWindow : Window
         Application.Run(dialog);
     }
 
-    private void Replace() => Ask("Replace", new[] { ("Find", _search), ("Replace by", "") }, v =>
+    private void Replace()
     {
-        if (v[0].Length == 0) return;
-        _search = v[0];
-        int count = Source.Split(v[0], StringSplitOptions.None).Length - 1;
-        if (count > 0) _editor.Text = Source.Replace(v[0], v[1]);
-        Banner($"{count} replaced.");
-    });
+        Field text = Field.Typed("Find what", _search.What), with = Field.Typed("Replace with"), match = Field.Tick("Match case", _search.MatchCase), word = Field.Tick("Whole names only", _search.WholeWord);
+        Form("Replace", "Replace All", new[] { text, with, match, word }, () =>
+        {
+            if (text.Text.Length == 0) return true;
+            _search = new TextSearch(text.Text, match.On, word.On);
+            int count = _search.Count(Source);
+            if (count > 0) _editor.Text = _search.ReplaceAll(Source, with.Text);
+            Banner($"{count} replaced.");
+            return true;
+        });
+    }
 
     private void RenderUnitsReport(LseExecutionResult res)
     {
@@ -978,17 +1178,22 @@ internal sealed partial class WorkbenchWindow : Window
                 }
             }
         }
+        if (res.Succeeded && res.Remarks.Any()) sb.Append("\nRemarks\n").AppendJoin("\n", res.Remarks.Select(r => "  " + Wrap(r, 100).Replace("\n", "\n  "))).AppendLine();
         _unitsView.Text = sb.ToString();
+        _debugView.Text = ModelCheck.Report(res);
     }
+
+    private ParametricTableResult? _plottedSweep;
 
     private void RenderPlots(LseExecutionResult? res, ParametricTableResult? sweep)
     {
+        _plottedSweep = sweep;
         var sb = new StringBuilder();
         int columns = _plotView.Bounds.Width > 40 ? _plotView.Bounds.Width - 2 : 78, rows = Math.Clamp(columns * 3 / 10, 16, 40);
         // The plot windows that were saved in the .EES file, brought up to date.
         // Those that a macro made are among them.
-        foreach (PlotData stored in _session?.Plots.Select(p => p.Data) ?? _doc.CurrentPlots(res, sweep))
-            sb.AppendLine(PlotMarkup.Plain(stored.Settings.Title)).AppendLine(BraillePlotter.Render(stored, columns));
+        foreach (var (name, stored) in _session?.Plots.Select(p => (p.Name, p.Data)) ?? _doc.CurrentPlots(res, sweep).Select(p => ("", p)))
+            sb.AppendLine(string.Join("  ", new[] { name.Length > 0 ? $"[{name}]" : "", PlotMarkup.Plain(stored.Settings.Title) }.Where(t => t.Length > 0))).AppendLine(BraillePlotter.Render(stored, columns));
         if (sweep != null && sweep.Rows.Count >= 2 && sweep.Columns.Count >= 2)
         {
             string xCol = sweep.SweepVariable;
@@ -1028,7 +1233,7 @@ internal sealed partial class WorkbenchWindow : Window
         }
 
         if (sb.Length == 0)
-            sb.AppendLine("There is no plot yet.\nAdd a comment directive like {$PLOT t, y} or solve a table with F3.");
+            sb.AppendLine("There is no plot yet.\nThe Plots menu (Alt+P) makes one from arrays and tables, or a chart of a fluid.\n{$PLOT t, y} among the equations draws one, and so does F3 for a table.");
         _plotView.Text = sb.ToString();
     }
 
@@ -1120,7 +1325,9 @@ internal sealed partial class WorkbenchWindow : Window
         "F11 Residuals            F12 Find Next\n" +
         "Ctrl+E Equations         Ctrl+U Solution\n" +
         "Ctrl+Y Arrays            Ctrl+D Diagram\n" +
-        "Ctrl+1 Plots             Ctrl+K Check/Format\n" +
+        "Ctrl+T Parametric Table  Ctrl+K Check/Format\n" +
+        "Ctrl+1 Plots             Ctrl+L Full Height\n" +
+        "Ctrl+W Warnings          Ctrl+B Debug (counts equations)\n" +
         "Ctrl+G Update Guesses    Ctrl+F Find, Ctrl+R Replace\n" +
         "Ctrl+N New  Ctrl+O Open  Ctrl+S Save  Ctrl+Q Quit\n" +
         "Esc stops a calculation; Alt opens the menus\n\n" +

@@ -18,13 +18,14 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
 
 namespace LibreSolvE.GUI.ViewModels;
 
 /// <summary>The Diagram windows of the model.</summary>
 public partial class MainWindowViewModel : IDiagramUser
 {
-    private const int DiagramTab = 5;
 
     private Diagram? Diagram => _loadedEesDocument?.Diagram;
     public bool HasDiagram => Diagram != null;
@@ -54,7 +55,7 @@ public partial class MainWindowViewModel : IDiagramUser
 
     private bool _isEditingDiagram, _solvesOnInput;
     /// <summary>Items can be moved, changed and added; EES calls this development mode.</summary>
-    public bool IsEditingDiagram { get => _isEditingDiagram; set { if (SetProperty(ref _isEditingDiagram, value)) { StopAnimation(); DrawDiagram(); } } }
+    public bool IsEditingDiagram { get => _isEditingDiagram; set { if (SetProperty(ref _isEditingDiagram, value)) { StopAnimation(); Diagram?.ForgetChanges(); DrawDiagram(); } } }
     /// <summary>Solves whenever a control changes, without the Calculate button.</summary>
     public bool SolvesOnInput { get => _solvesOnInput; set => SetProperty(ref _solvesOnInput, value); }
 
@@ -62,12 +63,13 @@ public partial class MainWindowViewModel : IDiagramUser
     public ICommand ShowDiagramWindowCommand => _showDiagram ??= new RelayCommand(() => ShowDiagram(0));
     public ICommand StartDiagramCommand => _startDiagram ??= new RelayCommand(() =>
     {
-        _loadedEesDocument ??= EditedDocument();
+        _loadedEesDocument ??= EditedDocument(lenient: true);
         _loadedEesDocument.StartDiagram().IsShown = true;
         OpenDiagram(false);
-        (SelectedTabIndex, IsEditingDiagram) = (DiagramTab, true);
+        Show("Diagram");
+        IsEditingDiagram = true;
     });
-    public ICommand SaveDiagramCommand => _saveDiagram ??= new AsyncRelayCommand(SaveDiagramAsync);
+    public ICommand SaveDiagramCommand => _saveDiagram ??= new AsyncRelayCommand(() => ShowFailure(SaveDiagramAsync));
     public ICommand ResetDiagramInputsCommand => _resetDiagram ??= new RelayCommand(() => { Diagram?.ResetInputs(); DrawDiagram(); });
     public ICommand PlayDiagramCommand => _play ??= new RelayCommand(() => { if (_frames.IsEnabled) StopAnimation(); else Animate(1); });
 
@@ -80,8 +82,8 @@ public partial class MainWindowViewModel : IDiagramUser
         foreach (var window in Diagram?.Windows ?? Array.Empty<DiagramWindow>()) DiagramWindowNames.Add(window.Name);
         foreach (string property in new[] { nameof(HasDiagram), nameof(HasNoDiagram), nameof(HasChildDiagrams), nameof(SelectedDiagramWindow), nameof(IsEditingDiagram), nameof(CanAnimate) }) OnPropertyChanged(property);
         DrawDiagram();
-        if (front && Diagram is { IsInFront: true }) SelectedTabIndex = DiagramTab;
-        else if (Diagram == null && SelectedTabIndex == DiagramTab) SelectedTabIndex = 0;
+        if (front && Diagram is { IsInFront: true }) Show("Diagram");
+        else if (Diagram == null && ActiveWindow == "Diagram") Show("Solution");
     }
 
     private DiagramValues? _diagramValues;
@@ -97,7 +99,7 @@ public partial class MainWindowViewModel : IDiagramUser
 
     private void ShowDiagram(int window)
     {
-        SelectedTabIndex = DiagramTab;
+        Show("Diagram");
         if (Diagram is not { } diagram) return;
         // EES reads the controls only while the window is open; opening it here has the same effect.
         diagram.IsShown = true;
@@ -269,14 +271,31 @@ public partial class MainWindowViewModel : IDiagramUser
 
     // ------------------------------------------------------------------ editing
 
-    void IDiagramUser.Moved(DiagramItem item, DiagramRect to) { Diagram!.Move(item, to); DrawDiagram(); }
-    void IDiagramUser.Deleted(DiagramItem item) { Diagram!.Remove(item); DrawDiagram(); }
+    IReadOnlyList<DiagramItem>? IDiagramUser.Arrange(Func<Diagram, IReadOnlyList<DiagramItem>?> change, bool begins)
+    {
+        if (Diagram is not { } diagram) return null;
+        if (begins) { diagram.BeginChange(); ErrorBanner = ""; }
+        try { return change(diagram); }
+        catch (Exception wrong) when (wrong is ArgumentException or InvalidOperationException) { StatusText = wrong.Message; return null; }
+        finally { DrawDiagram(); }
+    }
+
+    void IDiagramUser.TakeBack(bool again)
+    {
+        if (Diagram is not { } diagram) return;
+        StatusText = (again ? diagram.Redo() : diagram.Undo()) ? again ? "Done again" : "Taken back" : again ? "Nothing to do again" : "Nothing to take back";
+        DrawDiagram();
+    }
+
+    private ICommand? _undoDiagram;
+    public ICommand UndoDiagramCommand => _undoDiagram ??= new RelayCommand(() => ((IDiagramUser)this).TakeBack(false));
 
     void IDiagramUser.Edit(DiagramItem item) => EditItem(item, isNew: false);
 
     private async void EditItem(DiagramItem item, bool isNew)
     {
         if (_window == null) return;
+        if (!isNew) Diagram!.BeginChange();
         var known = _loadedEesDocument!.Variables.Concat(VariableInfoRows.Select(r => new EesVariableInfo { Name = r.Name, Units = r.Units })).Concat((_lastResult?.VariableNames ?? Array.Empty<string>()).Select(n => new EesVariableInfo { Name = n })).DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).OrderBy(v => v.Name, VariableNameOrder.Instance).ToList();
         if (!await new DiagramItemDialog(Diagram!, item, known).ShowDialog<bool>(_window) && isNew) Diagram!.Remove(item);
         // A new input box starts at the value that the variable has now.
@@ -285,7 +304,48 @@ public partial class MainWindowViewModel : IDiagramUser
         DrawDiagram();
     }
 
-    public IReadOnlyList<string> NewDiagramItems { get; } = new[] { "Add…", "Text", "Input variable", "Output variable", "Line", "Box", "Ellipse", "Calculate button", "Check box", "Radio buttons" };
+    private async void AddPicture(double top)
+    {
+        var kinds = new FilePickerFileType("Pictures") { Patterns = new[] { "*.png", "*.jpg", "*.jpeg", "*.bmp", "*.gif", "*.webp", "*.emf", "*.wmf", "*.PNG", "*.JPG", "*.BMP", "*.EMF", "*.WMF" } };
+        if (await ChooseFileAsync("Add a picture", kinds) is not { } path || Diagram is not { } diagram) return;
+        try
+        {
+            if (Path.GetExtension(path).ToLowerInvariant() is ".emf" or ".wmf") diagram.AddPicture(await File.ReadAllBytesAsync(path), _diagramWindow, 24, top);
+            else diagram.AddPicture(PixelsOf(path), _diagramWindow, 24, top);
+            DrawDiagram();
+        }
+        catch (Exception wrong) when (wrong is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException) { ErrorBanner = $"{Path.GetFileName(path)} cannot be used as a picture: {wrong.Message}"; }
+    }
+
+    /// <summary>The pixels as an .EES file has them, on white: it knows no half transparent ones. Large photos become smaller.</summary>
+    private static int[,] PixelsOf(string path)
+    {
+        const int most = 1600;
+        using var read = new Bitmap(path);
+        double fit = Math.Min(1, (double)most / Math.Max(read.PixelSize.Width, read.PixelSize.Height));
+        var size = new Avalonia.PixelSize(Math.Max(1, (int)(read.PixelSize.Width * fit)), Math.Max(1, (int)(read.PixelSize.Height * fit)));
+        using var drawn = new RenderTargetBitmap(size);
+        using (var context = drawn.CreateDrawingContext())
+        {
+            context.FillRectangle(Brushes.White, new Avalonia.Rect(size.ToSize(1)));
+            using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.HighQuality })) context.DrawImage(read, new Avalonia.Rect(size.ToSize(1)));
+        }
+        var bytes = new byte[4 * size.Width * size.Height];
+        var held = System.Runtime.InteropServices.GCHandle.Alloc(bytes, System.Runtime.InteropServices.GCHandleType.Pinned);
+        try { drawn.CopyPixels(new Avalonia.PixelRect(size), held.AddrOfPinnedObject(), bytes.Length, 4 * size.Width); }
+        finally { held.Free(); }
+        int red = drawn.Format == Avalonia.Platform.PixelFormat.Rgba8888 ? 0 : 2;
+        var pixels = new int[size.Width, size.Height];
+        for (int y = 0; y < size.Height; y++)
+            for (int x = 0; x < size.Width; x++)
+            {
+                int at = 4 * (y * size.Width + x);
+                pixels[x, y] = bytes[at + red] << 16 | bytes[at + 1] << 8 | bytes[at + 2 - red];
+            }
+        return pixels;
+    }
+
+    public IReadOnlyList<string> NewDiagramItems { get; } = new[] { "Add…", "Text", "Input variable", "Output variable", "Line", "Box", "Ellipse", "Calculate button", "Check box", "Radio buttons", "Polygon", "Picture from a file" };
     private int _newDiagramItem;
     public int NewDiagramItem
     {
@@ -293,13 +353,18 @@ public partial class MainWindowViewModel : IDiagramUser
         set
         {
             if (value <= 0 || Diagram is not { } diagram) return;
-            var kind = value switch { 1 => DiagramKind.Text, 2 => DiagramKind.Input, 3 => DiagramKind.Output, 4 => DiagramKind.Line, 5 => DiagramKind.Box, 6 => DiagramKind.Ellipse, 7 => DiagramKind.CalculateButton, 8 => DiagramKind.CheckBox, _ => DiagramKind.RadioGroup };
+            var kind = value switch { 1 => DiagramKind.Text, 2 => DiagramKind.Input, 3 => DiagramKind.Output, 4 => DiagramKind.Line, 5 => DiagramKind.Box, 6 => DiagramKind.Ellipse, 7 => DiagramKind.CalculateButton, 8 => DiagramKind.CheckBox, 9 => DiagramKind.RadioGroup, _ => DiagramKind.Polygon };
             // Below what is there already.
             double top = 24;
             while (diagram.Items.Any(i => i.Window == _diagramWindow && Math.Abs(i.Rect.Top - top) < 24 && i.Rect.Left < 200)) top += 32;
-            var item = diagram.Add(kind, _diagramWindow, 24, top);
-            DrawDiagram();
-            EditItem(item, isNew: true);
+            diagram.BeginChange();
+            if (value == NewDiagramItems.Count - 1) AddPicture(top);
+            else
+            {
+                var item = diagram.Add(kind, _diagramWindow, 24, top);
+                DrawDiagram();
+                if (kind != DiagramKind.Polygon) EditItem(item, isNew: true);
+            }
             // Back to "Add…", after the list is done with the choice.
             Dispatcher.UIThread.Post(() => { _newDiagramItem = -1; OnPropertyChanged(nameof(NewDiagramItem)); _newDiagramItem = 0; OnPropertyChanged(nameof(NewDiagramItem)); });
         }

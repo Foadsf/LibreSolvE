@@ -28,7 +28,18 @@ public partial class MainWindowViewModel
     private void DropSession()
     {
         if (_session is { } old) Task.Run(old.Dispose);
-        _session = null;
+        _session = _before = null;
+    }
+
+    /// <summary>The session as it was before the calculation that is running.</summary>
+    private ModelSession? _before;
+
+    /// <summary>A calculation that is being stopped may still be using the session, so the user goes on with the one from before, which has the same plots.</summary>
+    private void LeaveSession()
+    {
+        var before = _before;
+        DropSession();
+        _session = before;
     }
 
     private sealed class SystemClipboard(IClipboard clipboard) : TextClipboard
@@ -55,7 +66,9 @@ public partial class MainWindowViewModel
                 if (value == null) return;
                 var data = new Avalonia.Input.DataObject();
                 data.Set("image/svg+xml", Encoding.UTF8.GetBytes(value));
-                Dispatcher.UIThread.InvokeAsync(() => clipboard.SetDataObjectAsync(data)).GetAwaiter().GetResult();
+                // The window itself must not wait for work that it has to do.
+                if (Dispatcher.UIThread.CheckAccess()) _ = clipboard.SetDataObjectAsync(data);
+                else Dispatcher.UIThread.InvokeAsync(() => clipboard.SetDataObjectAsync(data)).GetAwaiter().GetResult();
             }
         }
     }
@@ -63,27 +76,28 @@ public partial class MainWindowViewModel
     /// <summary>Runs <paramref name="work"/> on the session of the current model in the background.</summary>
     private void WithSession<T>(string what, Func<ModelSession, T> work, Action<T> show)
     {
-        // A calculation that is being stopped may still be using the old session.
-        if (_running != null) DropSession();
+        if (_running != null) LeaveSession();
+        _before = _session?.Twin();
         ModelSession? session = _session;
         TextClipboard clipboard = _window?.Clipboard is { } system ? new SystemClipboard(system) : new TextClipboard();
         InBackground(what, (doc, path, options) =>
         {
             if (session == null)
                 session = new ModelSession(doc, path, options) { Clipboard = clipboard, SavePicture = SavePicture, Ask = AskFromBackground, AskValue = AskValueFromBackground };
-            else session.Refresh(doc, options);
+            else session.Refresh(doc, options, path);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
         }, result =>
         {
-            _session = session;
+            (_session, _before) = (session, null);
             _activeLookupTables = session!.Tables;
             if (!_activeLookupTables.GetAllTables().Where(t => !t.IsParametric).Select(t => t.Name).SequenceEqual(LookupTableNames)) RefreshLookupTableList();
             show(result);
             if (session.Messages.Count > 0)
             {
-                RemarksText = string.Join("\n", new[] { RemarksText }.Concat(session.Messages).Where(t => !string.IsNullOrEmpty(t)));
-                StatusText = KpiSummary + " · " + (session.Messages.Count == 1 ? session.Messages[0] : $"{session.Messages.Count} messages in the Solution window");
+                foreach (string message in session.Messages) WarningRows.Add(new WarningRowItem(0, "", message, ""));
+                CountWarnings();
+                StatusText = KpiSummary + " · " + (session.Messages.Count == 1 ? session.Messages[0] : $"{session.Messages.Count} messages in the Warnings window");
             }
         });
     }
@@ -163,11 +177,20 @@ public partial class MainWindowViewModel
     public ICommand PrintCommand => _printCommand ??= new CommunityToolkit.Mvvm.Input.RelayCommand(() => Print(null));
 
     /// <param name="part">The window that is chosen first, such as Diag; null for the equations and the solution.</param>
-    private void Print(string? part) => WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
+    private void Print(string? part)
     {
-        KpiSummary = StatusText = "Ready";
+        var before = (KpiSummary, StatusText);
+        WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
+        {
+            (KpiSummary, StatusText) = before;
+            await PrintAsync(part, found.Item1, found.Item2);
+        });
+    }
+
+    private async Task PrintAsync(string? part, IReadOnlyList<(string Code, string Name)> windows, IReadOnlyList<string> printers)
+    {
         if (_window == null) return;
-        var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2);
+        var dialog = new Views.PrintDialog(windows, part, _printing, printers) { Preview = PreviewPages };
         await dialog.ShowDialog(_window);
         if (dialog.Parts is not { Count: > 0 } parts) return;
         _printing = dialog.Settings;
@@ -185,90 +208,25 @@ public partial class MainWindowViewModel
             try { return session.Print(parts); }
             finally { session.MayChangeFiles = may; session.Messages.Clear(); }
         }, done => KpiSummary = StatusText = done);
-    });
-
-    // ----- Macros -----
-
-    private string? _macroPath;
-    private Window? _macroWindow;
-    private readonly TextBox _macroLog = new() { IsReadOnly = true, AcceptsReturn = true, FontFamily = "Cascadia Code,Consolas,Monospace", FontSize = 12 };
-
-    private ICommand? _playMacroCommand, _replayMacroCommand;
-    public ICommand PlayMacroCommand => _playMacroCommand ??= new CommunityToolkit.Mvvm.Input.AsyncRelayCommand(ChooseMacroAsync);
-    public ICommand ReplayMacroCommand => _replayMacroCommand ??= new CommunityToolkit.Mvvm.Input.RelayCommand(() => { if (_macroPath != null) PlayMacro(_macroPath); });
-
-    private async Task ChooseMacroAsync()
-    {
-        if (_window == null) return;
-        var files = await _window.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = "Play Macro", AllowMultiple = false,
-            FileTypeFilter = new[] { new FilePickerFileType("EES macros (*.emf)") { Patterns = new[] { "*.emf", "*.EMF" } }, FilePickerFileTypes.All }
-        });
-        if (files.Count == 1 && files[0].TryGetLocalPath() is { } path) PlayMacro(path);
-    }
-
-    private void ShowMacroWindow(string path)
-    {
-        if (_macroWindow == null)
-        {
-            var again = new Button { Content = "Play again", Command = ReplayMacroCommand };
-            var stop = new Button { Content = "Stop", Command = StopCommand };
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 8, 0, 0), Children = { again, stop } };
-            DockPanel.SetDock(buttons, Dock.Bottom);
-            _macroWindow = new Window { Width = 620, Height = 360, Content = new DockPanel { Margin = new Thickness(12), Children = { buttons, _macroLog } } };
-            _macroWindow.Closed += (_, _) =>
-            {
-                ((DockPanel)_macroWindow.Content!).Children.Clear();
-                _macroWindow = null;
-            };
-            if (_window != null) _macroWindow.Show(_window); else _macroWindow.Show();
-        }
-        _macroWindow.Title = $"Macro: {Path.GetFileName(path)}";
-    }
-
-    /// <summary>Plays an EES macro on the open model and shows each command as it is carried out.</summary>
-    public void PlayMacro(string path)
-    {
-        _macroPath = path;
-        ShowMacroWindow(path);
-        _macroLog.Text = "";
-        // A macro can log thousands of lines; the window follows a few times a second.
-        var pending = new StringBuilder();
-        var follow = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
-        void Flush()
-        {
-            string more;
-            lock (pending) { more = pending.ToString(); pending.Clear(); }
-            if (more.Length == 0) return;
-            _macroLog.Text += more;
-            _macroLog.CaretIndex = _macroLog.Text!.Length;
-        }
-        string name = Path.GetFileName(path);
-        follow.Tick += (_, _) => { Flush(); if (!IsSolving) follow.Stop(); };
-        WithSession($"Playing {name}", session =>
-        {
-            session.MayChangeFiles = true;
-            var runner = new MacroRunner(session) { Logged = line => { lock (pending) pending.AppendLine(line); } };
-            try { return runner.RunFile(path) ? null : runner.Error; }
-            finally { session.MayChangeFiles = false; }
-        }, error =>
-        {
-            Flush();
-            TakeOver(_session!);
-            ErrorBanner = error == null ? "" : $"{name} stopped at {error}";
-            KpiSummary = StatusText = error == null ? $"Played {name}" : $"{name} stopped";
-        });
-        follow.Start();
     }
 
     /// <summary>Shows the model as a macro left it.</summary>
-    private void TakeOver(ModelSession session)
+    /// <param name="before">The tables and plots before the macro, as <see cref="ModelSession.Contents"/> tells them.</param>
+    private void TakeOver(ModelSession session, string before)
     {
         bool another = session.ModelPath != Path.GetFullPath(ModelPath);
-        var saved = (_savedText, _savedDiagram);
-        LoadDocument(session.Document, another || !string.IsNullOrEmpty(_filePath) ? session.ModelPath : "", solve: false);
-        if (!another) (_savedText, _savedDiagram) = saved;
+        var saved = (_savedText, _savedDiagram, _tablesChanged, _variablesChanged);
+        // What was not saved before the macro is still not saved, and its copy is still needed.
+        var copy = (_hasAutosave, _autosaveDue);
+        if (session.Kept == null) _hasAutosave = false;
+        LoadDocument(session.Document, another ? File.Exists(session.ModelPath) ? session.ModelPath : "" : _filePath, solve: false);
+        if (session.Kept is { } kept) (_savedText, _tablesChanged) = (kept.Text.ReplaceLineEndings("\n"), session.Contents() != kept.Contents);
+        else
+        {
+            (_savedText, _savedDiagram, _tablesChanged, _variablesChanged) = saved;
+            (_hasAutosave, _autosaveDue) = copy;
+            _tablesChanged |= session.Contents() != before;
+        }
         _session = session;
         if (_loadedEesDocument == null && session.Document.ParametricTables.Count > 0)
         {
@@ -284,6 +242,6 @@ public partial class MainWindowViewModel
         }
         if (session.Solution != null) ShowSolution(session.Solution, session.Options.SolverSettings);
         else RebuildPlots(null, null);
-        if (session.TableResult is { } table) ParametricSummaryText = $"{table.ConvergedRuns} of {table.TotalRuns} runs solved\n\n{TextGrid.Of(table)}";
+        if (session.TableResult is { } table) ShowTableResult("Parametric table", table);
     }
 }

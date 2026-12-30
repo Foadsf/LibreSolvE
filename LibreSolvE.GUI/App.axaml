@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="LibreSolvE.GUI.App"
              xmlns:local="using:LibreSolvE.GUI"
+             xmlns:views="using:LibreSolvE.GUI.Views"
              RequestedThemeVariant="Light">
 
     <Application.Resources>
@@ -19,6 +20,22 @@
                     <SolidColorBrush x:Key="TextPrimary" Color="#0F172A" />
                     <SolidColorBrush x:Key="TextSecondary" Color="#475569" />
                     <SolidColorBrush x:Key="TextMuted" Color="#64748B" />
+                    <!-- What cannot be used now is pale, not dark -->
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ComboBoxForegroundDisabled" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="#E2E8F0" />
                     <SolidColorBrush x:Key="AccentPrimary" Color="#123A63" />
                     <SolidColorBrush x:Key="AccentPrimaryHover" Color="#1D4E89" />
                     <SolidColorBrush x:Key="AccentSecondary" Color="#0C7A6B" />
@@ -33,6 +50,31 @@
                     <SolidColorBrush x:Key="ErrBg" Color="#FEF2F2" />
                     <SolidColorBrush x:Key="ErrBorder" Color="#EF4444" />
                     <SolidColorBrush x:Key="ErrText" Color="#991B1B" />
+                    <SolidColorBrush x:Key="ErrInk" Color="#B22222" />
+                    <SolidColorBrush x:Key="IconAccent" Color="#0F766E" />
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#0F172A" />
+                    <SolidColorBrush x:Key="ListBoxItemBackgroundSelected" Color="#DCEBFF" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#DCEBFF" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#DCEBFF" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#DCEBFF" />
+                    <SolidColorBrush x:Key="SystemControlBackgroundChromeMediumLowBrush" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#D5DDE8" />
+                    <SolidColorBrush x:Key="WindowActiveBg" Color="#E3EEFA" />
+                    <SolidColorBrush x:Key="WindowActiveText" Color="#123A63" />
+                    <!-- Quiet borders for fields; the Fluent theme draws them almost black -->
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#D5DDE8" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#A9B8CB" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#3B82C4" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#BBD8F8" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#D5DDE8" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#A9B8CB" />
+                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#A9B8CB" />
+                    <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
                 </ResourceDictionary>
 
                 <!-- Optional Dark Studio Theme -->
@@ -46,7 +88,24 @@
                     <SolidColorBrush x:Key="BorderHairline" Color="#334155" />
                     <SolidColorBrush x:Key="TextPrimary" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="TextSecondary" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#94A3B8" />
                     <SolidColorBrush x:Key="TextMuted" Color="#94A3B8" />
+                    <!-- What cannot be used now is pale, not dark -->
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#2A3850" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundDisabled" Color="#1B2636" />
+                    <SolidColorBrush x:Key="ComboBoxForegroundDisabled" Color="#64748B" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled" Color="#2A3850" />
                     <SolidColorBrush x:Key="AccentPrimary" Color="#0EA5E9" />
                     <SolidColorBrush x:Key="AccentPrimaryHover" Color="#0284C7" />
                     <SolidColorBrush x:Key="AccentSecondary" Color="#34D399" />
@@ -61,8 +120,59 @@
                     <SolidColorBrush x:Key="ErrBg" Color="#450A0A" />
                     <SolidColorBrush x:Key="ErrBorder" Color="#DC2626" />
                     <SolidColorBrush x:Key="ErrText" Color="#FEE2E2" />
+                    <SolidColorBrush x:Key="ErrInk" Color="#FCA5A5" />
+                    <SolidColorBrush x:Key="IconAccent" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#1F2A3D" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#2B3A53" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#17202F" />
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ListBoxItemBackgroundSelected" Color="#1E3A5F" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush" Color="#1E3A5F" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush" Color="#1E3A5F" />
+                    <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush" Color="#1E3A5F" />
+                    <SolidColorBrush x:Key="SystemControlBackgroundChromeMediumLowBrush" Color="#151F2F" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#1B2536" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#334155" />
+                    <SolidColorBrush x:Key="WindowActiveBg" Color="#1E3A5F" />
+                    <SolidColorBrush x:Key="WindowActiveText" Color="#E0F2FE" />
+                    <!-- Quiet borders for fields; the Fluent theme draws them almost black -->
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#334155" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#475569" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#38BDF8" />
+                    <SolidColorBrush x:Key="TextControlSelectionHighlightColor" Color="#2B4C7E" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#334155" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#475569" />
+                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#0F172A" />
+                    <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeUnchecked" Color="#475569" />
+                    <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
+
+            <ControlTheme x:Key="{x:Type views:EquationEditor}" TargetType="views:EquationEditor">
+                <Setter Property="Background" Value="{DynamicResource SurfaceBg}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}" />
+                <Setter Property="SelectionBrush" Value="{DynamicResource TextControlSelectionHighlightColor}" />
+                <Setter Property="AcceptsReturn" Value="True" />
+                <Setter Property="AcceptsTab" Value="True" />
+                <Setter Property="TextWrapping" Value="NoWrap" />
+                <Setter Property="Padding" Value="10,10,14,10" />
+                <Setter Property="Cursor" Value="IBeam" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Panel Name="PART_Room" Background="{TemplateBinding Background}">
+                            <views:EditorLines Name="PART_Lines" Text="{TemplateBinding Text}" Caret="{TemplateBinding CaretIndex}" ErrorLine="{TemplateBinding ErrorLine}" LineSize="{TemplateBinding FontSize}" />
+                            <ScrollViewer Name="PART_ScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" AllowAutoHide="True">
+                                <views:EquationPresenter Name="PART_TextPresenter" Margin="{TemplateBinding Padding}"
+                                                         Text="{TemplateBinding Text, Mode=TwoWay}" CaretIndex="{TemplateBinding CaretIndex}"
+                                                         SelectionStart="{TemplateBinding SelectionStart}" SelectionEnd="{TemplateBinding SelectionEnd}"
+                                                         SelectionBrush="{TemplateBinding SelectionBrush}" CaretBrush="{TemplateBinding CaretBrush}"
+                                                         TextWrapping="{TemplateBinding TextWrapping}" LineHeight="{TemplateBinding LineHeight}" />
+                            </ScrollViewer>
+                        </Panel>
+                    </ControlTemplate>
+                </Setter>
+            </ControlTheme>
         </ResourceDictionary>
     </Application.Resources>
 
@@ -72,6 +182,38 @@
 
     <Application.Styles>
         <FluentTheme />
+
+        <!-- Text in the middle of a field of one line -->
+        <!-- The small windows, which say nothing of their own -->
+        <Style Selector="Window">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBg}" />
+        </Style>
+        <Style Selector="TextBox[AcceptsReturn=False]">
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="MinHeight" Value="28" />
+        </Style>
+        <Style Selector="Button">
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style Selector="ListBox">
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style Selector="ListBoxItem">
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="MinHeight" Value="26" />
+        </Style>
+        <!-- The default button of a dialog -->
+        <Style Selector="Button[IsDefault=True] /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentPrimary}" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="Button[IsDefault=True]:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentPrimaryHover}" />
+        </Style>
+        <Style Selector="Button[IsDefault=True]:disabled /template/ ContentPresenter">
+            <Setter Property="Opacity" Value="0.5" />
+        </Style>
 
         <Style Selector="Button.accent">
             <Setter Property="Background" Value="{DynamicResource AccentPrimary}" />
@@ -117,6 +259,115 @@
         </Style>
         <Style Selector="Button.subtle:pointerover /template/ ContentPresenter">
             <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+        </Style>
+
+        <!-- A switch: plain while it is off, tinted while it is on -->
+        <Style Selector="ToggleButton.quiet">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="7,3" />
+            <Setter Property="FontSize" Value="11" />
+        </Style>
+        <Style Selector="ToggleButton.quiet:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        </Style>
+        <Style Selector="ToggleButton.quiet:checked /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource AccentSoftBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentSoftText}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorder}" />
+        </Style>
+
+        <!-- Tool bar -->
+        <Style Selector="Button.tool">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="5" />
+            <Setter Property="Margin" Value="1,0" />
+        </Style>
+        <Style Selector="Button.tool views|Icon">
+            <Setter Property="Accent" Value="{DynamicResource IconAccent}" />
+        </Style>
+        <Style Selector="Button.tool:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource WindowActiveBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        </Style>
+        <Style Selector="Border.gap">
+            <Setter Property="Width" Value="1" />
+            <Setter Property="Height" Value="18" />
+            <Setter Property="Margin" Value="5,0" />
+            <Setter Property="Background" Value="{DynamicResource BorderHairline}" />
+        </Style>
+
+        <!-- The names of the windows above the results -->
+        <Style Selector="TextBlock.residual">
+            <Setter Property="Foreground" Value="{DynamicResource AccentSecondary}" />
+        </Style>
+        <Style Selector="TextBlock.residual.fails">
+            <Setter Property="Foreground" Value="{DynamicResource ErrInk}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.window">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="6,5" />
+            <Setter Property="Margin" Value="0,0,1,2" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="CheckBox.small /template/ Grid &gt; Grid">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="RadioButton.small /template/ Grid &gt; Grid">
+            <Setter Property="Height" Value="20" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="ItemsControl.tight Button.window :is(Control).picture">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+        <Style Selector="Button.window:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource ToolbarBtnHover}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+        </Style>
+        <Style Selector="Button.window.active">
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.window.active /template/ ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource WindowActiveBg}" />
+            <Setter Property="Foreground" Value="{DynamicResource WindowActiveText}" />
+        </Style>
+        <Style Selector="Button.window.floating">
+            <Setter Property="Opacity" Value="0.55" />
+            <Setter Property="FontStyle" Value="Italic" />
+        </Style>
+
+        <Style Selector="Button.row">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+        </Style>
+        <Style Selector="Border.choices">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBg}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderHairline}" />
+            <Setter Property="BoxShadow" Value="0 4 14 0 #30000000" />
+        </Style>
+        <Style Selector="Border.choices ListBoxItem">
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="CornerRadius" Value="5" />
+        </Style>
+        <Style Selector="Border.choices ListBox">
+            <Setter Property="Background" Value="Transparent" />
         </Style>
 
         <Style Selector="RadioButton.seg">

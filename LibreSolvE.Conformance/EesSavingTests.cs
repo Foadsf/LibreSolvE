@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using LibreSolvE.Core.Analysis;
+using LibreSolvE.Core.Diagrams;
 using LibreSolvE.Core.IO;
 using LibreSolvE.Core.Plotting;
 using LibreSolvE.Core.Session;
@@ -165,7 +166,12 @@ public sealed class EesSavingTests : IDisposable
             void Check(bool good, string what) { if (!good) problems.Add($"{name}: {what}"); }
             if (after.Sections is not { } now) { problems.Add($"{name}: cannot be read back"); continue; }
             EesSections old = before.Sections!;
-            Check(now.Rest.SequenceEqual(old.Rest) && now.Settings.SequenceEqual(old.Settings), "settings differ");
+            // Only the comments of the key variables change: every new variable has an empty line there.
+            static int Variables(byte[] bytes) => BitConverter.ToUInt16(bytes, 20 + BitConverter.ToInt32(bytes, 16) + 0x6C4);
+            int had = Variables(before.OriginalBytes!), has = Variables(written);
+            string[] comments = EesKeyComments.Read(old.Rest, had);
+            byte[] expected = has == had ? old.Rest : EesKeyComments.Replace(old.Rest, had, Enumerable.Range(0, has).Select(i => i < comments.Length ? comments[i] : "").ToList());
+            Check(now.Rest.SequenceEqual(expected) && now.Settings.SequenceEqual(old.Settings), "settings differ");
             Check(new EesSections { DiagramTexts = now.DiagramTexts, DiagramShapes = now.DiagramShapes, Background = now.Background, BackgroundFrame = now.BackgroundFrame }.Write()
                 .SequenceEqual(new EesSections { DiagramTexts = old.DiagramTexts, DiagramShapes = old.DiagramShapes, Background = old.Background, BackgroundFrame = old.BackgroundFrame }.Write()), "the diagram differs");
             Check(now.Plots.Count == old.Plots.Count + 1, "number of plots");
@@ -336,5 +342,204 @@ public sealed class EesSavingTests : IDisposable
             Assert.Equal(new[] { "x, y", "plain" }, new[] { table.Text[(0, 2)], table.Text[(1, 2)] });
         }
         finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void The_formats_of_variables_columns_and_axes_are_kept()
+    {
+        Played(Model, "NewLookup 'Days' Rows=2 Cols=2\nLookup['Days',1,1]=46385\nLookup['Days',2,1]=46386\nLookup['Days',1,2]=8.5\nLookup['Days',2,2]=9\nNewPlot Name='When' Table='Days' X=Column1 Y=Column2 Line=1\nSave 'plain.ees'");
+        var doc = Reopened("plain.ees");
+        var session = new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true };
+        Assert.True(doc.EmbeddedLookupTables.TryGetTable("Days", out var days));
+        var grid = new LookupGrid(days);
+        grid.SetFormat(0, "D1");
+        grid.SetFormat(1, "T1");
+        Assert.Equal(("29/12/2026", "8:30"), (grid.Text(0, 0), grid.Text(0, 1)));
+        Assert.Throws<FormatException>(() => grid.SetFormat(0, "Q"));
+        doc.Variables.Single(v => v.Name == "y").Display = "E3";
+        doc.Variables.Single(v => v.Name == "z").Display = "H";
+        var plot = Assert.Single(session.Plots);
+        plot.SetAxis(PlotAxisName.X, plot.AxisOf(PlotAxisName.X)! with { Format = PlotNumberFormat.Date, Decimals = 7 });
+        var runner = new MacroRunner(session);
+        Assert.True(runner.Run("Save 'shown.ees'"), runner.Error);
+
+        var again = Reopened("shown.ees");
+        Assert.Equal(("E3", "H"), (again.Variables.Single(v => v.Name == "y").Display, again.Variables.Single(v => v.Name == "z").Display));
+        Assert.True(again.EmbeddedLookupTables.TryGetTable("Days", out var kept));
+        Assert.Equal(("D1", "T1"), (kept.Formats["Column1"], kept.Formats["Column2"]));
+        Assert.Equal(new byte[] { 8, 1 }, again.Sections![TableKind.Lookup].Tables[0].Columns[0].Format![..2]);
+        Assert.Equal((PlotNumberFormat.Date, 7), (again.CurrentPlots().Single().Settings.XAxis!.Format, again.CurrentPlots().Single().Settings.XAxis!.Decimals));
+    }
+
+    [Fact]
+    public void The_colours_of_columns_and_rows_are_kept_and_move_with_them()
+    {
+        Played(Model, "NewLookup 'Data' Rows=4 Cols=3\nLookup['Data',1,1]=3\nLookup['Data',2,1]=1\nLookup['Data',3,1]=2\nNewTable 'Runs' Rows=2 x y\nSave 'plain.ees'");
+        var doc = Reopened("plain.ees");
+        var session = new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true };
+        Assert.True(doc.EmbeddedLookupTables.TryGetTable("Data", out var data));
+        var grid = new LookupGrid(data);
+        grid.Look.SetColumn("Column2", 4);
+        grid.Look.SetRow(0, 3, line: false);
+        grid.Look.SetRow(3, -1, line: true);
+        new ParametricGrid(Assert.Single(doc.ParametricTables), _ => "").Look.SetColumn("y", 7);
+        Assert.Equal((3, 4, 0), (grid.Look.At(0, "Column2"), grid.Look.At(1, "Column2"), grid.Look.At(1, "Column1")));
+        grid.InsertRows(0, 1); // 3, 1, 2 and an empty row now begin in the second
+        grid.InsertColumn(0, "First");
+        Assert.Equal((-1, 3, true), (grid.Look.RowColour(0), grid.Look.RowColour(1), grid.Look.HasLine(4)));
+        grid.Sort(1, descending: false); // 1, 2, 3
+        Assert.Equal((-1, 3), (grid.Look.RowColour(0), grid.Look.RowColour(2)));
+        grid.DeleteRows(0, 1);
+        var runner = new MacroRunner(session);
+        Assert.True(runner.Run("Save 'colours.ees'"), runner.Error);
+
+        var again = Reopened("colours.ees");
+        Assert.True(again.EmbeddedLookupTables.TryGetTable("Data", out var kept));
+        Assert.Equal(new[] { "First", "Column1", "Column2", "Column3" }, kept.Columns);
+        Assert.Equal((4, 0, 3), (kept.Look.ColumnColour("Column2"), kept.Look.ColumnColour("Column1"), kept.Look.RowColour(1)));
+        Assert.Single(Enumerable.Range(0, kept.Rows.Count).Where(kept.Look.HasLine));
+        var runs = Assert.Single(again.ParametricTables);
+        Assert.Equal(("x y", 7), (string.Join(" ", runs.Columns), runs.Look.ColumnColour("y")));
+
+        // Without its colours the table is again as EES writes one that never had them.
+        kept.Look.SetColumn("Column2", 0);
+        for (int r = 0; r < kept.Rows.Count; r++) kept.Look.SetRow(r, -1, false);
+        Assert.True(new MacroRunner(new ModelSession(again, Path.Combine(_folder, "colours.ees")) { MayChangeFiles = true }).Run("Save 'none.ees'"));
+        var column = Reopened("none.ees").Sections![TableKind.Lookup].Tables[0].Columns[2];
+        Assert.Equal("Column2\nZ", EesBinaryCodec.ReadShortString(column.Header, 0, 255));
+    }
+
+    [Fact]
+    public void Columns_are_moved_with_all_that_is_in_them()
+    {
+        Played(Model, "NewLookup 'Data' Rows=2 Cols=3\nLookup['Data',1,1]=3\nLookup['Data',2,1]=1\nLookup['Data',1,3]=7\nNewTable 'Runs' Rows=2 x y\nSave 'plain.ees'");
+        var doc = Reopened("plain.ees");
+        Assert.True(doc.EmbeddedLookupTables.TryGetTable("Data", out var data));
+        var grid = new LookupGrid(data);
+        grid.Paste(1, 2, "text");
+        grid.SetFormat(0, "F2");
+        grid.Look.SetColumn("Column1", 4);
+        grid.MoveColumn(0, 9); // the last place
+        Assert.Equal((data.Columns[1], "text"), ("Column3", grid.Text(1, 1)));
+        var runs = Assert.Single(doc.ParametricTables);
+        runs.Rows[1][0] = 5;
+        runs.IsInput[1][0] = true;
+        new ParametricGrid(runs, _ => "").MoveColumn(1, 0);
+        var runner = new MacroRunner(new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true });
+        Assert.True(runner.Run("Save 'moved.ees'"), runner.Error);
+
+        var again = Reopened("moved.ees");
+        Assert.True(again.EmbeddedLookupTables.TryGetTable("Data", out var kept));
+        Assert.Equal(new[] { "Column2", "Column3", "Column1" }, kept.Columns);
+        // A column with a text is a text column in EES, so its number is kept as text.
+        Assert.Equal(("3.00", "7", "text", 4), (new LookupGrid(kept).Text(0, 2), new LookupGrid(kept).Text(0, 1), kept.Text[(1, 1)], kept.Look.ColumnColour("Column1")));
+        var kept2 = Assert.Single(again.ParametricTables);
+        Assert.Equal("y x", string.Join(" ", kept2.Columns));
+        Assert.Equal((5, true, false), (kept2.Rows[1][1], kept2.IsInput[1][1], kept2.IsInput[1][0]));
+    }
+
+    [CorpusFact]
+    public void The_colours_in_the_examples_of_EES_are_read()
+    {
+        string folder = CorpusFactAttribute.Folder!;
+        var doc = EesBinaryCodec.ReadFile(Directory.EnumerateFiles(folder, "Tungsten.EES", SearchOption.AllDirectories).First());
+        var table = doc.EmbeddedLookupTables.GetAllTables().First(t => t.Columns.Contains("lambda"));
+        Assert.Equal((4, 4), (table.Look.ColumnColour("lambda"), table.Look.RowColour(0)));
+    }
+
+    [Fact]
+    public void The_chosen_cells_have_statistics()
+    {
+        var grid = new LookupGrid(new LookupTable("t", new[] { "a", "b" }) { Rows = { new[] { 1, 10.5 }, new[] { 2, double.NaN }, new[] { 6.0, 0 } } });
+        Assert.Equal(new CellStatistics(3, 9, 3, Math.Sqrt(7), 1, 6), grid.StatisticsOf(0, 0, 2, 0));
+        Assert.Equal((5, 0.0, 10.5), (grid.StatisticsOf(0, 0, 99, 99)!.Count, grid.StatisticsOf(0, 0, 99, 99)!.Least, grid.StatisticsOf(0, 0, 99, 99)!.Greatest));
+        Assert.Null(grid.StatisticsOf(1, 1, 1, 1));
+        Assert.Equal(("b, row 1: 10.5", "b, row 2"), (grid.About(0, 1, 0, 1), grid.About(1, 1, 1, 1)));
+        Assert.StartsWith("Sum: 9   Average: 3   Std. dev.: 2.64", grid.About(0, 0, 2, 0));
+    }
+
+    [Fact]
+    public void Key_variables_and_their_comments_are_kept()
+    {
+        Played(Model, "Save 'plain.ees'");
+        void Saved(EesDocument doc, string name, string first = "")
+        {
+            var runner = new MacroRunner(new ModelSession(doc, Path.Combine(_folder, "plain.ees")) { MayChangeFiles = true });
+            Assert.True(runner.Run($"{first}Save '{name}'"), runner.Error);
+        }
+        static string Keys(EesDocument doc) => string.Join("; ", doc.Variables.Where(v => v.KeyOrder > 0).OrderBy(v => v.KeyOrder).Select(v => $"{v.KeyOrder} {v.Name}: {v.KeyComment}"));
+
+        var doc = Reopened("plain.ees");
+        (doc.Variables.Single(v => v.Name == "z").KeyOrder, doc.Variables.Single(v => v.Name == "z").KeyComment) = (1, "the 'answer'");
+        doc.Variables.Single(v => v.Name == "x").KeyOrder = 2;
+        Saved(doc, "keys.ees");
+        var again = Reopened("keys.ees");
+        Assert.Equal("1 z: the 'answer'; 2 x: ", Keys(again));
+
+        // Variables that come later have a line of their own, so that every comment stays with its variable.
+        again.EquationsText += "\nnew = z + 1\n";
+        again.Variables.Single(v => v.Name == "y").KeyComment = "a comment waits for its variable to be a key again";
+        Saved(again, "more.ees", "Solve\n");
+        var more = Reopened("more.ees");
+        Assert.Contains(more.Variables, v => v.Name == "new");
+        Assert.Equal("1 z: the 'answer'; 2 x: ", Keys(more));
+        Assert.StartsWith("a comment waits", more.Variables.Single(v => v.Name == "y").KeyComment);
+
+        var solved = new ModelSession(more, "keys.ees").Solve();
+        var look = VariableLook.In(solved, more);
+        Assert.Equal(("the 'answer'", 1, null, ""), (look("z").Key, look("z").KeyOrder, look("y").Key, look("x").Key));
+    }
+
+    [CorpusFact]
+    public void The_key_variables_in_the_examples_of_EES_are_read()
+    {
+        string folder = CorpusFactAttribute.Folder!;
+        var keys = Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories).Where(f => Path.GetFileName(f).ToLowerInvariant() is "ch1ex.ees" or "dinner.ees" or "guesses.ees")
+            .SelectMany(f => EesBinaryCodec.ReadFile(f).Variables.Where(v => v.KeyOrder > 0)).ToDictionary(v => v.Name, v => (v.KeyOrder, v.KeyComment));
+        Assert.Equal((2, "temperature at the throttle outlet"), keys["T_2"]);
+        Assert.Equal((1, "flowrate of refrigerant through throttle"), keys["m_dot_2"]);
+        Assert.Equal((1, "the steak dinner"), keys["Holly"]);
+        Assert.Equal((1, "one of two solutions"), keys["x"]);
+        Assert.Equal(6, keys.Count);
+    }
+
+    [Fact]
+    public void Texts_and_drawings_on_a_plot_are_edited_and_saved()
+    {
+        Played(Model, "Save 'plain.ees'");
+        var session = new ModelSession(Reopened("plain.ees"), Path.Combine(_folder, "plain.ees"));
+        var plot = new SessionPlot("drawn", () => new PlotData { Settings = { Title = "Heat", XLabel = "x", YLabel = "y" }, Series = { new PlotSeries { Name = "v", XName = "u", XValues = { 0, 1 }, YValues = { 2, 3 } } } });
+        session.Plots.Add(plot);
+        plot.PlaceItems();
+        Assert.Equal(new[] { "x", "y", @"\bHeat" }, plot.Data.Texts.Select(t => t.Text));
+
+        int before = plot.Changes;
+        PlotItem box = plot.Add(new PlotShape(PlotShapeKind.Box, 200, 100, 300, 160)), arrow = plot.Add(new PlotShape(PlotShapeKind.Arrow, 150, 90, 250, 60)), note = plot.Add("a note", 220, 110);
+        plot.Set(new Dictionary<PlotItem, PlotShape> { [box] = plot.Data.Shapes[0] with { Color = "#0000FF", Fill = "#FFFF00", LineType = 3 }, [arrow] = plot.Data.Shapes[1] with { Color = "#FF0000", LineType = 2 } });
+        plot.Place(new Dictionary<PlotItem, DiagramRect> { [note] = new(230, 120, 0, 0) });
+        Assert.Equal(new[] { new PlotItem(false, 1) }, plot.Arrange(new[] { box }, DiagramOrder.ToFront));
+        session.StoreIn(session.Document);
+
+        PlotData saved = EesBinaryCodec.ReadBinary(EesBinaryCodec.WriteBinary(session.Document)).CurrentPlots(null, null).Last();
+        Assert.Equal(new[] { (PlotShapeKind.Arrow, 150, 60, "#FF0000", (string?)null, 2), (PlotShapeKind.Box, 200, 160, "#0000FF", "#FFFF00", 3) }, saved.Shapes.Select(s => (s.Kind, s.X1, s.Y2, s.Color, s.Fill, s.LineType)));
+        Assert.Contains(saved.Texts, t => t is { Text: "a note", Left: 230, Top: 120 });
+        Assert.Contains(PlotScene.Build(saved).Items, i => i is ScenePath { Stroke: "#FF0000", Width: 2.5 });
+
+        while (plot.Undo(before)) { }
+        Assert.Empty(plot.Data.Shapes);
+        Assert.True(plot.Redo());
+        Assert.Single(plot.Data.Shapes);
+        plot.Remove(new[] { new PlotItem(false, 0) });
+        Assert.False(plot.CanRedo);
+    }
+
+    [CorpusFact]
+    public void Drawings_in_the_plots_of_EES_have_their_colours()
+    {
+        string folder = CorpusFactAttribute.Folder!;
+        List<PlotShape> Of(string name) => EesBinaryCodec.ReadFile(Directory.EnumerateFiles(folder, name, SearchOption.AllDirectories).First()).CurrentPlots(null, null).SelectMany(p => p.Shapes).ToList();
+        Assert.Contains(Of("Blasius.EES"), s => s is { Kind: PlotShapeKind.Arrow, Color: "#FF0000" });
+        Assert.Contains(Of("genetic_test1.EES"), s => s is { Kind: PlotShapeKind.Ellipse, Fill: "#FF0000" });
+        Assert.Equal(2, Of("PolygonPlots.EES").Count(s => s.Kind == PlotShapeKind.Polygon));
     }
 }

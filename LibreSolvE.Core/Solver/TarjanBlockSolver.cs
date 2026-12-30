@@ -42,6 +42,8 @@ public sealed class SolveReport
     public double MaxResidual { get; set; }
     public double ElapsedMs { get; set; }
     public string? DiagnosticsMessage { get; set; }
+    /// <summary>What to know about a solution that was found.</summary>
+    public List<string> Remarks { get; } = new();
     /// <summary>More variables than equations. <see cref="FreeVariables"/> lists the ones that could be specified.</summary>
     public bool Underspecified { get; set; }
     public List<string> FreeVariables { get; } = new();
@@ -100,15 +102,39 @@ public sealed partial class TarjanBlockSolver
         for (int j = 0; j < unknowns.Count; j++) unknownIndex[unknowns[j]] = j;
 
         var eqVars = new List<int>[equations.Count];
+        var rowOf = new int[unknowns.Count];
         for (int i = 0; i < equations.Count; i++)
         {
-            var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            vars.UnionWith(collectVars(equations[i].LeftHandSide));
-            vars.UnionWith(collectVars(equations[i].RightHandSide));
-            eqVars[i] = vars.Where(v => unknownIndex.ContainsKey(v))
-                            .Select(v => unknownIndex[v])
-                            .Distinct()
-                            .ToList();
+            var row = new List<int>();
+            foreach (string v in collectVars(equations[i].LeftHandSide)) Add(v);
+            foreach (string v in collectVars(equations[i].RightHandSide)) Add(v);
+            eqVars[i] = row;
+
+            void Add(string v)
+            {
+                // Each unknown once: rowOf[j] is the last equation that was seen to have it.
+                if (!unknownIndex.TryGetValue(v, out int j) || rowOf[j] == i + 1) return;
+                rowOf[j] = i + 1;
+                row.Add(j);
+            }
+        }
+
+        // 1. Maximum Cardinality Bipartite Matching (equation i -> variable matchEqToVar[i])
+        var structure = new EquationStructure(eqVars, unknowns.Count);
+        if (equations.Count >= unknowns.Count && structure.Matched < unknowns.Count)
+        {
+            // As many equations as variables, but some variables are fixed twice and others not at all. A solver would
+            // stop at some value for those, which is no solution of the model.
+            var open = structure.Undetermined().Select(v => unknowns[v]).OrderBy(v => v, VariableNameOrder.Instance).ToList();
+            var surplus = structure.Surplus().Select(e => equations[e]).Where(e => e.Line > 0).Select(e => e.Line).Distinct().OrderBy(l => l).ToList();
+            int missing = unknowns.Count - structure.Matched;
+            report.Converged = false;
+            report.Underspecified = true;
+            report.FreeVariables.AddRange(open);
+            report.DiagnosticsMessage = $"{equations.Count} equations for {unknowns.Count} variables, but they do not determine {string.Join(", ", open.Take(12))}{(open.Count > 12 ? ", ..." : "")}. {missing} more equation{(missing == 1 ? " is" : "s are")} needed for {(open.Count == 1 ? "it" : "these")}"
+                + (surplus.Count == 0 ? "." : $", and {(equations.Count - structure.Matched == 1 ? "one" : (equations.Count - structure.Matched).ToString(System.Globalization.CultureInfo.InvariantCulture))} of the equations in {(surplus.Count == 1 ? "line" : "lines")} {string.Join(", ", surplus.Take(12))}{(surplus.Count > 12 ? ", ..." : "")} {(equations.Count - structure.Matched == 1 ? "is" : "are")} too many.");
+            report.ElapsedMs = sw.Elapsed.TotalMilliseconds;
+            return report;
         }
 
         // Square vs non-square check
@@ -129,32 +155,8 @@ public sealed partial class TarjanBlockSolver
             return report;
         }
 
-        // 1. Maximum Cardinality Bipartite Matching (equation i -> variable matchEqToVar[i])
         int n = equations.Count;
-        int[] matchVarToEq = Enumerable.Repeat(-1, n).ToArray();
-        int[] matchEqToVar = Enumerable.Repeat(-1, n).ToArray();
-        int matched = 0;
-
-        for (int eq = 0; eq < n; eq++)
-        {
-            var visited = new bool[n];
-            if (TryMatch(eq, eqVars, matchVarToEq, visited))
-                matched++;
-        }
-
-        if (matched < n)
-        {
-            // Structurally singular subset - attempt full coupled block fallback before reporting
-            var fallback = SolveCoupledBlock(0, equations, unknowns, collectVars);
-            report.Blocks.Add(fallback);
-            report.Converged = fallback.Converged && VerifyResiduals(equations, report);
-            if (!report.Converged)
-                report.DiagnosticsMessage = $"Structurally singular equation system ({matched}/{n} matched). Check redundant or missing equations.";
-            report.ElapsedMs = sw.Elapsed.TotalMilliseconds;
-            return report;
-        }
-
-        for (int v = 0; v < n; v++) matchEqToVar[matchVarToEq[v]] = v;
+        int[] matchVarToEq = structure.EquationOf;
 
         // 2. Tarjan's Strongly Connected Components (SCC) on directed dependency graph
         // Edge u -> w means equation matched to variable u depends on variable w (u needs w solved first)
@@ -165,7 +167,8 @@ public sealed partial class TarjanBlockSolver
             adj[u] = eqVars[eq].Where(w => w != u).ToList();
         }
 
-        var sccs = RunTarjanScc(n, adj);
+        var sccs = EquationStructure.Groups(adj);
+        if (_settings.HasSources) SolveSourcesFirst(sccs, adj, unknowns, unknownIndex);
         // Tarjan emits SCCs in reverse topological order of outgoing edges ->
         // Since u -> w means "u depends on w", w's SCC is emitted BEFORE u's SCC!
         // That means `sccs` is ALREADY in exact bottom-up solve order!
@@ -188,6 +191,8 @@ public sealed partial class TarjanBlockSolver
                 .Distinct()
                 .OrderBy(dep => dep)
                 .ToList();
+
+            if (_settings.HasSources) TakeFromSources(blockVars, name => unknownIndex.TryGetValue(name, out int i) && varToBlock[i] >= bIdx);
 
             BlockDiagnostic diag;
             if (blockEqs.Count == 1)
@@ -216,76 +221,19 @@ public sealed partial class TarjanBlockSolver
 
             diag = diag with { DependsOnBlocks = depBlocks };
             report.Blocks.Add(diag);
-            if (!diag.Converged) allOk = false;
+            if (!diag.Converged)
+            {
+                if (allOk) report.DiagnosticsMessage = Explain(blockEqs, blockVars, collectVars);
+                allOk = false;
+            }
+            else if (allOk && _settings.LooksForFreeVariables && Undetermined(blockEqs, blockVars, collectVars) is { Count: > 0 } free)
+                report.Remarks.Add($"{string.Join(", ", free.Take(12))} can have other values as well: some of the equations on lines {string.Join(", ", blockEqs.Select(e => e.Line).Where(l => l > 0).Distinct().OrderBy(l => l).Take(12))} say the same thing twice. One of many solutions is shown.");
         }
 
         bool resOk = VerifyResiduals(equations, report);
         report.Converged = allOk && resOk;
         report.ElapsedMs = sw.Elapsed.TotalMilliseconds;
         return report;
-    }
-
-    private static bool TryMatch(int eq, List<int>[] eqVars, int[] matchVarToEq, bool[] visited)
-    {
-        foreach (int v in eqVars[eq])
-        {
-            if (visited[v]) continue;
-            visited[v] = true;
-            if (matchVarToEq[v] == -1 || TryMatch(matchVarToEq[v], eqVars, matchVarToEq, visited))
-            {
-                matchVarToEq[v] = eq;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static List<List<int>> RunTarjanScc(int n, List<int>[] adj)
-    {
-        int index = 0;
-        int[] indices = Enumerable.Repeat(-1, n).ToArray();
-        int[] lowlink = new int[n];
-        bool[] onStack = new bool[n];
-        var stack = new Stack<int>();
-        var result = new List<List<int>>();
-
-        void StrongConnect(int v)
-        {
-            indices[v] = lowlink[v] = index++;
-            stack.Push(v);
-            onStack[v] = true;
-
-            foreach (int w in adj[v])
-            {
-                if (indices[w] == -1)
-                {
-                    StrongConnect(w);
-                    lowlink[v] = Math.Min(lowlink[v], lowlink[w]);
-                }
-                else if (onStack[w])
-                {
-                    lowlink[v] = Math.Min(lowlink[v], indices[w]);
-                }
-            }
-
-            if (lowlink[v] == indices[v])
-            {
-                var comp = new List<int>();
-                while (true)
-                {
-                    int w = stack.Pop();
-                    onStack[w] = false;
-                    comp.Add(w);
-                    if (w == v) break;
-                }
-                result.Add(comp);
-            }
-        }
-
-        for (int v = 0; v < n; v++)
-            if (indices[v] == -1) StrongConnect(v);
-
-        return result;
     }
 
     private BlockDiagnostic SolveScalarBlock(
@@ -1230,6 +1178,65 @@ public sealed partial class TarjanBlockSolver
     {
         for (int j = 0; j < vars.Count; j++)
             _store.SetSolvedVariable(vars[j], x[j]);
+    }
+
+    /// <summary>
+    /// Puts the blocks of variables that give another variable its guess or limits before the block of that variable. A source that itself
+    /// depends on that variable stays where it is; the number in the Variable Info then counts.
+    /// </summary>
+    private void SolveSourcesFirst(List<List<int>> blocks, List<int>[] adj, IReadOnlyList<string> unknowns, Dictionary<string, int> unknownIndex)
+    {
+        int[] blockOf = new int[adj.Length];
+        for (int b = 0; b < blocks.Count; b++) foreach (int v in blocks[b]) blockOf[v] = b;
+        var needs = blocks.Select((vars, b) => vars.SelectMany(v => adj[v]).Select(v => blockOf[v]).Where(o => o != b).ToHashSet()).ToArray();
+        bool Reaches(int from, int to)
+        {
+            var seen = new HashSet<int> { from };
+            var open = new Stack<int>(seen);
+            while (open.TryPop(out int b))
+            {
+                if (b == to) return true;
+                foreach (int next in needs[b]) if (seen.Add(next)) open.Push(next);
+            }
+            return false;
+        }
+        bool moved = false;
+        for (int v = 0; v < unknowns.Count; v++)
+            foreach (string source in _settings.AllVariableSettings.TryGetValue(unknowns[v], out var info) ? info.Sources : Enumerable.Empty<string>())
+                if (unknownIndex.TryGetValue(source, out int s) && !Reaches(blockOf[s], blockOf[v])) moved |= needs[blockOf[v]].Add(blockOf[s]);
+        if (!moved) return;
+
+        var ordered = new List<List<int>>();
+        var entered = new bool[blocks.Count];
+        var path = new Stack<(int Block, bool Leave)>(Enumerable.Range(0, blocks.Count).Reverse().Select(b => (b, false)));
+        while (path.TryPop(out var step))
+        {
+            if (step.Leave) { ordered.Add(blocks[step.Block]); continue; }
+            if (entered[step.Block]) continue;
+            entered[step.Block] = true;
+            path.Push((step.Block, true));
+            foreach (int need in needs[step.Block]) if (!entered[need]) path.Push((need, false));
+        }
+        blocks.Clear();
+        blocks.AddRange(ordered);
+    }
+
+    private void TakeFromSources(IReadOnlyList<string> variables, Func<string, bool> isUnsolved)
+    {
+        foreach (string name in variables)
+        {
+            if (!_settings.AllVariableSettings.TryGetValue(name, out var info)) continue;
+            double? Value(string? source)
+            {
+                if (source == null || VariableSettings.VariablesOf(source).Any(n => isUnsolved(n) || !_store.HasVariable(n) || !double.IsFinite(_store.GetVariable(n)))) return null;
+                if (VariableSettings.NameIn(source) is { } variable) return _store.GetVariable(variable);
+                try { return Formula.Of(source) is { } formula && _evaluator.Evaluate(formula.Expression) is var v && double.IsFinite(v) ? v : null; }
+                catch (Exception caught) when (caught is not OperationCanceledException) { return null; } // the number counts, as for a variable without a value
+            }
+            if (Value(info.GuessFrom) is { } guess) (info.GuessValue, info.HasGuessValue) = (guess, true);
+            if (Value(info.LowerFrom) is { } lower) (info.LowerBound, info.HasLowerBound) = (lower, true);
+            if (Value(info.UpperFrom) is { } upper) (info.UpperBound, info.HasUpperBound) = (upper, true);
+        }
     }
 
     private double GetInitialGuess(string varName)

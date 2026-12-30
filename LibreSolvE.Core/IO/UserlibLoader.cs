@@ -21,7 +21,7 @@ namespace LibreSolvE.Core.IO;
 public static partial class UserlibLoader
 {
     /// <summary>How to make EES's libraries available; the end of a sentence in error messages.</summary>
-    public const string Hint = "point LSE_USERLIB_DIR at the folder with the .LIB or .DLL file, or put it in a Userlib folder next to the model.";
+    public const string Hint = "choose the folder with the .LIB or .DLL file with File > Load Library, name it with --library or LSE_USERLIB_DIR, or put the file in a Userlib folder next to the model.";
 
     [GeneratedRegex(@"^[ \t]*(FUNCTION|PROCEDURE|SUBPROGRAM|MODULE)\s*([A-Z][A-Z0-9_$]*)\s*\(", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex DefinitionRegexPattern();
@@ -42,9 +42,105 @@ public static partial class UserlibLoader
     private static readonly ConcurrentDictionary<string, (DateTime Stamp, Library? Library)> Libraries = new();
     private static readonly ConcurrentDictionary<string, (DateTime Stamp, LookupTable Table)> Tables = new();
 
+    /// <summary>The folders in the user's Preferences.</summary>
+    public static IReadOnlyList<string> PreferredFolders { get; set; } = Array.Empty<string>();
+
+    /// <summary>Files that the user switched off in the Library Manager.</summary>
+    public static IReadOnlyCollection<string> SkippedFiles { get; set; } = Array.Empty<string>();
+
+    private static readonly List<string> LoadedFolders = new();
+
+    /// <summary>The files in all library folders that are of use, without those that are switched off.</summary>
+    internal static IEnumerable<string> Files(string? modelFolder) => GetSearchDirectories(modelFolder).SelectMany(FilesIn).Distinct();
+
+    /// <summary>Everything the Library Manager lists: each file, what it defines, and whether models use it.</summary>
+    public static IReadOnlyList<(string Path, string Defines, bool Used)> AllFiles(string? modelFolder)
+    {
+        var skipped = SkippedFiles.ToHashSet();
+        var found = new List<(string, string, bool)>();
+        foreach (string path in GetSearchDirectories(modelFolder).SelectMany(EveryFileIn).Distinct())
+        {
+            string kind = Path.GetExtension(path).ToLowerInvariant();
+            string? defines = kind switch
+            {
+                ".lib" or ".lse" => ReadLibrary(path, LseEngine.ParseToAst) is { } library ? string.Join(", ", library.Public.Order(StringComparer.OrdinalIgnoreCase)) : null,
+                ".lkt" or ".csv" => "Lookup table",
+                ".mhe" or ".idg" => "Fluid data",
+                ".txb" => "Textbook menu",
+                _ => ExternalRoutine.IsLibrary(path) ? "Compiled routines" : null
+            };
+            if (defines != null) found.Add((path, defines, !skipped.Contains(path)));
+        }
+        return found;
+    }
+
+    /// <summary>What the libraries define, for the help: how it is called, the comment at its beginning, and the help file that came with the library.</summary>
+    public static IReadOnlyList<(string Name, string File, string Usage, string Comment, string? Help)> Definitions(string? modelFolder)
+    {
+        var all = new List<(string, string, string, string, string?)>();
+        foreach (string path in Files(modelFolder))
+        {
+            string? help = null;
+            string? HelpFile() => help ??= new[] { ".chm", ".htm", ".html", ".pdf", ".hlp" }.SelectMany(e => new[] { e, e.ToUpperInvariant() }).Select(e => Path.ChangeExtension(path, e)).FirstOrDefault(File.Exists);
+            if (Path.GetExtension(path).ToLowerInvariant() is ".lib" or ".lse")
+            {
+                if (ReadLibrary(path, LseEngine.ParseToAst) is not { } library) continue;
+                foreach (Match m in DefinitionRegex.Matches(library.Source))
+                {
+                    string name = m.Groups[2].Value;
+                    if (!library.Public.Contains(name)) continue;
+                    int close = library.Source.IndexOf(')', m.Index);
+                    if (close < 0) continue;
+                    string call = Regex.Replace(library.Source[m.Groups[2].Index..(close + 1)], @"\s+", " ");
+                    string kind = m.Groups[1].Value.ToUpperInvariant();
+                    // The comments right after the heading say what it is for.
+                    string rest = library.Source[(close + 1)..Math.Min(library.Source.Length, close + 3000)];
+                    var comments = Regex.Match(rest, @"\A\s*(?:(?<c>\{[^{}]*\}|""[^""]*"")\s*)+").Groups["c"].Captures.Select(c => c.Value.Trim('{', '}', '"', '!', ' ', '\r', '\n', '\t'));
+                    all.Add((name, path, kind == "FUNCTION" ? call : $"CALL {call}", string.Join("\n", comments), HelpFile()));
+                }
+            }
+            else if (ExternalRoutine.IsLibrary(path))
+                foreach (var routine in ExternalRoutine.In(path)) all.Add((routine.Name, path, "", "", HelpFile()));
+        }
+        return all;
+    }
+
+    /// <summary>All files in a folder and below. One that has gone, such as that of a memory stick, or that may not be read has none.</summary>
+    private static IReadOnlyList<string> FilesIn(string folder)
+    {
+        var files = EveryFileIn(folder);
+        if (SkippedFiles.Count == 0) return files;
+        var skipped = SkippedFiles.ToHashSet();
+        return files.Where(f => !skipped.Contains(f)).ToList();
+    }
+
+    private static IReadOnlyList<string> EveryFileIn(string folder)
+    {
+        try { return Directory.EnumerateFiles(folder, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 }).ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<string>(); }
+    }
+
+    /// <summary>EES's Load Library: every model can use the libraries, tables and DLLs in the folder until the app ends.</summary>
+    /// <returns>The names that the libraries define, and how many other files there are for models.</returns>
+    /// <exception cref="InvalidDataException">There is nothing for EES in the folder.</exception>
+    public static (IReadOnlyList<string> Names, int Others) LoadFolder(string folder)
+    {
+        folder = Path.GetFullPath(folder);
+        if (!Directory.Exists(folder)) throw new InvalidDataException($"There is no folder {folder}.");
+        var files = FilesIn(folder);
+        var names = files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse").Select(f => ReadLibrary(f, LseEngine.ParseToAst)).OfType<Library>().SelectMany(l => l.Public).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
+        int others = files.Count(f => ExternalRoutine.IsLibrary(f) || Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".mhe" or ".idg");
+        if (names.Count + others == 0) throw new InvalidDataException($"There are no libraries (.lib, .lkt, .dll, .dlf, .dlp, .fdl) in {folder}.");
+        lock (LoadedFolders) if (!LoadedFolders.Contains(folder)) LoadedFolders.Insert(0, folder);
+        return (names, others);
+    }
+
     public static IReadOnlyList<string> GetSearchDirectories(string? modelFolder)
     {
-        var folders = (Environment.GetEnvironmentVariable("LSE_USERLIB_DIR") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        List<string> folders;
+        lock (LoadedFolders) folders = LoadedFolders.ToList();
+        folders.AddRange((Environment.GetEnvironmentVariable("LSE_USERLIB_DIR") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        folders.AddRange(PreferredFolders);
         if (!string.IsNullOrWhiteSpace(modelFolder)) folders.Add(Path.Combine(modelFolder, "Userlib"));
         folders.Add(Path.Combine(AppContext.BaseDirectory, "Userlib"));
         return folders.Where(Directory.Exists).Select(Path.GetFullPath).Distinct().ToList();
@@ -59,13 +155,19 @@ public static partial class UserlibLoader
         var included = inclusions[true].SelectMany(ExternalRoutine.In).ToList();
         if (folders.Count == 0 && !inclusions.Any()) return;
         var files = inclusions[false].Select(f => Path.GetDirectoryName(f)!).Distinct().SelectMany(Directory.EnumerateFiles).Where(f => Path.GetExtension(f).ToLowerInvariant() is not (".lib" or ".lse"))
-            .Concat(folders.SelectMany(f => Directory.EnumerateFiles(f, "*", SearchOption.AllDirectories))).Distinct().ToList();
+            .Concat(folders.SelectMany(FilesIn)).Distinct().ToList();
 
         Properties.UserFluids.Load(files);
         var lookups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lkt" or ".csv")) lookups.TryAdd(Path.GetFileNameWithoutExtension(f), f);
         if (lookups.Count > 0)
-            tables.Fallback = name => lookups.TryGetValue(Path.GetFileNameWithoutExtension(name.Replace('\\', '/')), out string? path) ? ReadTable(path) : null;
+        {
+            // EES also writes a salt with its percentages: 'Salt (45% NaNO3, 55% KNO3)' is the file Salt(45NaNO3_55KNO3).lkt.
+            static string Plain(string name) => name.Replace(" ", "").Replace("%", "").Replace(',', '_');
+            var plain = new Lazy<Dictionary<string, string>>(() => lookups.DistinctBy(f => Plain(f.Key), StringComparer.OrdinalIgnoreCase).ToDictionary(f => Plain(f.Key), f => f.Value, StringComparer.OrdinalIgnoreCase));
+            tables.Fallback = name => lookups.TryGetValue(Path.GetFileNameWithoutExtension(name.Replace('\\', '/')), out string? path)
+                || name.Contains('(') && plain.Value.TryGetValue(Plain(name), out path) ? ReadTable(path) : null;
+        }
 
         var definedIn = new Dictionary<string, Library>(StringComparer.OrdinalIgnoreCase);
         foreach (string f in files.Where(f => Path.GetExtension(f).ToLowerInvariant() is ".lib" or ".lse"))

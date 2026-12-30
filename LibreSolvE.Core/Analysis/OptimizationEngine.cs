@@ -25,6 +25,7 @@ public enum OptimizationAlgorithm
     Genetic
 }
 
+/// <param name="MaxCalls">After so many solutions of the model the search ends with the best one; 0 for no limit.</param>
 public sealed record OptimizationSpec(
     string ObjectiveVariable,
     IReadOnlyList<(string Variable, double Lower, double Upper)> Bounds,
@@ -34,7 +35,9 @@ public sealed record OptimizationSpec(
     int MaxEvaluations = 400,
     int GeneticPopulation = 24,
     int GeneticGenerations = 20,
-    double GeneticMutationRate = 0.15);
+    double GeneticMutationRate = 0.15,
+    double SensitivityPercent = 0,
+    int MaxCalls = 0);
 
 public static class OptimizationEngine
 {
@@ -60,6 +63,7 @@ public static class OptimizationEngine
 
         double EvalNormalizedOrReal(double[] point, bool trackBest = true)
         {
+            if (spec.MaxCalls > 0 && evals >= spec.MaxCalls) return 1e30;
             evals++;
             var ov = new Dictionary<string, double>(baseOptions?.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
             double penalty = 0.0;
@@ -178,6 +182,21 @@ public static class OptimizationEngine
             var best = new Dictionary<string, double>(baseOptions?.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
             foreach (var (name, value) in res.OptimalDecisionVariables) best[name] = value;
             res.Solution = LseEngine.RunPrepared(prepared, best);
+            // EES's sensitivity analysis: each variable by itself to both sides, by a part of its range.
+            if (spec.SensitivityPercent > 0)
+                foreach (var (name, lower, upper) in spec.Bounds)
+                {
+                    double at = res.OptimalDecisionVariables[name], step = (upper - lower) * spec.SensitivityPercent / 100;
+                    (double, double?) Beside(double x)
+                    {
+                        x = Math.Clamp(x, lower, upper);
+                        var solved = LseEngine.RunPrepared(prepared, new Dictionary<string, double>(best, StringComparer.OrdinalIgnoreCase) { [name] = x });
+                        return (x, solved is { Succeeded: true, Store: { } store } && double.IsFinite(store.GetVariable(spec.ObjectiveVariable)) ? store.GetVariable(spec.ObjectiveVariable) : null);
+                    }
+                    var (low, atLow) = Beside(at - step);
+                    var (high, atHigh) = Beside(at + step);
+                    res.Sensitivity.Add(new(name, low, atLow, at, high, atHigh));
+                }
         }
         return res;
     }

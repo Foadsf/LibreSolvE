@@ -35,6 +35,15 @@ public class ScottPlotViewModel : ViewModelBase
     /// <summary>A plot that is drawn as EES draws it, in place of <see cref="Plot"/>.</summary>
     public LibreSolvE.Core.Plotting.PlotData? Drawing { get; init; }
     public bool IsInteractive => Drawing == null;
+    /// <summary>Which plot window of the model it is, from 0; -1 for one that is drawn from the solution by itself.</summary>
+    public int Window { get; init; } = -1;
+    public bool IsWindow => Window >= 0;
+    /// <summary>The same plot in the session while its texts and drawings are edited.</summary>
+    public LibreSolvE.Core.Session.SessionPlot? Edited { get; init; }
+    public bool IsEdited => Edited != null;
+    public Action? ItemsChanged { get; init; }
+    /// <summary>The name on its tab in EES.</summary>
+    public string Name { get; init; } = "";
 
     private string _title = "Plot";
     public string Title { get => _title; set => SetProperty(ref _title, value); }
@@ -42,8 +51,15 @@ public class ScottPlotViewModel : ViewModelBase
 
 public sealed record ExampleItem(string Name, string Category, string? FilePath, string? EmbeddedCode);
 
-public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables, string FlowMeta = "");
-public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation);
+public sealed record BlockRowItem(int Index, int Size, string Method, int Iterations, string MaxResidual, string Variables, string FlowMeta = "")
+{
+    public string Steps => Iterations == 1 ? "1 step" : $"{Iterations} steps";
+}
+public sealed record ResidualRowItem(int Line, string BlockLabel, string Residual, string RelResidual, string Equation, bool Holds = true, string Units = "")
+{
+    public bool UnitsWrong => Units == "?";
+    public bool Fails => !Holds;
+}
 public sealed record UnitIssueRowItem(int Line, string Message, string Equation);
 public sealed record FunctionRefItem(string Name, string Category, string Signature);
 
@@ -74,15 +90,49 @@ public sealed class VariableInfoRowItem : ViewModelBase
 {
     public string Name { get; set; } = "";
     private string _guessText = "1";
-    public string GuessText { get => _guessText; set => SetProperty(ref _guessText, value); }
+    public string GuessText { get => _guessText; set { if (SetProperty(ref _guessText, value)) OnPropertyChanged(nameof(GuessShown)); } }
+    public bool GuessIsTold => _directive?.Guess != null;
+    public string GuessShown { get => _directive?.Guess ?? _guessText; set { if (!GuessIsTold) GuessText = value; } }
     /// <summary>The guess first shown; the solver gets a guess only when it was changed or came from the file.</summary>
     public string InitialGuessText { get; init; } = "";
     private string _lowerText = "-inf";
-    public string LowerText { get => _lowerText; set => SetProperty(ref _lowerText, value); }
+    public string LowerText { get => _lowerText; set { if (SetProperty(ref _lowerText, value)) OnPropertyChanged(nameof(LowerShown)); } }
+    public bool LowerIsTold => _directive?.Lower != null;
+    public string LowerShown { get => _directive?.Lower ?? _lowerText; set { if (!LowerIsTold) LowerText = value; } }
     private string _upperText = "+inf";
-    public string UpperText { get => _upperText; set => SetProperty(ref _upperText, value); }
+    public string UpperText { get => _upperText; set { if (SetProperty(ref _upperText, value)) OnPropertyChanged(nameof(UpperShown)); } }
+    public bool UpperIsTold => _directive?.Upper != null;
+    public string UpperShown { get => _directive?.Upper ?? _upperText; set { if (!UpperIsTold) UpperText = value; } }
     private string _units = "";
     public string Units { get => _units; set => SetProperty(ref _units, value); }
+    public bool UnitsAreTold => _directive?.Units != null;
+    private string _display = "";
+    /// <summary>The format of the value: F2, E3, A5, or nothing for the automatic one.</summary>
+    public string Display { get => _display; set { if (SetProperty(ref _display, value ?? "")) { OnPropertyChanged(nameof(DisplayShown)); DisplayChanged?.Invoke(); } } }
+    public bool DisplayIsTold => _directive?.Display != null;
+    public string DisplayShown { get => _directive?.Display ?? _display; set { if (!DisplayIsTold) Display = value; } }
+    /// <summary>After the format or what makes a key variable of it was changed.</summary>
+    public Action? DisplayChanged { get; set; }
+    private int _keyOrder;
+    /// <summary>The place among the key variables, from 1; 0 for other variables.</summary>
+    public int KeyOrder { get => _keyOrder; set { if (SetProperty(ref _keyOrder, value)) DisplayChanged?.Invoke(); } }
+    private string _keyComment = "";
+    public string KeyComment { get => _keyComment; set { if (SetProperty(ref _keyComment, value)) DisplayChanged?.Invoke(); } }
+    public bool KeyIsTold => _directive?.Key != null;
+
+    private LibreSolvE.Core.Evaluation.VariableDirective? _directive;
+    /// <summary>What $VarInfo lines in the equations say about the variable. That counts, and is changed there; what was entered here stays for when the line is gone.</summary>
+    public LibreSolvE.Core.Evaluation.VariableDirective? Directive
+    {
+        get => _directive;
+        set
+        {
+            if (_directive == value) return;
+            _directive = value;
+            foreach (string name in new[] { nameof(Hint), nameof(GuessIsTold), nameof(LowerIsTold), nameof(UpperIsTold), nameof(DisplayIsTold), nameof(DisplayShown), nameof(UnitsAreTold), nameof(GuessShown), nameof(LowerShown), nameof(UpperShown) }) OnPropertyChanged(name);
+        }
+    }
+    public string? Hint => _directive == null ? null : "A $VarInfo line in the equations sets " + string.Join(", ", new[] { GuessIsTold ? "the guess" : null, LowerIsTold ? "the lower limit" : null, UpperIsTold ? "the upper limit" : null, UnitsAreTold ? "the units" : null }.OfType<string>().DefaultIfEmpty("the display")) + ".";
     private string _valueFormatted = "";
     public string ValueFormatted { get => _valueFormatted; set => SetProperty(ref _valueFormatted, value); }
 }
@@ -95,7 +145,34 @@ public partial class MainWindowViewModel : ViewModelBase
     private LseExecutionResult? _lastResult;
 
     private string _statusText = "Ready";
-    public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+    public string StatusText { get => _statusText; set { SetProperty(ref _statusText, value); Say(); } }
+
+    /// <summary>What was done last, such as "Saved: a.ees". The status bar shows it beside the result of solving, in place of the list of keys, for a while.</summary>
+    public string Said { get; private set; } = "";
+    public bool HasSaid => Said.Length > 0;
+    private Avalonia.Threading.DispatcherTimer? _forget;
+
+    private void Say()
+    {
+        string said = StatusText ?? "", result = KpiSummary ?? "";
+        if (said == result || said == "Ready") said = "";
+        else if (result.Length > 0 && said.StartsWith(result + " · ", StringComparison.Ordinal)) said = said[(result.Length + 3)..];
+        if (said.Length > 0)
+        {
+            _forget ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromSeconds(20), Avalonia.Threading.DispatcherPriority.Background, (_, _) => { _forget!.Stop(); Show(""); });
+            _forget.Stop();
+            _forget.Start();
+        }
+        Show(said);
+
+        void Show(string text)
+        {
+            if (Said == text) return;
+            Said = text;
+            OnPropertyChanged(nameof(Said));
+            OnPropertyChanged(nameof(HasSaid));
+        }
+    }
 
     private string _windowTitle = "LibreSolvE Studio";
     public string WindowTitle { get => _windowTitle; set => SetProperty(ref _windowTitle, value); }
@@ -186,11 +263,9 @@ public partial class MainWindowViewModel : ViewModelBase
     }
     public string SolveButtonLabel => IsSolving ? "■ Stop" : "▶ Solve";
 
-    private bool _isSidebarVisible = true;
+    private bool _isSidebarVisible;
     public bool IsSidebarVisible { get => _isSidebarVisible; set => SetProperty(ref _isSidebarVisible, value); }
 
-    private int _selectedTabIndex;
-    public int SelectedTabIndex { get => _selectedTabIndex; set => SetProperty(ref _selectedTabIndex, value); }
 
     public string PlotsTabHeader => PlotViewModels.Count > 0 ? $"Plots ({PlotViewModels.Count})" : "Plots";
 
@@ -234,46 +309,15 @@ public partial class MainWindowViewModel : ViewModelBase
         get => _selectedLookupTableName;
         set { if (SetProperty(ref _selectedLookupTableName, value)) RefreshLookupTableText(); }
     }
-    private string _lookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+    private string _lookupTableText = "This model has no Lookup table. New Lookup Table and Open Lookup Table in the Tables menu make one.";
     public string LookupTableText { get => _lookupTableText; set => SetProperty(ref _lookupTableText, value); }
 
-    // Clean segmented sub-views (eliminates tab bloat while covering all EES windows)
-    private bool _showSolutionTable = true;
-    public bool ShowSolutionTable { get => _showSolutionTable; set => SetProperty(ref _showSolutionTable, value); }
-    private bool _showVariableInfo;
-    public bool ShowVariableInfo { get => _showVariableInfo; set => SetProperty(ref _showVariableInfo, value); }
-    private bool _showArraysTable;
-    public bool ShowArraysTable { get => _showArraysTable; set => SetProperty(ref _showArraysTable, value); }
-    private bool _showLiveSliders;
-    public bool ShowLiveSliders { get => _showLiveSliders; set => SetProperty(ref _showLiveSliders, value); }
-    private bool _showLookupAnalyze;
-    public bool ShowLookupAnalyze { get => _showLookupAnalyze; set => SetProperty(ref _showLookupAnalyze, value); }
 
     private string _arraysTableText = "Solve a model containing array variables to fill the Arrays window.";
     public string ArraysTableText { get => _arraysTableText; set => SetProperty(ref _arraysTableText, value); }
 
-    private bool _showFormattedMath = true;
-    public bool ShowFormattedMath { get => _showFormattedMath; set => SetProperty(ref _showFormattedMath, value); }
-    private bool _showBlocksMath;
-    public bool ShowBlocksMath { get => _showBlocksMath; set => SetProperty(ref _showBlocksMath, value); }
-    private bool _showIntegralMath;
-    public bool ShowIntegralMath { get => _showIntegralMath; set => SetProperty(ref _showIntegralMath, value); }
-    private bool _showCalculatorMath;
-    public bool ShowCalculatorMath { get => _showCalculatorMath; set => SetProperty(ref _showCalculatorMath, value); }
 
-    private bool _showSweepAnalyze = true;
-    public bool ShowSweepAnalyze { get => _showSweepAnalyze; set => SetProperty(ref _showSweepAnalyze, value); }
-    private bool _showOptAnalyze;
-    public bool ShowOptAnalyze { get => _showOptAnalyze; set => SetProperty(ref _showOptAnalyze, value); }
-    private bool _showCurveFitAnalyze;
-    public bool ShowCurveFitAnalyze { get => _showCurveFitAnalyze; set => SetProperty(ref _showCurveFitAnalyze, value); }
-    private bool _showUncAnalyze;
-    public bool ShowUncAnalyze { get => _showUncAnalyze; set => SetProperty(ref _showUncAnalyze, value); }
 
-    private bool _showThermoFluid = true;
-    public bool ShowThermoFluid { get => _showThermoFluid; set => SetProperty(ref _showThermoFluid, value); }
-    private bool _showThermoPi;
-    public bool ShowThermoPi { get => _showThermoPi; set => SetProperty(ref _showThermoPi, value); }
 
     private string _piSummaryText = "";
     public string PiSummaryText
@@ -297,17 +341,9 @@ public partial class MainWindowViewModel : ViewModelBase
     private string _unitSystemSummary = "SI mass C kPa kJ Rad";
     public string UnitSystemSummary { get => _unitSystemSummary; set => SetProperty(ref _unitSystemSummary, value); }
 
-    private string _remarksText = "";
-    /// <summary>Values that did not come from the equations, and notes on the property data.</summary>
-    public string RemarksText { get => _remarksText; set { if (SetProperty(ref _remarksText, value)) OnPropertyChanged(nameof(HasRemarks)); } }
-    public bool HasRemarks => _remarksText.Length > 0;
-
     private string _errorBanner = "";
-    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value ?? ""); OnPropertyChanged(nameof(HasErrorBanner)); } }
+    public string ErrorBanner { get => _errorBanner; set { SetProperty(ref _errorBanner, value ?? ""); OnPropertyChanged(nameof(HasErrorBanner)); ErrorLine = LineIn(_errorBanner); } }
     public bool HasErrorBanner => !string.IsNullOrWhiteSpace(_errorBanner);
-
-    private string _formattedEquationsText = "";
-    public string FormattedEquationsText { get => _formattedEquationsText; set => SetProperty(ref _formattedEquationsText, value); }
 
     private string _parametricSummaryText = "Configure a variable range above and click 'Run Sweep'\nto populate the Parametric Table and Plot.";
     public string ParametricSummaryText { get => _parametricSummaryText; set => SetProperty(ref _parametricSummaryText, value); }
@@ -383,7 +419,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // Interactive Calculator Scratchpad (TCalculator parity)
     private string _calcExpression = "Enthalpy(Water, T=500, P=8000)";
     public string CalcExpression { get => _calcExpression; set => SetProperty(ref _calcExpression, value); }
-    private string _calcOutput = "Evaluate any EES expression against the current solved variables (e.g. w_net / q_in, SIN(pi/6), Enthalpy(Water, T=500, P=8000)).";
+    private string _calcOutput = "Any expression with the variables of the solution, for example\n\n   w_net / q_in\n   sin(pi/6)\n   Enthalpy(Water, T=500, P=8000)";
     public string CalcOutput { get => _calcOutput; set => SetProperty(ref _calcOutput, value); }
 
     // Function & Constant Reference Browser (TFuncInfoDlg / TConstantDlg parity)
@@ -418,6 +454,9 @@ public partial class MainWindowViewModel : ViewModelBase
     public string OptLower { get => _optLower; set => SetProperty(ref _optLower, value); }
     private string _optUpper = "";
     public string OptUpper { get => _optUpper; set => SetProperty(ref _optUpper, value); }
+    private string _optSensitivity = "";
+    /// <summary>By which part of its range, in percent, each variable is moved from the optimum; empty for no sensitivity analysis.</summary>
+    public string OptSensitivity { get => _optSensitivity; set => SetProperty(ref _optSensitivity, value ?? ""); }
     private bool _optMaximize = true;
     public bool OptMaximize { get => _optMaximize; set => SetProperty(ref _optMaximize, value); }
 
@@ -556,7 +595,6 @@ public partial class MainWindowViewModel : ViewModelBase
     public ICommand PlotLookupTableCommand { get; }
     public ICommand CopyArraysCsvCommand { get; }
     public ICommand ToggleShortcutsCommand { get; }
-    public ICommand ToggleCommentCommand { get; }
     public ICommand ToggleFuncInfoCommand { get; }
     public ICommand PasteFuncInfoCommand { get; }
     public ICommand CheckEquationsCommand { get; }
@@ -569,10 +607,11 @@ public partial class MainWindowViewModel : ViewModelBase
     public MainWindowViewModel()
     {
         NewCommand = new AsyncRelayCommand(NewFileAsync);
-        OpenCommand = new AsyncRelayCommand(OpenFileAsync);
+        WatchVariableInfo();
+        OpenCommand = new AsyncRelayCommand(() => ShowFailure(OpenFileAsync));
         SaveCommand = new AsyncRelayCommand(SaveFileAsync);
-        SaveAsCommand = new AsyncRelayCommand(SaveFileAsAsync);
-        ImportRisCommand = new AsyncRelayCommand(ImportRisAsync);
+        SaveAsCommand = new AsyncRelayCommand(() => SaveFileAsAsync());
+        ImportRisCommand = new AsyncRelayCommand(() => ShowFailure(ImportRisAsync));
         RunCommand = new RelayCommand(RunFile);
         SolveOrStopCommand = new RelayCommand(() => { if (IsSolving) Stop(); else RunFile(); });
         StopCommand = new RelayCommand(Stop);
@@ -588,11 +627,11 @@ public partial class MainWindowViewModel : ViewModelBase
         RunOptimizeCommand = new RelayCommand(RunOptimize);
         RunUncertaintyCommand = new RelayCommand(RunUncertainty);
         CopySolutionCsvCommand = new AsyncRelayCommand(CopySolutionCsvAsync);
-        ExportHtmlReportCommand = new AsyncRelayCommand(ExportHtmlReportAsync);
+        ExportHtmlReportCommand = new AsyncRelayCommand(() => ShowFailure(ExportHtmlReportAsync));
         ExportLatexReportCommand = new AsyncRelayCommand(ExportLatexReportAsync);
         ToggleUnitConverterCommand = new RelayCommand(() => { ShowUnitConverter = !ShowUnitConverter; UpdateUnitConversionPreview(); });
         PasteUnitConvCommand = new RelayCommand(() => { InsertSnippet(ConvFormulaPreview); ShowUnitConverter = false; StatusText = $"Inserted: {ConvFormulaPreview}"; });
-        ToggleContourSetupCommand = new RelayCommand(() => { SelectedTabIndex = 1; ShowContourSetup = !ShowContourSetup; });
+        ToggleContourSetupCommand = new RelayCommand(() => { Show("Plots"); ShowContourSetup = !ShowContourSetup; });
         RunContourPlotCommand = new RelayCommand(RunContourPlot);
         LookupFluidCommand = new RelayCommand(RunFluidLookup);
         PlotFluidDomeCommand = new RelayCommand<string>(RunPlotFluidDome);
@@ -604,57 +643,61 @@ public partial class MainWindowViewModel : ViewModelBase
         ApplyUnitConfigCommand = new RelayCommand(ApplyUnitConfigAndSolve);
         RunCurveFitCommand = new RelayCommand(RunCurveFit);
         EvaluateCalculatorCommand = new RelayCommand(EvaluateCalculator);
-        ShowSolutionWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = true; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = false; });
-        ShowVariableInfoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = true; ShowArraysTable = false; ShowLiveSliders = false; });
-        ShowArraysWindowCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = true; ShowLiveSliders = false; });
-        ShowLiveSlidersCommand = new RelayCommand(() => { SelectedTabIndex = 0; ShowSolutionTable = false; ShowVariableInfo = false; ShowArraysTable = false; ShowLiveSliders = true; });
-        ShowPlotsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 1; });
-        ShowFormattedWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = true; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = false; });
-        ShowBlocksResidualsWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = true; ShowIntegralMath = false; ShowCalculatorMath = false; });
-        ShowIntegralWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = true; ShowCalculatorMath = false; });
-        ShowCalculatorWindowCommand = new RelayCommand(() => { SelectedTabIndex = 2; ShowFormattedMath = false; ShowBlocksMath = false; ShowIntegralMath = false; ShowCalculatorMath = true; });
-        ShowParametricWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = true; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowOptimizeWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = true; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowCurveFitWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = true; ShowUncAnalyze = false; ShowLookupAnalyze = false; });
-        ShowUncertaintyWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = true; ShowLookupAnalyze = false; });
-        ShowLookupWindowCommand = new RelayCommand(() => { SelectedTabIndex = 3; ShowSweepAnalyze = false; ShowOptAnalyze = false; ShowCurveFitAnalyze = false; ShowUncAnalyze = false; ShowLookupAnalyze = true; });
-        ShowThermoWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = true; ShowThermoPi = false; });
-        ShowPiWindowCommand = new RelayCommand(() => { SelectedTabIndex = 4; ShowThermoFluid = false; ShowThermoPi = true; });
+        ShowSolutionWindowCommand = new RelayCommand(() => Show("Solution"));
+        ShowVariableInfoWindowCommand = new RelayCommand(() => Show("VariableInfo"));
+        ShowArraysWindowCommand = new RelayCommand(() => Show("Arrays"));
+        ShowLiveSlidersCommand = new RelayCommand(() => Show("Sliders"));
+        ShowPlotsWindowCommand = new RelayCommand(() => Show("Plots"));
+        ShowFormattedWindowCommand = new RelayCommand(() => Show("Formatted"));
+        ShowBlocksResidualsWindowCommand = new RelayCommand(() => Show("Residuals"));
+        ShowIntegralWindowCommand = new RelayCommand(() => Show("Integral"));
+        ShowCalculatorWindowCommand = new RelayCommand(() => Show("Calculator"));
+        ShowParametricWindowCommand = new RelayCommand(() => Show("Parametric"));
+        ShowOptimizeWindowCommand = new RelayCommand(() => Show("MinMax"));
+        ShowCurveFitWindowCommand = new RelayCommand(() => Show("CurveFit"));
+        ShowUncertaintyWindowCommand = new RelayCommand(() => Show("Uncertainty"));
+        ShowLookupWindowCommand = new RelayCommand(() => Show("Lookup"));
+        ShowThermoWindowCommand = new RelayCommand(() => Show("Fluids"));
+        ShowPiWindowCommand = new RelayCommand(() => Show("Pi"));
         ToggleFindBarCommand = new RelayCommand(() => { ShowFindBar = !ShowFindBar; if (ShowFindBar) UpdateFindCount(); });
         ReplaceAllCommand = new RelayCommand(ExecuteReplaceAll);
-        ZoomInCommand = new RelayCommand(() => EditorFontSize += 1.0);
-        ZoomOutCommand = new RelayCommand(() => EditorFontSize -= 1.0);
+        ZoomInCommand = new RelayCommand(() => Zoom(1));
+        ZoomOutCommand = new RelayCommand(() => Zoom(-1));
         ImportLookupCsvCommand = new AsyncRelayCommand(ImportLookupCsvAsync);
         PlotLookupTableCommand = new RelayCommand(PlotSelectedLookupTable);
         CopyArraysCsvCommand = new AsyncRelayCommand(CopyArraysCsvAsync);
         ToggleShortcutsCommand = new RelayCommand(() => ShowShortcutsPanel = !ShowShortcutsPanel);
-        ToggleCommentCommand = new RelayCommand(ToggleCommentEquations);
         ToggleFuncInfoCommand = new RelayCommand(() => { ShowFuncInfoBuilder = !ShowFuncInfoBuilder; UpdateFuncInfoPreview(); });
         PasteFuncInfoCommand = new RelayCommand(() => { InsertSnippet(BuilderPreview); ShowFuncInfoBuilder = false; StatusText = $"Inserted: {BuilderPreview}"; });
         CheckEquationsCommand = new RelayCommand(RunCheckEquations);
-        ExportPlotPngCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: false));
-        ExportPlotSvgCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: true));
-        ExportSweepCsvCommand = new AsyncRelayCommand(ExportSweepCsvAsync);
+        ExportPlotPngCommand = new AsyncRelayCommand(() => ShowFailure(() => ExportCurrentPlotAsync(asSvg: false)));
+        ExportPlotSvgCommand = new AsyncRelayCommand(() => ShowFailure(() => ExportCurrentPlotAsync(asSvg: true)));
+        ExportSweepCsvCommand = new AsyncRelayCommand(() => ShowFailure(ExportSweepCsvAsync));
         ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
         ExitCommand = new RelayCommand(() => _window?.Close());
 
+        _showFormats = () => { if (_lastResult is { Succeeded: true } shown) ShowValues(shown); ShowParametricGrid(); };
         PopulateFunctionRefs();
         PopulateExamples();
+        TakePreferences();
 
-        if (!string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
+        if (Program.InitialTextbookPath == null && !string.IsNullOrEmpty(Program.InitialFilePath) && File.Exists(Program.InitialFilePath))
         {
             LoadModelFromDisk(Program.InitialFilePath);
         }
         else if (Examples.Count > 0 && Program.InitialMacroPath == null)
         {
+            IsSidebarVisible = true;
             SelectedExample = Examples[0];
         }
     }
 
     public void SetWindow(Window window)
     {
+        if (_window == window) return;
         _window = window;
         StartDiagramTimers();
+        StartAutosave();
     }
 
     private void PopulateExamples()
@@ -745,7 +788,11 @@ public partial class MainWindowViewModel : ViewModelBase
         ResidualRows.Clear();
         UnitIssueRows.Clear();
         IntegralTableVM.UpdateFromIntegralTable(new Dictionary<string, List<double>>());
-        RemarksText = PiSummaryText = FormattedEquationsText = "";
+        PiSummaryText = "";
+        Formulas = null;
+        DebugText = "";
+        WarningRows.Clear();
+        CountWarnings();
         ArraysTableText = "The model is not solved.";
         RebuildPlots(null, null);
     }
@@ -762,42 +809,26 @@ public partial class MainWindowViewModel : ViewModelBase
         RefreshParametricTables();
         ClearSolution();
         WindowTitle = "Untitled - LibreSolvE";
-        EquationsVM.EquationText = "";
+        EquationsVM.EquationText = _preferences.NewModelText();
+        EquationsProtected = false;
         MarkSaved();
         ErrorBanner = "";
         OpenDiagram(false);
-        StatusText = "New model";
-    }
-
-    private void ToggleCommentEquations()
-    {
-        string text = EquationsVM.EquationText ?? "";
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        for (int i = 0; i < lines.Length; i++)
-        {
-            string t = lines[i].Trim();
-            if (string.IsNullOrEmpty(t) || t.StartsWith("$")) continue;
-            if (t.StartsWith("{") && t.EndsWith("}"))
-                lines[i] = t.Length >= 2 ? t[1..^1].Trim() : t;
-            else
-                lines[i] = "{ " + lines[i] + " }";
-            break;
-        }
-        EquationsVM.EquationText = string.Join(Environment.NewLine, lines);
+        KpiSummary = StatusText = "New model";
     }
 
     private void InsertSnippet(string? snippet)
     {
         if (string.IsNullOrEmpty(snippet)) return;
+        if (InsertAtCaret != null) { InsertAtCaret(snippet); return; }
         EquationsVM.EquationText = (EquationsVM.EquationText ?? "").TrimEnd() + Environment.NewLine + snippet + Environment.NewLine;
     }
 
     private void ToggleTheme()
     {
-        _isDarkTheme = !_isDarkTheme;
-        if (Application.Current != null)
-            Application.Current.RequestedThemeVariant = _isDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
-        ThemeButtonLabel = _isDarkTheme ? "Light" : "Dark";
+        SetTheme(!_isDarkTheme);
+        _preferences.DarkTheme = _isDarkTheme;
+        KeepPreferences();
         RebuildPlots(_lastResult, _lastSweepPlot);
     }
 
@@ -817,7 +848,8 @@ public partial class MainWindowViewModel : ViewModelBase
         _ => OdeIntegrationMethod.Auto
     };
 
-    private SolverSettings BuildActiveSolverSettings()
+    /// <param name="lenient">Leaves out wrong entries in Variable Info in place of a FormatException.</param>
+    private SolverSettings BuildActiveSolverSettings(bool lenient = false)
     {
         var ss = new SolverSettings
         {
@@ -835,20 +867,7 @@ public partial class MainWindowViewModel : ViewModelBase
         foreach (var row in VariableInfoRows)
         {
             if (string.IsNullOrWhiteSpace(row.Name)) continue;
-            if (row.GuessText != row.InitialGuessText && double.TryParse(row.GuessText, NumberStyles.Any, CultureInfo.InvariantCulture, out double g) && double.IsFinite(g))
-                ss.SetGuessValue(row.Name, g);
-
-            double? lo = null, hi = null;
-            string lt = (row.LowerText ?? "").Trim();
-            if (!string.IsNullOrEmpty(lt) && !lt.Contains("inf", StringComparison.OrdinalIgnoreCase) &&
-                double.TryParse(lt, NumberStyles.Any, CultureInfo.InvariantCulture, out double lv))
-                lo = lv;
-            string ut = (row.UpperText ?? "").Trim();
-            if (!string.IsNullOrEmpty(ut) && !ut.Contains("inf", StringComparison.OrdinalIgnoreCase) &&
-                double.TryParse(ut, NumberStyles.Any, CultureInfo.InvariantCulture, out double uv))
-                hi = uv;
-            if (lo.HasValue || hi.HasValue)
-                ss.SetBounds(row.Name, lo, hi);
+            EntriesOf(row, row.GuessText).GiveTo(ss, lenient);
         }
         return ss;
     }
@@ -880,12 +899,12 @@ public partial class MainWindowViewModel : ViewModelBase
     private void ShowSolution(LseExecutionResult res, SolverSettings settings)
     {
         _lastResult = res;
+        _lastChecked = null;
         UnitSystemSummary = res.UnitSystem.ToString();
         ShowUnitSystem(res.UnitSystem);
 
-        FormattedEquationsText = res.FormattedEquations.Count > 0
-            ? string.Join(Environment.NewLine, res.FormattedEquations.Select((l, i) => $"{i + 1,2}.   {l}"))
-            : "(No equations parsed)";
+        ShowFormulas();
+        ShowChecks(res);
 
         UnitIssueRows.Clear();
         if (res.UnitReport != null)
@@ -902,7 +921,7 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 var metaParts = new List<string>();
                 if (b.DependsOnBlocks != null && b.DependsOnBlocks.Count > 0)
-                    metaParts.Add($"<- Blk {string.Join(",", b.DependsOnBlocks.Select(x => "#" + x))}");
+                    metaParts.Add($"after {(b.DependsOnBlocks.Count == 1 ? "block" : "blocks")} {string.Join(", ", b.DependsOnBlocks.Take(8))}{(b.DependsOnBlocks.Count > 8 ? ", ..." : "")}");
                 if (b.ConditionLog10 > 0.1)
                     metaParts.Add($"log10κ={b.ConditionLog10:F1}");
                 if (b.RetriedWithFallback) metaParts.Add("retried");
@@ -910,19 +929,20 @@ public partial class MainWindowViewModel : ViewModelBase
                 BlockRows.Add(new BlockRowItem(b.BlockIndex, b.Size, b.Method, b.Iterations, b.MaxResidual.ToString("E2"),
                     string.Join(", ", b.Variables.Take(10)), string.Join(" · ", metaParts)));
             }
+            var unitsWrong = res.UnitReport?.Issues.Select(i => i.Line).ToHashSet() ?? new();
             foreach (var er in res.SolveReport.Residuals)
             {
-                string blkLbl = er.BlockIndex >= 0 ? $"#{er.BlockIndex}" : "Exp";
-                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation));
+                string blkLbl = er.BlockIndex >= 0 ? $"{er.BlockIndex}" : "–";
+                ResidualRows.Add(new ResidualRowItem(er.Line, blkLbl, er.Residual.ToString("E2"), er.RelativeResidual.ToString("E1"), er.Equation, er.RelativeResidual <= 1e-4, res.UnitReport == null ? "" : unitsWrong.Contains(er.Line) && !res.UnitReport.UncheckedLines.Contains(er.Line) ? "?" : res.UnitReport.StatusOf(er.Line)));
             }
         }
         HasNoBlocks = BlockRows.Count == 0;
         var display = LibreSolvE.Core.Session.DisplayDirectives.Of(res);
-        RemarksText = string.Join("\n", res.Succeeded && !display.Hidden.Contains("Warnings") ? res.Remarks : Array.Empty<string>());
 
         // After a failure the store holds guesses and half-finished values, which are not a solution.
         SyncVariableInfoRows(res.Store, settings, res.Succeeded);
-        SolutionVM.UpdateResults(res.Succeeded ? res.Store : null, withArrays: display.ArraysInSolution != false);
+        ShowParametricGrid(); // units may be new
+        ShowValues(res);
         IntegralTableVM.UpdateFromIntegralTable(res.IntegralTable);
         RebuildPlots(res, null);
 
@@ -931,8 +951,8 @@ public partial class MainWindowViewModel : ViewModelBase
             ErrorBanner = res.DiagramConflict ?? "";
             int blk = res.SolveReport?.BlockCount ?? 0;
             double maxR = res.SolveReport?.MaxResidual ?? 0.0;
-            string uStr = res.UnitReport?.IsConsistent == false ? $" · {res.UnitReport.Issues.Count} unit warning(s)" : " · Units OK";
-            KpiSummary = $"Solved in {res.ElapsedMs:F2} ms · {blk} block(s) · Res {maxR:E2}{uStr}";
+            string uStr = res.UnitReport?.IsConsistent == false ? (res.UnitReport.Issues.Count == 1 ? " · 1 unit warning" : $" · {res.UnitReport.Issues.Count} unit warnings") : " · units OK";
+            KpiSummary = $"Solved in {Took(res.ElapsedMs)}" + (blk > 0 ? $" · largest residual {maxR:0.0E+0}" : "") + uStr;
             StatusText = KpiSummary;
             var outSb = new StringBuilder();
             var piSb = new StringBuilder();
@@ -1010,7 +1030,7 @@ public partial class MainWindowViewModel : ViewModelBase
             StylePlot(plt, $"Curve Fit: {fit.Equation}", "X", "Y");
             plt.Axes.AutoScale();
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"Curve Fit ({fit.Model})" });
-            OnPropertyChanged(nameof(PlotsTabHeader));
+            WindowOf("Plots").Title = PlotsTabHeader;
             StatusText = $"Curve fit ({fit.Model}): R² = {fit.RSquared:F6}, RMSE = {fit.Rmse:G4}. Check Plots tab!";
         }
         catch (Exception ex)
@@ -1043,7 +1063,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var ev = new ExpressionEvaluatorVisitor(store, reg, null);
             double val = ev.Evaluate(eq.RightHandSide);
             string entry = $"> {expr}\n  = {val.ToString("G12", CultureInfo.InvariantCulture)}";
-            CalcOutput = CalcOutput.StartsWith("Evaluate any") ? entry : entry + "\n\n" + CalcOutput;
+            CalcOutput = CalcOutput.StartsWith("Any expression") ? entry : entry + "\n\n" + CalcOutput;
         }
         catch (Exception ex)
         {
@@ -1051,11 +1071,24 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
+    private readonly Action _showFormats;
+
     private void SyncVariableInfoRows(VariableStore? store, SolverSettings settings, bool solved)
     {
         if (store == null) return;
+        _fillsVariables = true;
+        try { FillVariableInfoRows(store, settings, solved); }
+        finally { _fillsVariables = false; }
+    }
+
+    private void FillVariableInfoRows(VariableStore store, SolverSettings settings, bool solved)
+    {
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
-        foreach (var name in store.GetAllVariableNames().OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
+        var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
+        // Without a solution the store may lack variables; their guesses and limits are what is needed then, and what was entered must not get lost.
+        var names = new HashSet<string>(store.GetAllVariableNames(), StringComparer.OrdinalIgnoreCase);
+        if (!solved) names.UnionWith(LibreSolvE.Core.Session.ModelScope.NamesIn(EquationsVM.EquationText ?? "", Path.GetDirectoryName(Path.GetFullPath(ModelPath))));
+        foreach (var name in names.OrderBy(n => n, LibreSolvE.Core.Evaluation.VariableNameOrder.Instance))
         {
             string value = solved ? store.GetVariable(name).ToString("G8", CultureInfo.InvariantCulture) : "";
             string unit = store.GetUnit(name);
@@ -1065,10 +1098,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 row = new VariableInfoRowItem
                 {
                     Name = name,
-                    GuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
-                    InitialGuessText = FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
-                    LowerText = vs.HasLowerBound ? vs.LowerBound.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
-                    UpperText = vs.HasUpperBound ? vs.UpperBound.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
+                    GuessText = vs.GuessFrom ?? FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
+                    InitialGuessText = vs.GuessFrom ?? FormatGuess(vs.HasGuessValue ? vs.GuessValue : store.GetGuessValue(name, 1.0)),
+                    LowerText = vs.LowerFrom != null ? vs.LowerFrom : vs.HasLowerBound ? vs.LowerBound.ToString("G6", CultureInfo.InvariantCulture) : "-inf",
+                    UpperText = vs.UpperFrom != null ? vs.UpperFrom : vs.HasUpperBound ? vs.UpperBound.ToString("G6", CultureInfo.InvariantCulture) : "+inf",
                     Units = unit,
                     ValueFormatted = value
                 };
@@ -1077,12 +1110,14 @@ public partial class MainWindowViewModel : ViewModelBase
             else
             {
                 row.ValueFormatted = value;
-                if (string.IsNullOrWhiteSpace(row.Units) && !string.IsNullOrWhiteSpace(unit))
+                if (row.UnitsAreTold || string.IsNullOrWhiteSpace(row.Units) && !string.IsNullOrWhiteSpace(unit))
                     row.Units = unit;
             }
+            row.Directive = LibreSolvE.Core.Evaluation.VariableDirective.For(name, directives);
+            row.DisplayChanged = _showFormats;
         }
         for (int i = VariableInfoRows.Count - 1; i >= 0; i--)
-            if (!store.HasVariable(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);
+            if (!names.Contains(VariableInfoRows[i].Name)) VariableInfoRows.RemoveAt(i);
         ArraysTableText = !solved ? "The model is not solved." : TextGrid.Arrays(store) is { Length: > 0 } arrays ? arrays : "This model has no arrays.";
         SyncParameterSliders(store);
     }
@@ -1139,7 +1174,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private void OnParameterSliderChanged(string varName, double newVal)
     {
-        if (_suppressSliderSolve) return;
+        if (_suppressSliderSolve || !MayEditEquations()) return;
         string src = EquationsVM.EquationText ?? "";
         var rx = new System.Text.RegularExpressions.Regex($@"(?m)^(\s*{System.Text.RegularExpressions.Regex.Escape(varName)}\s*=\s*)([+\-]?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)");
         string updated = rx.Replace(src, $"$1{newVal.ToString("G6", CultureInfo.InvariantCulture)}", 1);
@@ -1158,30 +1193,18 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private void UpdateFindCount()
-    {
-        string q = _findText ?? "";
-        if (string.IsNullOrEmpty(q)) { FindCountText = ""; return; }
-        string src = EquationsVM.EquationText ?? "";
-        int count = 0, idx = 0;
-        while ((idx = src.IndexOf(q, idx, StringComparison.OrdinalIgnoreCase)) >= 0) { count++; idx += q.Length; }
-        FindCountText = count == 0 ? "0 matches" : $"{count} match(es)";
-    }
+    private bool _equationsProtected;
+    /// <summary>No typing in the equations until this is switched off again, as Protected in EES. It is not kept in the file.</summary>
+    public bool EquationsProtected { get => _equationsProtected; set => SetProperty(ref _equationsProtected, value); }
 
-    private void ExecuteReplaceAll()
+    private ICommand? _unprotectCommand;
+    public ICommand UnprotectCommand => _unprotectCommand ??= new RelayCommand(() => EquationsProtected = false);
+
+    /// <summary>False, with the reason on the screen, when the equations may not be changed.</summary>
+    public bool MayEditEquations()
     {
-        string q = _findText ?? "";
-        if (string.IsNullOrEmpty(q)) return;
-        string src = EquationsVM.EquationText ?? "";
-        string updated = System.Text.RegularExpressions.Regex.Replace(
-            src, System.Text.RegularExpressions.Regex.Escape(q), _replaceText ?? "",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (updated != src)
-        {
-            EquationsVM.EquationText = updated;
-            UpdateFindCount();
-            StatusText = $"Replaced all occurrences of '{q}'.";
-        }
+        if (EquationsProtected) StatusText = "The equations are protected. A right click on them switches that off.";
+        return !EquationsProtected;
     }
 
     private void RefreshLookupTableList()
@@ -1197,10 +1220,12 @@ public partial class MainWindowViewModel : ViewModelBase
     {
         if (string.IsNullOrEmpty(_selectedLookupTableName) || !_activeLookupTables.TryGetTable(_selectedLookupTableName, out var tbl))
         {
-            LookupTableText = "No Lookup Tables loaded yet. Open a binary .EES file containing embedded Lookup Tables (e.g., Copper.ees, drag.ees) or click 'Import CSV/LKT'.";
+            LookupTableText = "This model has no Lookup table. New Lookup Table and Open Lookup Table in the Tables menu make one.";
+            ShowLookupGrid();
             return;
         }
-        LookupTableText = $"{tbl.Name}: {tbl.Rows.Count} rows, {tbl.Columns.Count} columns\n\n{TextGrid.Of(tbl)}";
+        LookupTableText = $"{tbl.Name}: {tbl.Rows.Count} rows, {tbl.Columns.Count} columns";
+        ShowLookupGrid();
     }
 
     private async Task ImportLookupCsvAsync()
@@ -1222,6 +1247,7 @@ public partial class MainWindowViewModel : ViewModelBase
         try { tbl = LookupTableStore.LoadFile(path); }
         catch (Exception ex) when (ex is IOException or FormatException or InvalidDataException or UnauthorizedAccessException) { ErrorBanner = $"{Path.GetFileName(path)}: {ex.Message}"; return; }
         _activeLookupTables.AddTable(tbl);
+        _tablesChanged = true;
         RefreshLookupTableList();
         SelectedLookupTableName = tbl.Name;
         StatusText = $"Imported Lookup Table '{tbl.Name}' ({tbl.Rows.Count} rows x {tbl.Columns.Count} cols).";
@@ -1242,27 +1268,33 @@ public partial class MainWindowViewModel : ViewModelBase
         plt.XLabel(tbl.Columns[0]);
         plt.YLabel(tbl.Columns[1]);
         PlotViewModels.Insert(0, new ScottPlotViewModel { Title = tbl.Name, Plot = plt });
-        OnPropertyChanged(nameof(PlotsTabHeader));
-        SelectedTabIndex = 1;
+        WindowOf("Plots").Title = PlotsTabHeader;
+        Show("Plots");
     }
 
     private void UpdateGuessesFromSolution()
     {
+        Record("UpdateGuesses");
         if (_lastResult?.Store == null) return;
         int updated = 0;
+        // A text file has no place for guesses, so there is nothing to save.
+        _fillsVariables = _loadedEesDocument == null;
         foreach (var row in VariableInfoRows)
         {
-            if (_lastResult.Store.TryGetVariable(row.Name, out double v) && double.IsFinite(v))
+            // A guess that is the name of a variable stays: it follows that variable.
+            if (_lastResult.Store.TryGetVariable(row.Name, out double v) && double.IsFinite(v) && (row.GuessText.Length == 0 || !char.IsLetter(row.GuessText[0])))
             {
                 row.GuessText = v.ToString("G8", CultureInfo.InvariantCulture);
                 updated++;
             }
         }
+        _fillsVariables = false;
         StatusText = $"Updated {updated} variable guess value(s) from current solution.";
     }
 
     private void ResetAllGuesses()
     {
+        Record("ResetGuesses");
         foreach (var row in VariableInfoRows) row.GuessText = "1";
         StatusText = "Reset all variable guesses to 1.0.";
     }
@@ -1292,7 +1324,7 @@ public partial class MainWindowViewModel : ViewModelBase
             _allFunctionRefs.Add(new FunctionRefItem(p, "Thermo Property", $"{p}(Water, T=100, P=101.325)"));
         foreach (var sl in new[] { "rho_", "cp_", "k_", "mu_", "alpha_", "beta_", "Pr_", "v_", "h_", "s_" })
             _allFunctionRefs.Add(new FunctionRefItem(sl, "Solid/Liquid Prop", $"{sl}('Copper', 25 [C])"));
-        foreach (var c in VariableStore.GetAllBuiltInConstants())
+        foreach (var c in VariableStore.AllConstants())
             _allFunctionRefs.Add(new FunctionRefItem(c.Name, $"Constant ({c.SiUnit})", $"{c.Name}  {{ {c.SiValue:G6} {c.SiUnit} | {c.EngValue:G6} {c.EngUnit} - {c.Description} }}"));
         foreach (var cat in ThermophysicalProperties.FluidCatalog)
             foreach (var fl in cat.Value)
@@ -1336,20 +1368,17 @@ public partial class MainWindowViewModel : ViewModelBase
     public async void OpenRecent(string path)
     {
         if (!await MayDiscardAsync()) return;
-        try { DropSession(); LoadModelFromDisk(path); }
+        try { DropSession(); LoadModelFromDisk(path); Record(Core.Session.MacroText.Open(Path.GetFullPath(path))); await OfferAutosavedAsync(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException) { StatusText = $"{Path.GetFileName(path)}: {ex.Message}"; }
     }
 
     /// <summary>The constants of EES and LibreSolvE, with their values in the units of the model.</summary>
-    public string ConstantsText()
-    {
-        bool si = (_lastResult?.UnitSystem ?? BuildCustomUnitSystem())?.IsSI ?? true;
-        return VariableStore.ListConstants(si);
-    }
+    public bool IsSI => (_lastResult?.UnitSystem ?? BuildCustomUnitSystem())?.IsSI ?? true;
 
     private void LoadDocument(EesDocument doc, string path, bool solve = true)
     {
         if (File.Exists(path)) Core.Session.RecentFiles.Add(path);
+        IsSidebarVisible = false; // room for the user's own model
         _filePath = path;
         _loadedEesDocument = doc.IsBinarySource ? doc : null;
         _activeLookupTables = new LookupTableStore();
@@ -1362,6 +1391,7 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             _useCustomUnitConfig = true;
             ShowUnitSystem(doc.UnitSystem);
+            UnitSystemSummary = doc.UnitSystem.ToString();
             StopResidTol = doc.ResidualTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopChangeTol = doc.ChangeTolerance.ToString("G4", CultureInfo.InvariantCulture);
             StopMaxIter = doc.MaxIterations.ToString(CultureInfo.InvariantCulture);
@@ -1381,9 +1411,10 @@ public partial class MainWindowViewModel : ViewModelBase
             WindowTitle = $"{Path.GetFileName(path)} - LibreSolvE";
             StatusText = $"Opened: {Path.GetFileName(path)}";
         }
+        EquationsProtected = false;
         MarkSaved();
         OpenDiagram(solve);
-        if (solve) RunFile();
+        if (solve) SolveOpened();
     }
 
     private void StylePlot(Plot plt, string title, string xLbl, string yLbl)
@@ -1440,10 +1471,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
         // The plot windows that were saved in the .EES file, brought up to date, and those that a macro made.
         var stored = _session != null ? _session.Plots.Select(p => (p.Name, p.Data)) : (_loadedEesDocument?.CurrentPlots(res, sweepPlot?.Sweep) ?? new()).Select(p => (Name: "", Data: p));
+        int window = 0;
         foreach (var (name, drawing) in stored)
         {
-            string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title);
-            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : name });
+            string title = LibreSolvE.Core.Plotting.PlotMarkup.Plain(drawing.Settings.Title), shown = name.Length > 0 ? name : title.Length > 0 ? title : $"Plot {window + 1}";
+            PlotViewModels.Add(new ScottPlotViewModel { Drawing = drawing, Title = title.Length > 0 ? title : shown, Name = shown, Window = window++, Edited = _editedPlot != null && ReferenceEquals(_editedPlot.Data, drawing) ? _editedPlot : null, ItemsChanged = () => _tablesChanged = true });
         }
 
         if (sweepPlot.HasValue && sweepPlot.Value.Sweep.Rows.Count >= 2)
@@ -1540,7 +1572,7 @@ public partial class MainWindowViewModel : ViewModelBase
             plt.Axes.AutoScale();
             PlotViewModels.Add(new ScottPlotViewModel { Plot = plt, Title = "ODE Trajectory" });
         }
-        OnPropertyChanged(nameof(PlotsTabHeader));
+        WindowOf("Plots").Title = PlotsTabHeader;
         DrawDiagram();
     }
 
@@ -1563,6 +1595,8 @@ public partial class MainWindowViewModel : ViewModelBase
             if (!string.IsNullOrEmpty(localPath) && File.Exists(localPath))
             {
                 LoadModelFromDisk(localPath);
+                Record(Core.Session.MacroText.Open(localPath));
+                await OfferAutosavedAsync();
             }
             else
             {
@@ -1577,16 +1611,18 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task ImportRisAsync() => await OpenFileAsync();
 
     private static string FormatGuess(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
-    private static string FormatBound(double? v, string unbounded) => v.HasValue ? FormatGuess(v.Value) : unbounded;
 
     private static VariableInfoRowItem ToRow(EesVariableInfo v) => new()
     {
         Name = v.Name,
-        GuessText = FormatGuess(v.GuessValue),
-        InitialGuessText = FormatGuess(v.GuessValue),
-        LowerText = FormatBound(v.LowerBound, "-inf"),
-        UpperText = FormatBound(v.UpperBound, "+inf"),
+        GuessText = v.Entries("-inf", "+inf").Guess,
+        InitialGuessText = v.Entries("-inf", "+inf").Guess,
+        LowerText = v.Entries("-inf", "+inf").Lower,
+        UpperText = v.Entries("-inf", "+inf").Upper,
         Units = v.Units,
+        Display = v.Display,
+        KeyOrder = v.KeyOrder,
+        KeyComment = v.KeyComment,
         ValueFormatted = v.SolvedValue.HasValue ? v.SolvedValue.Value.ToString("G8", CultureInfo.InvariantCulture) : ""
     };
 
@@ -1594,9 +1630,10 @@ public partial class MainWindowViewModel : ViewModelBase
     /// The document to save. An opened .EES keeps its variable order (tables refer to variables by index) and full
     /// precision: the grid shows rounded text, so a field is written back only when the user changed that text.
     /// </summary>
-    private EesDocument BuildCurrentEesDocument()
+    /// <param name="lenient">For a copy that is made without the user: a wrong entry in Variable Info is left out in place of a FormatException.</param>
+    private EesDocument BuildCurrentEesDocument(bool lenient = false)
     {
-        var doc = EditedDocument();
+        var doc = EditedDocument(lenient);
         doc.UnitSystem = _lastResult?.UnitSystem ?? BuildCustomUnitSystem() ?? doc.UnitSystem;
         if (_session != null) _session.StoreIn(doc);
         else doc.SetLookupTables(_activeLookupTables);
@@ -1605,7 +1642,7 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     /// <summary>The document with the edited equations and Variable Info, but without a new solution.</summary>
-    private EesDocument EditedDocument()
+    private EesDocument EditedDocument(bool lenient = false)
     {
         var doc = _loadedEesDocument?.CloneForEditing() ?? new EesDocument();
         doc.EquationsText = EquationsVM.EquationText ?? "";
@@ -1619,12 +1656,30 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (!byName.TryGetValue(row.Name, out var v))
                 doc.Variables.Add(v = new EesVariableInfo { Name = row.Name });
-            if (row.GuessText != FormatGuess(v.GuessValue) && Num(row.GuessText, out double g)) v.SetGuess(g);
-            if (row.LowerText != FormatBound(v.LowerBound, "-inf")) v.LowerBound = Num(row.LowerText, out double lo) ? lo : null;
-            if (row.UpperText != FormatBound(v.UpperBound, "+inf")) v.UpperBound = Num(row.UpperText, out double hi) ? hi : null;
+            EntriesOf(row, row.GuessText).GiveTo(v, lenient);
             v.Units = row.Units;
         }
         return doc;
+    }
+
+    private static LibreSolvE.Core.Session.VariableEntries EntriesOf(VariableInfoRowItem row, string guess) => new(row.Name, guess, row.InitialGuessText, row.LowerText, row.UpperText, row.Display, row.KeyOrder, row.KeyComment);
+
+    /// <summary>Writes the model as .EES. False, with the reason on the screen, when an entry is wrong or the file cannot be written.</summary>
+    private bool WriteEes(string path, out string note)
+    {
+        note = "";
+        try
+        {
+            var document = BuildCurrentEesDocument();
+            EesBinaryCodec.WriteFile(document, path);
+            note = NoteOf(document);
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ErrorBanner = StatusText = $"Not saved. {ex.Message}";
+            return false;
+        }
     }
 
     private static bool IsEesPath(string path) =>
@@ -1632,32 +1687,49 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private static string NoteOf(EesDocument saved) => saved.SavingNote == null ? "" : ". " + saved.SavingNote;
 
-    private async Task SaveFileAsync()
+    /// <summary>Shows what goes wrong; the changes count as unsaved then.</summary>
+    private Task SaveFileAsync() => ShowFailure(SaveFileNowAsync);
+
+    private async Task SaveFileNowAsync()
     {
         // An EngineeringSuite .ris was converted on opening, so it cannot be written back.
         if (string.IsNullOrEmpty(_filePath) || _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase)) { await SaveFileAsAsync(); return; }
         if (IsEesPath(_filePath))
         {
-            var document = BuildCurrentEesDocument();
-            EesBinaryCodec.WriteFile(document, _filePath);
-            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}{NoteOf(document)}";
+            if (!WriteEes(_filePath, out string note)) return;
+            StatusText = $"Saved native binary EES: {Path.GetFileName(_filePath)}{note}";
         }
         else
         {
+            if (!await MaySaveTextAsync()) return;
             await File.WriteAllTextAsync(_filePath, EquationsVM.EquationText);
-            StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram ? "; its Diagram window needs an .ees file" : "")}";
+            StatusText = $"Saved: {Path.GetFileName(_filePath)}{(HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? $"; its {(HasDiagram ? "Diagram window" : "tables")} can only be saved in an .ees file" : "")}";
         }
         MarkSaved();
+        Record(Core.Session.MacroText.Save(Path.GetFullPath(_filePath)));
     }
 
-    private async Task SaveFileAsAsync()
+    /// <summary>A text file holds only equations. False when the user saves changed tables or a changed Diagram as .ees instead, or not at all.</summary>
+    private async Task<bool> MaySaveTextAsync()
+    {
+        bool diagram = _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
+        if (_window == null || !_tablesChanged && !diagram && !_variablesChanged) return true;
+        string left = string.Join(" and ", new[] { _tablesChanged ? "the tables" : null, diagram ? "the Diagram window" : null, _variablesChanged ? "what was entered in Variable Info" : null }.OfType<string>());
+        int choice = await AskAsync("Save", $"A text file holds only the equations, not {left}.\nAn .ees file holds everything.", "Save as .ees...", "Equations only", "Cancel");
+        if (choice == 0) await SaveFileAsAsync(asEes: true);
+        return choice == 1;
+    }
+
+    private Task SaveFileAsAsync(bool asEes = false) => ShowFailure(() => SaveFileAsNowAsync(asEes));
+
+    private async Task SaveFileAsNowAsync(bool asEes)
     {
         if (_window == null) return;
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save LibreSolvE (.lse) or Native EES (.ees) Model",
-            SuggestedFileName = string.IsNullOrEmpty(_filePath) ? HasDiagram ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
-            DefaultExtension = ".lse",
+            SuggestedFileName = asEes && !string.IsNullOrEmpty(_filePath) ? Path.GetFileNameWithoutExtension(_filePath) + ".ees" : string.IsNullOrEmpty(_filePath) ? HasDiagram || HasParametricTables || _activeLookupTables.HasTables ? "model.ees" : "model.lse" : _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(_filePath) + ".lse" : Path.GetFileName(_filePath),
+            DefaultExtension = asEes ? ".ees" : ".lse",
             FileTypeChoices = new[]
             {
                 new FilePickerFileType("LibreSolvE Model (*.lse)") { Patterns = new[] { "*.lse" } },
@@ -1667,16 +1739,18 @@ public partial class MainWindowViewModel : ViewModelBase
         if (file != null)
         {
             string? local = file.TryGetLocalPath();
-            _filePath = local ?? file.Name;
-            if (local != null) Core.Session.RecentFiles.Add(local);
+            if (!IsEesPath(local ?? file.Name) && !await MaySaveTextAsync()) return;
             string note = "";
-            if (local != null && IsEesPath(local))
-            {
-                var document = BuildCurrentEesDocument();
-                EesBinaryCodec.WriteFile(document, local);
-                note = NoteOf(document);
-            }
-            else
+            bool asBinary = local != null && IsEesPath(local);
+            if (asBinary && !WriteEes(local!, out note)) return;
+            // The macros, the report and relative file names go with the new file.
+            string before = ModelPath;
+            _filePath = local ?? file.Name;
+            _session?.MoveTo(ModelPath);
+            _before?.MoveTo(ModelPath);
+            MoveReport(before);
+            if (local != null) Core.Session.RecentFiles.Add(local);
+            if (!asBinary)
             {
                 await using var s = await file.OpenWriteAsync();
                 using var w = new StreamWriter(s);
@@ -1747,36 +1821,36 @@ public partial class MainWindowViewModel : ViewModelBase
         BuilderPreview = $"{lhs} = {BuilderProperty}({BuilderFluid}, {args})";
     }
 
+    private static string Took(double ms) => ms < 1000 ? $"{ms:F0} ms" : $"{ms / 1000:F1} s";
+
+    /// <summary>Check/Format: errors, the number of equations and variables, and units, without solving.</summary>
     private void RunCheckEquations()
     {
-        string source = EquationsVM.EquationText ?? "";
-        if (string.IsNullOrWhiteSpace(source))
+        if (string.IsNullOrWhiteSpace(EquationsVM.EquationText)) { KpiSummary = StatusText = "No equations to check."; return; }
+        InBackground("Checking", (doc, path, options) =>
         {
-            StatusText = "Check Equations: empty model.";
-            return;
-        }
-        try
+            options.CheckOnly = true;
+            return LseEngine.RunDocument(doc, path, options);
+        }, result =>
         {
-            var pp = LibreSolvE.Core.IO.EesPreprocessor.Process(source, new LibreSolvE.Core.IO.EesPreprocessContext
+            _lastChecked = result;
+            ShowFormulas();
+            ShowChecks(result);
+            if (result.FailureMessage is { Length: > 0 } wrong)
             {
-                BaseDirectory = string.IsNullOrEmpty(_filePath) ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(_filePath)
-            });
-            var ast = LseEngine.ParseToAst(pp.ExpandedSource);
-            int eqCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.EquationNode);
-            int dupCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.DuplicateNode);
-            int callCount = ast.Statements.Count(s => s is LibreSolvE.Core.Ast.CallStatementNode);
-            int fnCount = ast.Functions.Count + ast.Procedures.Count + ast.Subprograms.Count;
-            ErrorBanner = "";
-            KpiSummary = $"Check OK · {eqCount} eqns, {dupCount} DUPLICATE, {callCount} CALL, {fnCount} sub/fn · 0 syntax errors";
-            StatusText = KpiSummary;
-        }
-        catch (Exception ex)
-        {
-            ErrorBanner = $"Check Equations Syntax Error: {ex.Message}";
-            KpiSummary = "Check Failed (Syntax Error)";
-            StatusText = KpiSummary;
-        }
+                ErrorBanner = wrong;
+                KpiSummary = StatusText = result.ParseSucceeded ? "The equations cannot be solved as they are" : "Syntax error";
+                return;
+            }
+            var check = ModelCheck.Of(result);
+            KpiSummary = StatusText = check == null ? "No syntax errors" : $"No syntax errors · {check.Equations} equations, {check.Variables} variables"
+                + (check.Open.Count == 0 && check.Surplus.Count == 0 ? "" : check.Equations == check.Variables ? ", but not all are determined" : check.Equations < check.Variables ? $": {check.Variables - check.Equations} more needed" : $": {check.Equations - check.Variables} too many");
+            if (check is { Open.Count: > 0 } or { Surplus.Count: > 0 }) Show("Debug");
+        });
     }
+
+    /// <summary>What Check/Format read, which the Formatted Equations window shows until the model is solved.</summary>
+    private LseExecutionResult? _lastChecked;
 
     private double[] ApplyLogYIfEnabled(double[] ys)
     {
@@ -1968,8 +2042,8 @@ public partial class MainWindowViewModel : ViewModelBase
             plt.Axes.AutoScale();
 
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt });
-            OnPropertyChanged(nameof(PlotsTabHeader));
-            SelectedTabIndex = 1;
+            WindowOf("Plots").Title = PlotsTabHeader;
+            Show("Plots");
             KpiSummary = StatusText = $"Contour of {zv}: {grid.ConvergedCells} of {grid.TotalCells} points solved";
         });
     }
@@ -2050,8 +2124,8 @@ public partial class MainWindowViewModel : ViewModelBase
             StylePlot(plt, pd.Settings.Title, pd.Settings.XLabel, pd.Settings.YLabel);
             plt.Axes.AutoScale();
             PlotViewModels.Insert(0, new ScottPlotViewModel { Plot = plt, Title = $"{SelectedFluid} {diag}" });
-            OnPropertyChanged(nameof(PlotsTabHeader));
-            SelectedTabIndex = 1;
+            WindowOf("Plots").Title = PlotsTabHeader;
+            Show("Plots");
             StatusText = $"Generated {SelectedFluid} {diag} Property Diagram.";
         }
         catch (Exception ex)

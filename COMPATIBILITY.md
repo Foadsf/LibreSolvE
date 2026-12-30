@@ -107,15 +107,15 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$Warnings` | Confirmed | `EES-manual.pdf` Ch. 3 |
 | `$If` / `$IfNot` / `$Else` / `$EndIf` | Confirmed | Modern F-Chart EES (`UnitSystem(...)`, `ParametricTable`, `MinMax`, `Uncertainty`) |
 | `$AutoSetUnits` / `$CheckUnits` | Confirmed | Modern F-Chart EES |
-| `$VarInfo` | Confirmed | Modern EES (`mep460.pdf` / F-Chart Professional, incl. array ranges `T[1..N]`) |
+| `$VarInfo` | Confirmed: all keywords, `T[]` and `T[1..5]`, `Guess=300 [K]`, expressions such as `Upper=a+10`, units from a text variable. `Display=D` shows the plain number | EES v10.561 (help, whose three examples are tests) |
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
-| `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
+| `$OpenLookup` / `$SaveLookup` | Confirmed, with `/Rename` and the variable for the name; not `?` and `/Format` | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
 | `$IF` / `$IFNOT` / `$ELSEIF` / `$ELSE` / `$ENDIF` | Confirmed | EES v10.561 (`binspec` + official examples) |
 | `$DoLast` / `$EndDoLast` | Confirmed | EES v10.561 (`DOLAST directive.EES`) |
 | `$RunMacroAfter` / `$EndMacro` | Confirmed: an `.emf` file, or the commands up to `$EndMacro` | EES v10.561 |
 | `$Reference` | Confirmed | EES v10.561 (`$reference.ees`) |
-| `$CheckUnits` | Confirmed | EES v10.561 |
+| `$CheckUnits` | Confirmed: `Off` and `On` apply to the equations after them. `AutoOn` and `AutoOff` change nothing, as LSE always checks | EES v10.561 |
 
 **Read but without effect**, because they set something that LibreSolvE does not need or does otherwise: `$DefaultArraySize`,
 `$DiagramUpdate`, `$Load`, `$Private`, `$Recompile`, `$Syntax`, and `$Arrays` inside a function. `$ConvertEESREFPROPUnits` gives
@@ -130,7 +130,33 @@ they write. A model can write only data files (`.csv`, `.dat`, `.tab`, `.txt`, `
 inside a model cannot delete or replace other files or start a program. `lse --no-files` writes nothing.
 A path on a Windows drive, or in a folder that does not exist, is taken next to the model.
 
-**Macros.** `lse macro file.emf [model]`, or File > Play Macro in the apps, plays an EES macro:
+**Libraries.** The functions, tables, fluids and DLLs in these folders count in every model, the first one that has a name wins:
+those opened with File > Load Library or `--library`, those in `LSE_USERLIB_DIR`, those in the Preferences, `Userlib` next to the
+model, and `Userlib` next to the program. Folders inside them count too.
+
+**Preferences and Default Info.** The apps and `lse` share `LibreSolvE/preferences.json` in the user's data folder. Default Info gives
+guess, limits and units by the first letter of a variable, for variables that the model says nothing about; it can change which root is
+found, so `lse --no-preferences` leaves it out and `lse verify-ees` never uses it. The unit system chosen for new models is written into
+them as a `$UnitSystem` line. EES's `.PRF`, `.DVI` and `.VAR` files are not read as preferences.
+
+**Constants of the user.** `LibreSolvE/Constants.txt` in the same folder has the tab-separated format of EES's `Constants.txt`: name, description,
+SI value and units, English value and units. The Constants window changes it. Its constants count in all models on that computer, so a model
+that goes elsewhere should have them in `$Constant` lines. Those take the same: `$Constant k#=1.2 [W/m-K] 0.69 [Btu/hr-ft-R]` or
+`$Constant fluid#$='Water'`. A `$Constant` line may give a built-in constant another value, as in EES; the Constants window does not, and `lse --no-preferences` leaves the file out.
+
+**Axes and symbols of plots.** The power of ten and the slope of the numbers, grid lines at the small ticks, the zero line and "a symbol at
+every N points" are read from `.EES` files and written into them. The slope on a top axis is not read, because older files have something else there.
+
+**Autosave.** Changes that are not saved go to a copy every 5 minutes (Preferences, 0 for never). As in EES it lies next to the
+model with `~` before its name, and it is removed when the model is saved or its changes are given up. The name also has the number of
+the app that wrote it (`~pump.ees~4711.ees`), so that two apps with the same model keep a copy each. When an app finds a copy whose app
+no longer runs, it asks whether to open it, and with "Decide later" it asks again the next time.
+
+**Calls.** Outputs of a `CALL` can be left out, at the end or between commas: `CALL P(1: , y)`. `$RequiredOutputs` is accepted. The
+variables of a module are listed as `Turbine\2.h`: the module, the number of the call, and the name. An error inside a function,
+procedure or subprogram tells its line and from where it was called, like EES's TraceBack.
+
+**Macros.** `lse macro file.emf [model]`, or File > Open or Create Macro and Play Macro in the apps, plays an EES macro:
 opening and saving, solving, tables, Min/Max, uncertainty, lookup tables, plots, property plots,
 `REPEAT`/`UNTIL`, `IF`, `GOTO`, the clipboard, `EXCEL.` on `.xlsx` files and `WORD.` on `.docx` files. A macro starts a
 program only after you agree (`--allow-run` on the command line). `Print` commands print, or write a PDF.
@@ -141,10 +167,10 @@ The serial port commands work on a real port. MATLAB commands run in [GNU Octave
 files, and most of those are 32-bit Windows programs, which no 64-bit program can load. LibreSolvE runs them in a small
 separate program: directly on Windows, and with [Wine](https://www.winehq.org) on Linux and macOS (for 32-bit files, a Wine
 that runs 32-bit programs). `$Include 'my.dll'` makes the routines of a file known; files beside an included library, in the
-`Userlib` folder next to the model, or in `LSE_USERLIB_DIR` are found by name. `lse dll my.dll` lists what is in a file. The units
+`Userlib` folder next to the model, or in another library folder are found by name. `lse dll my.dll` lists what is in a file. The units
 that a routine states for its arguments and results take part in the unit check. A routine that fails or crashes stops the
 calculation with its message, not the app. A call takes about 1 ms. A DLL is a
-program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, and `LSE_WINEPREFIX`
+program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, `LSE_DATA_FOLDER` another folder for the preferences and everything else that LibreSolvE keeps, and `LSE_WINEPREFIX`
 another Wine folder; without it LibreSolvE uses a folder of its own.
 
 ---
@@ -261,8 +287,8 @@ gets worse. A verdict is only about F2; stored Parametric Tables are compared se
 
 | Files | Result | Reason |
 |---|---|---|
-| 81 | Every variable agrees | |
-| 20 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `nozzle.EES`, whose guess values are linked to another variable in a way that is not read from the file |
+| 82 | Every variable agrees | |
+| 19 | At least one variable differs | Property correlations of another EES version (air transport, copper, JANAF constants), looser convergence in EES, ammonia-water with two phases (`Absorp.ees`; with `$Include 'nh3h2o.dlp'` it gives EES's saved solution in every digit shown), and `adiabatic_combustion.EES`, which shows what a poor guess does in EES |
 | 25 | Not solved with F2 | 17 need a Parametric Table (F3), 4 need Min/Max (F4), 3 take an input from Excel, `$Input` or a table of texts, 1 needs EES's compact heat exchanger library |
 | 13 | Nothing to compare | The file holds no solution |
 | 4 | Saved values are not a solution | They do not satisfy the file's own equations |
@@ -271,11 +297,14 @@ The four Min/Max examples were checked against known answers: the shooting probl
 y'(0) = 11.95236 (exact), the rotating disk 0.5102 and -0.6159 (White), and the regression
 equals linear least squares.
 
-Of the worked examples in EES's function help, 50 agree, 19 differ and 28 give no value;
-with EES's libraries it is 66, 14 and 17. All 50 of EES's `.LIB` files parse.
+Of the worked examples in EES's function help, 51 agree, 18 differ and 28 give no value;
+with EES's libraries it is 68, 13 and 16. Some of the rest are slips in the help itself. The real differences are the enthalpy
+of ethylene glycol brine (EES adds a heat of mixing: 97.1 against 73.6 kJ/kg at 20 % and 25 °C), Henry's constant (1.5 %),
+and the viscosity and conductivity of air and steam (up to 2 %). All 50 of EES's `.LIB` files parse.
 
 **Limits.** An integration stops with an error, not with a partial result, after 2,000,000
-fixed steps. A result whose equations are not satisfied is reported as not solved.
+fixed steps. A result whose equations are not satisfied is reported as not solved, with the lines and how far they got. When equations
+repeat each other and leave variables free, one solution is shown with a warning that there are more.
 
 **Not supported**
 
@@ -284,16 +313,25 @@ fixed steps. A result whose equations are not satisfied is reported as not solve
 - Real-fluid properties of HFE7200, HFE7500, RE245cb2, RE245fa2, R1216 and R1225ye(Z), for which no public equation of state was found,
   and of HFE7000 without EES's own files. The dipole moment of R113, R123, R124, R134a, R141b, R227ea, R236ea, R236fa, R245fa, R245ca,
   R365mfc, R1234yf and R1234ze(E). Each is an error that says so.
-- EES's Array Editor, Computational Flow window, Purge Unused Variables and Make Distributable Program.
+- The report that EES keeps inside an `.EES` file is not read. LSE keeps the text of its Report window in a file beside the model
+  (`Rankine.report.md`).
+- Texts and separators in EES's list of key variables, and the password of protected equations.
+- `.VAR`, `.EPT` and `.UNC` files written by EES. Their layout is not published; LSE writes and reads its own, which are text.
+- Distributable programs made by EES are not opened. LSE's own Make Distributable Program packs models together with LSE.
+- A text file (`.lse`) holds the equations only. The apps ask before they save a model with tables or a Diagram window as text.
+- Purge Unused Variables leaves an empty record in the `.EES` file where it removes one between others, because tables and
+  plots refer to variables by position.
 - The window app does not work with screen readers on Linux, a limit of Avalonia 11.
 
 Of the 6,508 runs of the 50 stored Parametric Tables, 6,381 solve; most of the others need a library
-(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,289 of the
+(`compact_HX.EES`) or Excel, or their equations contradict the table (`SteamCyclePlot.EES`). 22,618 of the
 27,333 computed cells equal the stored ones. The others are mostly in tables that EES filled in several loops over
 the engine and compressor cycles, use random numbers (`Beer.EES`, `curvefit.ees`), were stored with other
-equations (`DFQ_1.ees`, `DualAxes.EES`), or lie on another solution branch (`nozzle.EES`).
+equations (`DFQ_1.ees`, `DualAxes.EES`).
 
-Speed has not been compared with EES, because EES was not run for this comparison.
+Speed has not been compared with EES, because EES was not run for this comparison. EES's documented limits are 6,000
+equations (Commercial), 12,000 (Professional) and 24,000 (64-bit Professional). LSE has no such limit: on a laptop with
+an Intel i5-8365U it reads and solves 24,000 equations in 2 to 4 s and 50,000 in about 4 s, the start of the program included.
 
 ---
 

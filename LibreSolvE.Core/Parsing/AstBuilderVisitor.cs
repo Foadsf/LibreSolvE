@@ -470,17 +470,22 @@ public class AstBuilderVisitor : EesParserBaseVisitor<AstNode>
         _fluidExpected = Properties.ThermophysicalProperties.IsPropertyFunction(fnName);
         var args = ExtractArgList(context.callArgList());
         _fluidExpected = outer;
-        // Names of substances and surfaces may stand without quotes: Emissivity(Copper_Polished, T=300), Enthalpy(C8H18,isooctane, T=300)
+        NameSubstances(fnName, args, context.Start.Line);
+        return WithLine(new FunctionCallNode(fnName, args), context);
+    }
+
+    /// <summary>Names of substances and surfaces may stand without quotes: Emissivity(Copper_Polished, T=300), Enthalpy(C8H18,isooctane, T=300)</summary>
+    internal static void NameSubstances(string fnName, List<ExpressionNode> args, int line)
+    {
         if (args.Count > 0 && args[0] is VariableNode name && !name.Name.EndsWith('$'))
         {
-            if (fnName.Equals("Emissivity", StringComparison.OrdinalIgnoreCase)) args[0] = WithLine(new StringLiteralNode(name.Name), context);
+            if (fnName.Equals("Emissivity", StringComparison.OrdinalIgnoreCase)) args[0] = new StringLiteralNode(name.Name) { Line = line };
             else if (args.Count > 1 && (args[1] as VariableNode)?.Name is var isomer && (isomer ??= (args[1] as StringLiteralNode)?.Value) != null && Properties.ThermophysicalProperties.IsPropertyFunction(fnName))
             {
-                args[0] = WithLine(new StringLiteralNode($"{name.Name},{isomer}"), context);
+                args[0] = new StringLiteralNode($"{name.Name},{isomer}") { Line = line };
                 args.RemoveAt(1);
             }
         }
-        return WithLine(new FunctionCallNode(fnName, args), context);
     }
 
     public override AstNode VisitNamedArg([NotNull] EesParser.NamedArgContext context)

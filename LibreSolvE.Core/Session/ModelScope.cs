@@ -65,12 +65,41 @@ public sealed partial class ModelScope
         else Store.SetVariable(name, cell.Text == null ? cell.Number : throw new InvalidOperationException($"'{cell.Text}' is a text; the name of a variable for it must end with $."));
     }
 
+    /// <summary>The variables that the equations of a source name, as far as that can be told without solving it.</summary>
+    public static IReadOnlyList<string> NamesIn(string source, string? folder)
+    {
+        try
+        {
+            var model = LseEngine.ParseToAst(IO.EesPreprocessor.Process(source, new IO.EesPreprocessContext { BaseDirectory = folder }).ExpandedSource);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Collect(AstNode node)
+            {
+                switch (node)
+                {
+                    case VariableNode v: names.Add(v.Name); break;
+                    case ArrayAccessNode a when a.Indices.All(i => i is NumberNode): names.Add($"{a.BaseName}[{string.Join(",", a.Indices.Cast<NumberNode>().Select(i => ModelFiles.Number(i.Value)))}]"); break;
+                    case UnaryOperationNode u: Collect(u.Operand); break;
+                    case BinaryOperationNode b: Collect(b.Left); Collect(b.Right); break;
+                    case NamedArgNode n: Collect(n.Value); break;
+                    // In Enthalpy(Water, T=T_1, x=0) the name without a sign of equality is a fluid.
+                    case FunctionCallNode f: foreach (var argument in f.Arguments) if (argument is not VariableNode || !f.Arguments.Any(a => a is NamedArgNode)) Collect(argument); break;
+                }
+            }
+            foreach (var equation in model.Statements.OfType<EquationNode>()) { Collect(equation.LeftHandSide); Collect(equation.RightHandSide); }
+            return names.Where(n => !VariableStore.IsBuiltInConstant(n)).ToList();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Array.Empty<string>(); }
+    }
+
     public static bool IsText(string name) => name.EndsWith('$') || name.Contains("$[");
 
     private ExpressionNode Parse(string expression)
     {
         if (_parsed.TryGetValue(expression, out var known)) return known;
-        if (LseEngine.ParseToAst("lse_value = " + expression).Statements.FirstOrDefault() is not EquationNode equation) throw new FormatException($"'{expression}' is not an expression.");
+        EesFileNode read;
+        try { read = LseEngine.ParseToAst("lse_value = " + expression); }
+        catch (Parsing.ParsingException wrong) { throw new FormatException($"'{expression}' is not an expression.", wrong); }
+        if (read.Statements.FirstOrDefault() is not EquationNode equation) throw new FormatException($"'{expression}' is not an expression.");
         return _parsed[expression] = equation.RightHandSide;
     }
 
@@ -93,6 +122,13 @@ public sealed partial class ModelScope
         if (unknown.Count == 0) return value;
         foreach (string name in unknown) Store.RemoveVariable(name);
         throw new KeyNotFoundException($"{string.Join(", ", unknown)} {(unknown.Count == 1 ? "has" : "have")} no value.");
+    }
+
+    /// <summary>An expression that is evaluated many times while variables in <see cref="Store"/> change.</summary>
+    public Func<double> Prepared(string expression)
+    {
+        var parsed = Parse(expression);
+        return () => Known(() => _evaluator.Evaluate(parsed));
     }
 
     public int Integer(string expression) => (int)Math.Round(Number(expression));

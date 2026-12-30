@@ -64,12 +64,65 @@ public sealed partial class ModelSession
     /// <summary>
     /// Takes over the same model after it was edited. The variables, tables and plots that macros made stay.
     /// </summary>
-    public void Refresh(EesDocument document, LseRunOptions options)
+    /// <param name="path">Its file, which is another one after Save As.</param>
+    public void Refresh(EesDocument document, LseRunOptions options, string path)
     {
+        MoveTo(path);
+        Kept = null;
         (Document, Options) = (document, options.Clone());
         Tables = Options.LookupTables ?? document.EmbeddedLookupTables;
         Messages.Clear();
         _scope = null;
+    }
+
+    /// <summary>The model has another file now, and takes the text of its report along.</summary>
+    public void MoveTo(string path)
+    {
+        path = Path.GetFullPath(path);
+        if (path == ModelPath) return;
+        string? report = HasReport ? ReportText : null;
+        (ModelPath, Folder) = (path, Path.GetDirectoryName(path)!);
+        if (report != null && !File.Exists(ReportPath)) ReportText = report;
+    }
+
+    /// <summary>The equations and the <see cref="Contents"/> as a file has them that was opened or saved here since the last <see cref="Refresh"/>.</summary>
+    public (string Text, string Contents)? Kept { get; private set; }
+
+    /// <summary>The tables and plots in a form that differs after any change to them. What a table calculated does not count.</summary>
+    public string Contents()
+    {
+        var text = new StringBuilder();
+        void Add(GridTable table)
+        {
+            text.Append(table.Name).Append('\n');
+            for (int c = 0; c < table.ColumnCount; c++) text.Append(table.Heading(c)).Append(table.FormatOf(c)).Append('\t');
+            for (int r = 0; r < table.RowCount; r++)
+                for (int c = 0; c < table.ColumnCount; c++) text.Append(c == 0 ? '\n' : '\t').Append(table.IsEntered(r, c) ? table.EditText(r, c) : "");
+        }
+        foreach (var table in Document.ParametricTables) Add(new ParametricGrid(table, _ => ""));
+        foreach (var table in Tables.GetAllTables()) if (!table.IsParametric) Add(new LookupGrid(table));
+        foreach (var plot in Plots) text.Append('\n').Append(plot.Name).Append(plot.Changes);
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The session as it is now, for when a calculation is stopped: the stopped one may go on for a while and still change what it has.
+    /// Connections such as serial ports stay with this one.
+    /// </summary>
+    public ModelSession Twin()
+    {
+        var twin = new ModelSession(this);
+        twin.Plots.AddRange(Plots.Select(p => p.For(twin)));
+        foreach (var (name, value) in Numbers) twin.Numbers[name] = value;
+        foreach (var (name, value) in Texts) twin.Texts[name] = value;
+        foreach (var (name, value) in _answers) twin._answers[name] = value;
+        return twin;
+    }
+
+    private ModelSession(ModelSession other)
+    {
+        (Document, ModelPath, Folder, Options, Tables, Solution, TableResult, Uncertainties) = (other.Document, other.ModelPath, other.Folder, other.Options.Clone(), other.Tables, other.Solution, other.TableResult, other.Uncertainties);
+        (Clipboard, RunsMacros, Ask, SavePicture, AskValue, Printing) = (other.Clipboard, other.RunsMacros, other.Ask, other.SavePicture, other.AskValue, other.Printing);
     }
 
     public void Open(string path)
@@ -78,6 +131,7 @@ public sealed partial class ModelSession
         ModelPath = Path.GetFullPath(path);
         Folder = Path.GetDirectoryName(ModelPath)!;
         Reset();
+        Kept = (Document.EquationsText, Contents());
     }
 
     public void New()
@@ -85,6 +139,7 @@ public sealed partial class ModelSession
         Document = new EesDocument();
         ModelPath = Path.Combine(Folder, "untitled.lse");
         Reset();
+        Kept = ("", Contents());
     }
 
     private void Reset()
@@ -103,7 +158,7 @@ public sealed partial class ModelSession
         {
             int index = i;
             string title = Document.Plots[i].Title;
-            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", () => Document.CurrentPlots(Solution, TableResult)[index]) { FileIndex = i });
+            Plots.Add(new SessionPlot(title.Length > 0 ? title : $"Plot {i + 1}", this, s => s!.Document.CurrentPlots(s.Solution, s.TableResult)[index]) { FileIndex = i });
         }
     }
 
@@ -288,6 +343,10 @@ public sealed partial class ModelSession
         }
     }
 
+    /// <summary>For expressions that the user enters next to a model, such as the equation of a table's column: they know the solution, if there is one.</summary>
+    public static ModelScope ScopeOf(LseExecutionResult? result, LookupTableStore tables, string? folder)
+        => new(result is { Succeeded: true, Store: { } store } ? Given(store) : new VariableStore { UnitSystem = result?.UnitSystem ?? new() }, tables, folder, result?.Ast);
+
     private static LookupTable AsLookup(EesParametricTable table)
     {
         var lookup = new LookupTable(table.Name, table.Columns) { IsParametric = true };
@@ -316,7 +375,7 @@ public sealed partial class ModelSession
     private string UnitOf(string variable) => Solution?.Store?.GetUnit(variable) is { Length: > 0 } unit ? unit : Document.Variables.FirstOrDefault(v => v.Name.Equals(variable, StringComparison.OrdinalIgnoreCase))?.Units ?? "";
 
     /// <summary>Guess, limits and units of a variable; null leaves one as it is.</summary>
-    public void SetVariableInfo(string name, double? guess = null, double? lower = null, double? upper = null, string? units = null)
+    public void SetVariableInfo(string name, double? guess = null, double? lower = null, double? upper = null, string? units = null, string? display = null)
     {
         var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         if (info == null) Document.Variables.Add(info = new EesVariableInfo { Name = name });
@@ -326,8 +385,11 @@ public sealed partial class ModelSession
         {
             double? lo = lower ?? info.LowerBound ?? (settings.HasLowerBound ? settings.LowerBound : null), hi = upper ?? info.UpperBound ?? (settings.HasUpperBound ? settings.UpperBound : null);
             (info.LowerBound, info.UpperBound) = (lo, hi);
-            Options.SolverSettings.SetBounds(name, lo, hi);
+            if (lower != null) info.LowerFrom = null;
+            if (upper != null) info.UpperFrom = null;
+            Options.SolverSettings.SetBounds(name, lower != null || info.LowerFrom == null ? lo : null, upper != null || info.UpperFrom == null ? hi : null);
         }
+        if (display is { Length: > 1 } && "FEA".Contains(char.ToUpperInvariant(display[0]))) info.Display = display;
         if (units != null)
         {
             info.Units = units;
@@ -338,15 +400,19 @@ public sealed partial class ModelSession
     public void UpdateGuesses()
     {
         if (Solution is not { Succeeded: true, Store: { } store }) throw new InvalidOperationException("There is no solution to take the guess values from.");
-        foreach (string name in store.GetAllVariableNames()) if (double.IsFinite(store.GetVariable(name))) SetVariableInfo(name, guess: store.GetVariable(name));
+        foreach (string name in store.GetAllVariableNames()) if (double.IsFinite(store.GetVariable(name)) && Document.Variables.Find(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.GuessFrom == null) SetVariableInfo(name, guess: store.GetVariable(name));
     }
 
     public void ResetGuesses()
     {
-        foreach (var info in Document.Variables) (info.GuessValue, info.HasNonDefaultGuess) = (1, false);
+        foreach (var info in Document.Variables) info.ResetGuess();
         var old = Options.SolverSettings;
-        var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds };
-        foreach (var (name, v) in old.AllVariableSettings) if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
+        var fresh = new SolverSettings { SolverType = old.SolverType, OdeMethod = old.OdeMethod, Tolerance = old.Tolerance, ChangeTolerance = old.ChangeTolerance, MaxIterations = old.MaxIterations, MaxTimeSeconds = old.MaxTimeSeconds, EnableBroydenUpdates = old.EnableBroydenUpdates };
+        foreach (var (name, v) in old.AllVariableSettings)
+        {
+            if (v.HasLowerBound || v.HasUpperBound) fresh.SetBounds(name, v.HasLowerBound ? v.LowerBound : null, v.HasUpperBound ? v.UpperBound : null);
+            fresh.SetSources(name, null, v.LowerFrom, v.UpperFrom);
+        }
         Options.SolverSettings = fresh;
     }
 
@@ -381,7 +447,9 @@ public sealed partial class ModelSession
     {
         var info = Document.Variables.FirstOrDefault(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
         var set = Options.SolverSettings.GetVariableSettings(name);
-        double? lower = info?.LowerBound ?? (set.HasLowerBound ? set.LowerBound : null), upper = info?.UpperBound ?? (set.HasUpperBound ? set.UpperBound : null);
+        var told = VariableDirective.For(name, Document.EquationsText.Split('\n').Select(VariableDirective.Parse).OfType<VariableDirective>());
+        double? lower = told?.Lower is { } l ? VariableDirective.NumberIn(l) ?? Scope.Number(l) : info?.LowerBound ?? (set.HasLowerBound ? set.LowerBound : null);
+        double? upper = told?.Upper is { } u ? VariableDirective.NumberIn(u) ?? Scope.Number(u) : info?.UpperBound ?? (set.HasUpperBound ? set.UpperBound : null);
         return lower is { } lo && upper is { } hi && double.IsFinite(lo) && double.IsFinite(hi) ? (lo, hi) : throw new InvalidOperationException($"{name} needs a lower and an upper limit; set them with VarInfo {name} Lower=... Upper=...");
     }
 
@@ -549,6 +617,33 @@ public sealed partial class ModelSession
         Write(file, $"{rows}\t-{columns.Count}\r\n{before}{text}", false);
     }
 
+    /// <summary>Store Parametric Table: the entered values with the names, formats and units, in a .TXT file that EES can retrieve.</summary>
+    public string StoreParametric(EesParametricTable table, string file)
+    {
+        NeedText(file);
+        string path = ModelFiles.Write(file, Folder, ParametricTableFile.Write(table, Document), append: false);
+        Messages.Add($"Wrote {path}");
+        return path;
+    }
+
+    /// <summary>Retrieve Parametric Table: adds the table of a .TXT file, under the name of the file.</summary>
+    public EesParametricTable RetrieveParametric(string file)
+    {
+        NeedText(file);
+        string path = ModelFiles.Resolve(file, Folder), first = Path.GetFileNameWithoutExtension(path), name = first;
+        if (!File.Exists(path)) throw new FileNotFoundException($"There is no file '{path}'.", path);
+        for (int i = 2; Document.ParametricTables.Any(t => t.Name.Trim().Equals(name, StringComparison.OrdinalIgnoreCase)); i++) name = $"{first} {i}";
+        var table = ParametricTableFile.Read(IO.EesBinaryCodec.DecodeTextFile(File.ReadAllBytes(path)), name, Document);
+        Document.ParametricTables.Add(table);
+        _scope = null;
+        return table;
+    }
+
+    private static void NeedText(string file)
+    {
+        if (Path.GetExtension(file).ToLowerInvariant() is ".par" or ".par64") throw new NotSupportedException("The binary .PAR files of EES are not supported. Store Parametric Table writes a .TXT file with the same table when you give it that extension.");
+    }
+
     /// <summary>'Table' 'File' /A /C1..10 /E /N /R2..5 /T /Q</summary>
     public void SaveTable(CommandText command, IReadOnlyList<string> arguments)
     {
@@ -558,7 +653,14 @@ public sealed partial class ModelSession
         DataTable table = Table(arguments[0]);
         var (row, lastRow) = command.Option("R") is { Length: > 0 } r ? Scope.Range(r) : (1, table.Rows.Count);
         var (column, lastColumn) = command.Option("C") is { Length: > 0 } c ? Scope.Range(c) : (1, table.Columns.Count);
-        table = table.Part(row, column, lastRow, lastColumn);
+        SaveTable(table.Part(row, column, lastRow, lastColumn), file, command.Has("N"), command.Has("T"), command.Has("E"), !command.Has("Q"), command.Has("A"));
+    }
+
+    /// <summary>Save Lookup Table, with names and units: .lkt, .csv, or the .txt that EES opens as a Lookup table.</summary>
+    public void SaveLookup(LookupTable table, string file) => SaveTable(DataTable.Of(table), file, names: true, transposed: false, lookup: true, quotes: false, append: false);
+
+    private void SaveTable(DataTable table, string file, bool names, bool transposed, bool lookup, bool quotes, bool append)
+    {
         string extension = Path.GetExtension(file).ToLowerInvariant();
         if (extension == ".lkt")
         {
@@ -566,8 +668,8 @@ public sealed partial class ModelSession
             if (withoutUnits.Count > 0) Messages.Add($"The units of {string.Join(", ", withoutUnits)} did not fit in the file, which has room for 30 characters for a name with its units.");
             return;
         }
-        if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. A .lkt file holds the same and opens in EES as a Lookup table.");
-        Write(file, table.ToText(extension == ".csv" ? ',' : '\t', command.Has("N"), command.Has("T"), command.Has("E") && extension == ".txt", !command.Has("Q")), command.Has("A"));
+        if (extension is ".lkt64" or ".par" or ".par64") throw new NotSupportedException($"{extension} files are not supported. {(extension == ".lkt64" ? "A .lkt file holds the same and opens in EES as a Lookup table." : "StoreParametric writes a .txt file that Retrieve Parametric Table of EES reads.")}");
+        Write(file, table.ToText(extension == ".csv" ? ',' : '\t', names, transposed, lookup && extension == ".txt", quotes), append);
     }
 
     /// <summary>The Solution window as text.</summary>
@@ -586,19 +688,9 @@ public sealed partial class ModelSession
 
     private void SaveVariableInfo(string file)
     {
-        // As $VarInfo lines, which an equation file or $Include can read.
-        var text = new StringBuilder();
-        foreach (var v in Document.Variables.Where(v => v.HasNonDefaultGuess || v.LowerBound != null || v.UpperBound != null || v.Units.Length > 0))
-        {
-            string Number(double value) => ModelFiles.Number(value);
-            text.Append("$VarInfo ").Append(v.Name);
-            if (v.HasNonDefaultGuess) text.Append(" guess=").Append(Number(v.GuessValue));
-            if (v.LowerBound is { } lower) text.Append(" lower=").Append(Number(lower));
-            if (v.UpperBound is { } upper) text.Append(" upper=").Append(Number(upper));
-            if (v.Units.Length > 0) text.Append(" units='").Append(v.Units).Append('\'');
-            text.Append("\r\n");
-        }
-        Write(file, text.ToString(), false);
+        // Other variables in a file that exists keep their lines, as in EES.
+        string path = ModelFiles.Resolve(file, Folder), existing = File.Exists(path) ? File.ReadAllText(path) : "";
+        Write(file, VariableFile.Text(Document.Variables, existing), false);
     }
 
     /// <summary>Puts the solution, the tables and the plots as they are now in a document that is to be saved.</summary>
@@ -616,7 +708,8 @@ public sealed partial class ModelSession
         if (Path.GetExtension(path).ToLowerInvariant() is not (".ees" or ".eez" or ".lse" or ".txt")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' was not written: a model is saved as .ees, .eez, .lse or .txt.");
         StoreIn(Document);
         EesBinaryCodec.WriteFile(Document, path);
-        ModelPath = path;
+        MoveTo(path);
+        Kept = (Document.EquationsText, Contents());
         Messages.Add($"Wrote {path}");
         if (Document.SavingNote is { } note) Messages.Add(note);
         return path;
@@ -643,20 +736,28 @@ public sealed partial class ModelSession
 /// <summary>Changes to a Parametric table. Rows count from 1.</summary>
 internal static class ParametricEdit
 {
-    public static void AddColumn(EesParametricTable table, string name)
+    public static void AddColumn(EesParametricTable table, string name) => InsertColumn(table, table.Columns.Count, name);
+
+    public static void InsertColumn(EesParametricTable table, int at, string name)
     {
-        table.Columns.Add(name);
-        for (int r = 0; r < table.Rows.Count; r++)
-        {
-            table.Rows[r] = table.Rows[r].Append(double.NaN).ToArray();
-            table.IsInput[r] = table.IsInput[r].Append(false).ToArray();
-            table.Text[r] = table.Text[r].Append(null).ToArray();
-        }
+        at = Math.Clamp(at, 0, table.Columns.Count);
+        static T[] With<T>(T[] row, int at, T value) => row[..at].Append(value).Concat(row[at..]).ToArray();
+        table.Columns.Insert(at, name);
+        for (int r = 0; r < table.Rows.Count; r++) (table.Rows[r], table.IsInput[r], table.Text[r]) = (With(table.Rows[r], at, double.NaN), With(table.IsInput[r], at, false), With(table.Text[r], at, null));
+    }
+
+    public static void DeleteColumn(EesParametricTable table, int column)
+    {
+        static T[] Without<T>(T[] row, int at) => row[..at].Concat(row[(at + 1)..]).ToArray();
+        table.Look.SetColumn(table.Columns[column], 0);
+        table.Columns.RemoveAt(column);
+        for (int r = 0; r < table.Rows.Count; r++) (table.Rows[r], table.IsInput[r], table.Text[r]) = (Without(table.Rows[r], column), Without(table.IsInput[r], column), Without(table.Text[r], column));
     }
 
     public static void InsertRows(EesParametricTable table, int after, int count)
     {
         after = Math.Clamp(after, 0, table.Rows.Count);
+        table.Look.InsertRows(after, count);
         int width = table.Columns.Count;
         for (int i = 0; i < count; i++)
         {
@@ -670,6 +771,7 @@ internal static class ParametricEdit
     {
         count = Math.Min(count, table.Rows.Count - first + 1);
         if (first < 1 || count < 1) return;
+        table.Look.DeleteRows(first - 1, count);
         table.Rows.RemoveRange(first - 1, count);
         table.IsInput.RemoveRange(first - 1, count);
         table.Text.RemoveRange(first - 1, count);

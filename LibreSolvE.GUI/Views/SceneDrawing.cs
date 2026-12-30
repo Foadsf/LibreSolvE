@@ -34,6 +34,12 @@ public sealed class SceneDrawing
             using var within = item.Within is { } w ? context.PushClip(new Rect(new Point(w.Left, w.Top), new Point(w.Right, w.Bottom))) : default;
             switch (item)
             {
+                case ScenePath { SeesThrough: true, Fill: { } tint, Points.Count: > 2 } area:
+                    var points = area.Points;
+                    var around = new Rect(new Point(points.Min(p => p.X), points.Min(p => p.Y)), new Point(points.Max(p => p.X), points.Max(p => p.Y)));
+                    context.Custom(new SeeThroughArea(points, Color.Parse(tint), around.Inflate(1)));
+                    break;
+
                 case ScenePath { Points.Count: > 1 } path:
                     var line = new StreamGeometry();
                     using (StreamGeometryContext to = line.Open()) Add(to, path.Points, path.Closed, path.Fill != null);

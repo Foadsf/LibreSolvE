@@ -1,0 +1,25 @@
+name: ANTLR tool
+description: Puts the ANTLR tool where Antlr4BuildTasks looks first, so that a build does not depend on its download, which has no retry.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: actions/cache@v4
+      with:
+        path: ~/.m2/antlr4-4.13.1-complete.jar
+        key: antlr4-4.13.1-${{ runner.os }}
+    # The version is that of Antlr4.Runtime.Standard in LibreSolvE.Core.csproj.
+    - name: Fetch the ANTLR tool
+      shell: bash
+      run: |
+        jar="$HOME/.m2/antlr4-4.13.1-complete.jar"
+        sum="bc13a9c57a8dd7d5196888211e5ede657cb64a3ce968608697e4f668251a8487"
+        if ! echo "$sum *$jar" | sha256sum -c --status 2>/dev/null; then
+          mkdir -p "$HOME/.m2"
+          curl -fsSL --retry 8 --retry-all-errors --retry-max-time 300 -o "$jar" https://repo1.maven.org/maven2/org/antlr/antlr4/4.13.1/antlr4-4.13.1-complete.jar
+          echo "$sum *$jar" | sha256sum -c
+        fi

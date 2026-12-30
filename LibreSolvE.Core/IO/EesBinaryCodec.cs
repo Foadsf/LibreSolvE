@@ -41,9 +41,61 @@ public sealed partial class EesVariableInfo
     public double GuessValue { get; set; } = 1.0;
     public bool HasNonDefaultGuess { get; set; }
     /// <summary>Sets a guess the user or a solution supplied, so the solver uses it.</summary>
-    public void SetGuess(double value) => (GuessValue, HasNonDefaultGuess) = (value, true);
+    public void SetGuess(double value) => (GuessValue, HasNonDefaultGuess, GuessFrom) = (value, true, null);
     public double? LowerBound { get; set; }
     public double? UpperBound { get; set; }
+    /// <summary>Variables whose values serve as the guess and the limits, where the Variable Info window has a name instead of a number; null for a number.</summary>
+    public string? GuessFrom { get; set; }
+    public string? LowerFrom { get; set; }
+    public string? UpperFrom { get; set; }
+    /// <summary>Gives back an action that undoes everything the Variable Info window changes from now on.</summary>
+    public Action Remember()
+    {
+        var was = (GuessValue, HasNonDefaultGuess, GuessFrom, LowerBound, UpperBound, LowerFrom, UpperFrom, Format, KeyOrder, KeyComment, Units);
+        return () => (GuessValue, HasNonDefaultGuess, GuessFrom, LowerBound, UpperBound, LowerFrom, UpperFrom, Format, KeyOrder, KeyComment, Units) = was;
+    }
+
+    public bool HasLimits => LowerBound.HasValue || UpperBound.HasValue || LowerFrom != null || UpperFrom != null;
+    public void ResetGuess() => (GuessValue, HasNonDefaultGuess, GuessFrom) = (1, false, null);
+    public void ResetLimits() => (LowerBound, UpperBound, LowerFrom, UpperFrom) = (null, null, null, null);
+
+    /// <summary>The guess and the limits as a Variable Info window shows them.</summary>
+    public (string Guess, string Lower, string Upper) Entries(string lowest, string highest)
+    {
+        static string Text(double v) => v.ToString("G6", CultureInfo.InvariantCulture);
+        return (GuessFrom ?? Text(GuessValue), LowerFrom ?? (LowerBound is { } l ? Text(l) : lowest), UpperFrom ?? (UpperBound is { } u ? Text(u) : highest));
+    }
+
+    /// <summary>
+    /// Takes over what the user typed in a Variable Info window: numbers, names of variables, or an infinite limit. An entry that still
+    /// reads as it was shown keeps its full precision.
+    /// </summary>
+    /// <exception cref="FormatException">An entry is neither a number nor the name of a variable, or the limits exclude the guess.</exception>
+    /// <param name="mindsGuess">False when only the limits are new: EES itself saves guesses that lie outside of theirs.</param>
+    public void SetEntries(string guess, string lower, string upper, bool mindsGuess = true)
+    {
+        (string g, string l, string u) = ((guess ?? "").Trim(), (lower ?? "").Trim(), (upper ?? "").Trim());
+        var shown = Entries("", "");
+        if ((g, Infinite(l) ? "" : l, Infinite(u) ? "" : u) == shown) return;
+        var (newGuess, newGuessFrom) = g == shown.Guess ? (GuessValue, GuessFrom) : Entry(g) is var e && e.Name != null ? (GuessValue, e.Name) : (e.Value ?? throw new FormatException("The guess value must be a finite number or the name of a variable."), null);
+        var (newLower, newLowerFrom) = l == shown.Lower ? (LowerBound, LowerFrom) : Entry(l);
+        var (newUpper, newUpperFrom) = u == shown.Upper ? (UpperBound, UpperFrom) : Entry(u);
+        bool below = newLowerFrom == null && newLower != null, above = newUpperFrom == null && newUpper != null;
+        if (below && above && newLower > newUpper || mindsGuess && newGuessFrom == null && (below && newGuess < newLower || above && newGuess > newUpper))
+            throw new FormatException(string.Create(CultureInfo.InvariantCulture, $"The guess {newGuess:G6} must lie between the limits {(below ? newLower : double.NegativeInfinity):G6} and {(above ? newUpper : double.PositiveInfinity):G6}."));
+        if (newGuess != GuessValue || newGuessFrom != GuessFrom) HasNonDefaultGuess = true;
+        (GuessValue, GuessFrom, LowerBound, LowerFrom, UpperBound, UpperFrom) = (newGuess, newGuessFrom, newLower, newLowerFrom, newUpper, newUpperFrom);
+    }
+
+    private static bool Infinite(string text) => text.TrimStart('+', '-').ToUpperInvariant() is "" or "INF" or "INFINITY";
+
+    private static (double? Value, string? Name) Entry(string text)
+    {
+        if (Infinite(text)) return (null, null);
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && double.IsFinite(value)) return (value, null);
+        return VariableSettings.NameIn(text) is { } name ? (null, name) : throw new FormatException($"'{text}' is neither a number nor the name of a variable.");
+    }
+
     public string Units { get; set; } = string.Empty;
     /// <summary>
     /// VarRec+72: the equation block that solved the variable in the saved solution (1, 2, ...), 0 when the variable
@@ -55,8 +107,26 @@ public sealed partial class EesVariableInfo
     public bool IsFixedInput => SolveBlock == BlockConstant;
     /// <summary>True when VarRec+74 == 4 (EES string variable, e.g. G$, P$, Stroke$).</summary>
     public bool IsStringVariable { get; set; }
-    /// <summary>How EES shows the value: 3 automatically, 1 with fixed decimals, 2 as a power of ten, 4 text; then the number of figures.</summary>
+    /// <summary>How EES shows the value, as <see cref="Formatting.DisplayFormat"/> has it: the style, 3 for automatically, and the number of figures.</summary>
     internal (byte Style, byte Digits) Format { get; set; } = (3, 3);
+    /// <summary>The same as text: F2 for two decimals, E3 for a power of ten, N5 for that many figures, T1 for a time, D1 for a date, H for hidden; empty for the automatic format.</summary>
+    /// <exception cref="FormatException">There is no such format.</exception>
+    public string Display
+    {
+        get => Formatting.DisplayFormat.Say(Format);
+        set
+        {
+            string text = value?.Trim() ?? "";
+            if (text == Display || Format.Style == Formatting.DisplayFormat.Text) return;
+            if (!Formatting.DisplayFormat.TryRead(text, out var format))
+                throw new FormatException($"'{text}' is no display format. Write F2 for two decimals, N5 for five figures, E3 for a power of ten, G4 for a power of a thousand, T1 or T2 for a time, D1 to D9 for a date, H to hide the variable, or nothing for the automatic format.");
+            Format = format;
+        }
+    }
+    /// <summary>The place among the key variables, from 1; 0 for a variable that is not one of them.</summary>
+    public int KeyOrder { get; set; }
+    /// <summary>What the Solution window says beside a key variable.</summary>
+    public string KeyComment { get; set; } = string.Empty;
     /// <summary>Position in the file's Variable Info table; embedded tables refer to variables by it. -1 for new variables.</summary>
     internal int RecordIndex { get; set; } = -1;
 }
@@ -73,6 +143,7 @@ public sealed partial class EesParametricTable
     public List<bool[]> IsInput { get; } = new();
     /// <summary>Text of string-variable cells, null elsewhere.</summary>
     public List<string?[]> Text { get; } = new();
+    public TableLook Look { get; } = new();
 
     public IEnumerable<string> InputColumns => Columns.Where((_, c) => IsInput.Any(r => r[c]));
     public IEnumerable<string> ComputedColumns => Columns.Where((_, c) => IsInput.Any(r => !r[c]));
@@ -178,6 +249,41 @@ public sealed partial class EesDocument
     public byte[]? RawPreVarTrailer { get; set; }
     public byte[]? RawPostVarTrailer { get; set; }
 
+    /// <summary>Records of the file whose variables were purged.</summary>
+    internal HashSet<int> PurgedRecords { get; } = new();
+
+    /// <summary>The variables that nothing in the model refers to.</summary>
+    /// <param name="solved">A solution of the equations: loops and ranges name variables that the text does not.</param>
+    public IReadOnlyList<EesVariableInfo> UnusedVariables(LseExecutionResult solved)
+    {
+        var used = new HashSet<string>(solved.VariableNames.Concat(solved.Store?.GetAllStringVariables().Select(t => t.Key) ?? Array.Empty<string>()), StringComparer.OrdinalIgnoreCase);
+        // What directives, functions and procedures name counts as well, but not what stands in comments.
+        used.UnionWith(Regex.Matches(Regex.Replace(EquationsText, @"\{[^{}$][^{}]*\}|""[^""\r\n]*""", " "), @"[A-Za-z][\w#\\`|]*\$?(\[[\d, ]+\])?").Select(m => m.Value.Replace(" ", "")));
+        used.UnionWith(ParametricTables.SelectMany(t => t.Columns));
+        used.UnionWith(Diagram?.Variables ?? Array.Empty<string>());
+        // Plots name the variables on their axes, with units behind them.
+        foreach (var series in Plots.SelectMany(p => p.ToPlotData().Series).Concat((PlotStates ?? Array.Empty<EesPlotState>()).SelectMany(p => p.Data.Series))) used.UnionWith(new[] { series.XName ?? "", series.Name ?? "" });
+        var known = Variables.DistinctBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(v => v.Name, StringComparer.OrdinalIgnoreCase);
+        var open = new Queue<string>(used);
+        while (open.TryDequeue(out string? name))
+            if (known.TryGetValue(name, out var v))
+                foreach (string? source in new[] { v.GuessFrom, v.LowerFrom, v.UpperFrom }) if (source != null && used.Add(source)) open.Enqueue(source);
+        return Variables.Where(v => !used.Contains(v.Name)).ToList();
+    }
+
+    /// <summary>
+    /// Forgets variables, as Purge Unused Variables does. In an .EES file only records at the end can be taken out, because others are referred
+    /// to by number; the rest lose their settings and give their place to new variables.
+    /// </summary>
+    public void Purge(IEnumerable<EesVariableInfo> variables)
+    {
+        foreach (var v in variables.ToList())
+        {
+            Variables.Remove(v);
+            if (v.RecordIndex >= 0) PurgedRecords.Add(v.RecordIndex);
+        }
+    }
+
     /// <summary>A copy with its own equations and Variable Info. The tables are shared: runs and macros fill them in.</summary>
     public EesDocument CloneForEditing()
     {
@@ -190,11 +296,15 @@ public sealed partial class EesDocument
         copy.Container = Container;
         copy.EezEntryName = EezEntryName;
         copy.EquationsText = EquationsText;
+        copy.PurgedRecords.UnionWith(PurgedRecords);
+        copy.Variables.RemoveAll(v => PurgedRecords.Contains(v.RecordIndex));
         for (int i = 0; i < Variables.Count; i++)
         {
             if (i == copy.Variables.Count) copy.Variables.Add(new EesVariableInfo { Name = Variables[i].Name });
             var (from, to) = (Variables[i], copy.Variables[i]);
             (to.GuessValue, to.HasNonDefaultGuess, to.LowerBound, to.UpperBound, to.Units) = (from.GuessValue, from.HasNonDefaultGuess, from.LowerBound, from.UpperBound, from.Units);
+            (to.GuessFrom, to.LowerFrom, to.UpperFrom) = (from.GuessFrom, from.LowerFrom, from.UpperFrom);
+            (to.Format, to.KeyOrder, to.KeyComment) = (from.Format, from.KeyOrder, from.KeyComment);
         }
         return copy;
     }
@@ -239,6 +349,7 @@ public sealed partial class EesDocument
             var guesses = Variables
                 .Where(v => !string.IsNullOrWhiteSpace(v.Name) && v.HasNonDefaultGuess && double.IsFinite(v.GuessValue))
                 .Select(v => $"{v.Name} = {v.GuessValue.ToString("G12", CultureInfo.InvariantCulture)}")
+                .Concat(Variables.Where(v => v.GuessFrom != null).Select(v => $"{v.Name} = {v.GuessFrom}"))
                 .ToList();
             if (guesses.Count > 0)
                 sb.AppendLine($"{{$GUESS {string.Join(", ", guesses)}}}");
@@ -251,18 +362,20 @@ public sealed partial class EesDocument
                     string hi = v.UpperBound.HasValue ? v.UpperBound.Value.ToString("G12", CultureInfo.InvariantCulture) : "1e300";
                     return $"{v.Name} = [{lo}, {hi}]";
                 })
+                .Concat(Variables.Where(v => v.LowerFrom != null || v.UpperFrom != null).Select(v => $"{v.Name} = [{v.LowerFrom}, {v.UpperFrom}]"))
                 .ToList();
             if (bounds.Count > 0)
                 sb.AppendLine($"{{$BOUNDS {string.Join(", ", bounds)}}}");
 
             // Emit variable units from Variable Info table if not already declared via $VarInfo
+            var told = eq.Contains("$VarInfo", StringComparison.OrdinalIgnoreCase) ? eq.Split('\n').Select(VariableDirective.Parse).OfType<VariableDirective>().ToList() : new();
             foreach (var v in Variables)
             {
                 if (!string.IsNullOrWhiteSpace(v.Name) && !string.IsNullOrWhiteSpace(v.Units) && v.Units != "-")
                 {
                     string safeUnit = NormalizeEesUnitText(v.Units);
                     if (!string.IsNullOrWhiteSpace(safeUnit) &&
-                        !Regex.IsMatch(eq, $@"(?mi)^\s*\$VarInfo\s+{Regex.Escape(v.Name)}\b"))
+                        VariableDirective.For(v.Name, told)?.Units == null)
                     {
                         sb.AppendLine($"$VarInfo {v.Name} units='{safeUnit}'");
                     }
@@ -283,13 +396,18 @@ public sealed partial class EesDocument
         if (MaxIterations >= 10)
             options.SolverSettings.MaxIterations = Math.Max(options.SolverSettings.MaxIterations, MaxIterations);
 
+        ApplyVariableInfo(options.SolverSettings);
+    }
+
+    /// <summary>Gives the solver the guesses and the limits of the variables.</summary>
+    public void ApplyVariableInfo(SolverSettings settings)
+    {
         foreach (var v in Variables)
         {
             if (string.IsNullOrWhiteSpace(v.Name)) continue;
-            if (v.HasNonDefaultGuess && double.IsFinite(v.GuessValue))
-                options.SolverSettings.SetGuessValue(v.Name, v.GuessValue);
-            if (v.LowerBound.HasValue || v.UpperBound.HasValue)
-                options.SolverSettings.SetBounds(v.Name, v.LowerBound, v.UpperBound);
+            if (v.HasNonDefaultGuess && double.IsFinite(v.GuessValue)) settings.SetGuessValue(v.Name, v.GuessValue);
+            if (v.LowerBound.HasValue || v.UpperBound.HasValue) settings.SetBounds(v.Name, v.LowerBound, v.UpperBound);
+            settings.SetSources(v.Name, v.GuessFrom, v.LowerFrom, v.UpperFrom);
         }
     }
 
@@ -408,7 +526,7 @@ public static partial class EesBinaryCodec
         if (IsBinaryEes(bytes))
             return ReadBinary(bytes);
 
-        string text = DecodeText(bytes);
+        string text = DecodeTextFile(bytes);
         if (path != null && path.EndsWith(".ris", StringComparison.OrdinalIgnoreCase))
             text = Analysis.RisConverter.ConvertToEes(text);
         return new EesDocument { IsBinarySource = false, EquationsText = text };
@@ -437,7 +555,8 @@ public static partial class EesBinaryCodec
 
     private static bool IsZip(ReadOnlySpan<byte> b) => b.Length > 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4;
 
-    private static string DecodeText(byte[] raw)
+    /// <summary>The content of a text file in whichever encoding it has.</summary>
+    internal static string DecodeTextFile(byte[] raw)
     {
         if (raw.Length >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, raw.Length - 2);
         int bom = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
@@ -554,6 +673,17 @@ public static partial class EesBinaryCodec
                     };
                     doc.Variables.Add(vInfo);
                 }
+                if (!layout.IsOld)
+                {
+                    var names = doc.Variables.ToDictionary(v => v.RecordIndex, v => v.Name);
+                    foreach (var v in doc.Variables)
+                    {
+                        string? Source(int offset) => BitConverter.ToUInt16(data, trOff + layout.Records + v.RecordIndex * layout.RecordSize + offset) is > 0 and var number ? names.GetValueOrDefault(number - 1) : null;
+                        (v.GuessFrom, v.LowerFrom, v.UpperFrom) = (Source(108), Source(110), Source(112));
+                        // Records of what EES made itself, such as (ITERATION$, have leftovers in this place.
+                        if (v.Name[0] != '(') v.KeyOrder = Math.Max(0, (int)BitConverter.ToInt16(data, trOff + layout.Records + v.RecordIndex * layout.RecordSize + 114));
+                    }
+                }
 
                 // Now decode post-variable trailer AFTER doc.Variables is populated so Parametric Tables can resolve 1-based variable indices!
                 int postStart = trOff + layout.Records + varCount * layout.RecordSize;
@@ -565,6 +695,8 @@ public static partial class EesBinaryCodec
                     bool HoldsText(int n) => n >= 1 && n <= varCount && ReadShortString(data, trOff + layout.Records + (n - 1) * layout.RecordSize, 30).EndsWith('$');
                     doc.Sections = layout.IsOld ? EesSections.ReadOld(doc.RawPostVarTrailer, HoldsText) : EesSections.Read(doc.RawPostVarTrailer, HoldsText);
                     doc.IsOldLayout = layout.IsOld;
+                    if (!layout.IsOld && EesKeyComments.Read(doc.RawPostVarTrailer, varCount) is { Length: > 0 } comments)
+                        foreach (var v in doc.Variables) v.KeyComment = comments[v.RecordIndex];
                     if (doc.Sections != null) EesTableContent.Read(doc.Sections, doc);
                     else doc.EndOfTables = TryExtractEmbeddedTables(doc.RawPostVarTrailer, doc.Variables, doc.ParametricTables, doc.EmbeddedLookupTables);
                 }
@@ -594,7 +726,8 @@ public static partial class EesBinaryCodec
         {
             doc.NoteOnSaving(before.Sections is { LacksDiagram: false } ? null : "This file was from before EES 9.37 and is now in the layout of today, without its Diagram window.");
             var anew = new EesDocument { EquationsText = NormalizeLineEndings(doc.EquationsText ?? "") + doc.TrailingMetaComments, UnitSystem = doc.UnitSystem, ResidualTolerance = doc.ResidualTolerance, ChangeTolerance = doc.ChangeTolerance, MaxIterations = doc.MaxIterations };
-            anew.Variables.AddRange(doc.Variables);
+            anew.Variables.AddRange(before.Variables.Select(o => doc.PurgedRecords.Contains(o.RecordIndex) ? new EesVariableInfo { Name = o.Name } : doc.Variables.First(v => v.RecordIndex == o.RecordIndex)));
+            anew.Variables.AddRange(doc.Variables.Where(v => v.RecordIndex < 0));
             anew.CopyContents(doc);
             anew.Sections = before.Sections;
             return BuildNew(anew, before);
@@ -626,9 +759,24 @@ public static partial class EesBinaryCodec
         // Variable records keep their positions (tables refer to them by index); new ones go at the end.
         var added = new List<EesVariableInfo>();
         var oldByIndex = before.Variables.ToDictionary(v => v.RecordIndex);
+        var free = doc.PurgedRecords.Order().ToList();
+        void WriteWhole(EesVariableInfo v, int index)
+        {
+            var record = new byte[EesVarRecordSize];
+            WriteVariableRecord(v, record, 0);
+            record.AsSpan(0, layout.RecordSize).CopyTo(tail.AsSpan(layout.Records + index * layout.RecordSize));
+        }
         foreach (var v in doc.Variables)
         {
-            if (v.RecordIndex < 0) { added.Add(v); continue; }
+            if (v.RecordIndex < 0)
+            {
+                // A new variable can have the place of one that was purged, and must have it when that one had its name.
+                if (free.Count == 0) { added.Add(v); continue; }
+                int place = Math.Max(0, free.FindIndex(i => oldByIndex[i].Name.Equals(v.Name, StringComparison.OrdinalIgnoreCase)));
+                WriteWhole(v, free[place]);
+                free.RemoveAt(place);
+                continue;
+            }
             var o = oldByIndex[v.RecordIndex];
             int r = layout.Records + v.RecordIndex * layout.RecordSize;
             if (v.Name != o.Name) { WriteShortString(v.Name, tail, r, 30); if (!layout.IsOld) WriteShortString(v.Name.ToUpperInvariant(), tail, r + 122, 30); }
@@ -637,7 +785,19 @@ public static partial class EesBinaryCodec
             if (v.GuessValue != o.GuessValue) WriteFloat80(v.GuessValue, tail, r + 41);
             if (v.LowerBound != o.LowerBound) WriteLowerBound(v.LowerBound, tail, r + 51);
             if (v.UpperBound != o.UpperBound) WriteUpperBound(v.UpperBound, tail, r + 61);
+            if (v.Format != o.Format) (tail[r + 74], tail[r + 75]) = v.Format;
             if (v.Units != o.Units) WriteShortString(v.Units, tail, r + 77, 44);
+            if (v.KeyOrder != o.KeyOrder && !layout.IsOld) BitConverter.GetBytes((short)v.KeyOrder).CopyTo(tail, r + 114);
+        }
+        int variablesBefore = tail.Length >= layout.Records ? BitConverter.ToUInt16(tail, layout.Count) : 0;
+        if (free.Count > 0)
+        {
+            // Records after the last one in use can go. The others have to stay, because tables, plots and the Diagram refer to records by number.
+            int count = BitConverter.ToUInt16(tail, layout.Count), kept = count;
+            while (kept > 0 && free.Contains(kept - 1)) kept--;
+            foreach (int index in free.Where(i => i < kept)) WriteWhole(new EesVariableInfo { Name = oldByIndex[index].Name }, index);
+            BitConverter.GetBytes((ushort)kept).CopyTo(tail, layout.Count);
+            tail = tail[..(layout.Records + kept * layout.RecordSize)].Concat(tail[(layout.Records + count * layout.RecordSize)..]).ToArray();
         }
         if (added.Count > 0 && tail.Length >= layout.Records &&
             (layout.IsOld || BitConverter.ToUInt32(tail, TrailerRecSizeOffset) == EesVarRecordSize))
@@ -654,11 +814,18 @@ public static partial class EesBinaryCodec
             BitConverter.GetBytes((ushort)(count + added.Count)).CopyTo(tail, layout.Count);
             tail = tail[..insertAt].Concat(records).Concat(tail[insertAt..]).ToArray();
         }
+        if (!layout.IsOld && tail.Length >= layout.Records) WriteSources(doc, before, tail);
         if (before.Sections is { } sections && !layout.IsOld)
         {
             int start = TrailerVarRecordsOffset + BitConverter.ToUInt16(tail, TrailerVarCountOffset) * EesVarRecordSize;
             WriteContents(sections, doc, before, IndexOfVariables(tail));
             tail = tail[..start].Concat(sections.Write()).ToArray();
+        }
+        if (!layout.IsOld && tail.Length >= layout.Records)
+        {
+            int count = BitConverter.ToUInt16(tail, layout.Count), start = layout.Records + count * layout.RecordSize;
+            if (count != variablesBefore || doc.Variables.Any(v => v.KeyComment != (oldByIndex.GetValueOrDefault(v.RecordIndex)?.KeyComment ?? "")))
+                tail = tail[..start].Concat(EesKeyComments.Replace(tail[start..], variablesBefore, CommentsByRecord(doc, tail, 0))).ToArray();
         }
 
         byte[] result = new byte[HeaderSize + payload.Length + tail.Length];
@@ -667,6 +834,14 @@ public static partial class EesBinaryCodec
         payload.CopyTo(result, HeaderSize);
         tail.CopyTo(result, HeaderSize + payload.Length);
         return result;
+    }
+
+    /// <summary>The comments of the key variables in the order of the records of a file.</summary>
+    private static List<string> CommentsByRecord(EesDocument doc, byte[] file, int start)
+    {
+        var comments = doc.Variables.Where(v => v.KeyComment.Length > 0).GroupBy(v => v.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().KeyComment, StringComparer.OrdinalIgnoreCase);
+        return Enumerable.Range(0, BitConverter.ToUInt16(file, start + TrailerVarCountOffset))
+            .Select(i => comments.GetValueOrDefault(ReadShortString(file, start + TrailerVarRecordsOffset + i * EesVarRecordSize, 30), "")).ToList();
     }
 
     /// <summary>Variables that only a Parametric table names; its columns refer to the variables of the file.</summary>
@@ -706,6 +881,28 @@ public static partial class EesBinaryCodec
         if (value.HasValue) WriteFloat80(value.Value, buf, offset); else WriteEesPosInfSentinel(buf, offset);
     }
 
+    /// <summary>The numbers of the variables whose values are guesses or limits of others: they can only be written once all records are there.</summary>
+    /// <param name="before">The document as it was in the file, whose fields stay where nothing changed; null for a new file.</param>
+    private static void WriteSources(EesDocument doc, EesDocument? before, byte[] file, int start = 0)
+    {
+        int count = BitConverter.ToUInt16(file, start + TrailerVarCountOffset), first = start + TrailerVarRecordsOffset;
+        var records = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < count; i++) records.TryAdd(ReadShortString(file, first + i * EesVarRecordSize, 30), i);
+        var old = before?.Variables.ToDictionary(v => v.RecordIndex);
+        foreach (var v in doc.Variables)
+        {
+            var o = v.RecordIndex >= 0 ? old?.GetValueOrDefault(v.RecordIndex) : null;
+            if (o == null && v.GuessFrom == null && v.LowerFrom == null && v.UpperFrom == null) continue;
+            if (!records.TryGetValue(v.Name, out int own)) continue;
+            int record = first + (o != null ? v.RecordIndex : own) * EesVarRecordSize;
+            void Put(int offset, string? now, string? was)
+            {
+                if (now != was) BitConverter.GetBytes((ushort)(now != null && records.TryGetValue(now, out int source) ? source + 1 : 0)).CopyTo(file, record + offset);
+            }
+            Put(108, v.GuessFrom, o?.GuessFrom); Put(110, v.LowerFrom, o?.LowerFrom); Put(112, v.UpperFrom, o?.UpperFrom);
+        }
+    }
+
     private static void WriteVariableRecord(EesVariableInfo v, byte[] buf, int r)
     {
         WriteShortString(v.Name, buf, r, 30);
@@ -718,6 +915,7 @@ public static partial class EesBinaryCodec
         // Display: automatic format with 3 figures, shown.
         BitConverter.GetBytes((ushort)v.SolveBlock).CopyTo(buf, r + 72);
         (buf[r + 0x4A], buf[r + 0x4B]) = (v.Name?.EndsWith('$') == true ? (byte)4 : v.Format.Style, v.Format.Digits);
+        BitConverter.GetBytes((short)v.KeyOrder).CopyTo(buf, r + 114);
         buf[r + 0x74] = 2; buf[r + 0x75] = 0x80;
         buf[r + 0x78] = 1;
         buf[r + 0xBD] = 8; buf[r + 0xBE] = 0x80;
@@ -787,6 +985,7 @@ public static partial class EesBinaryCodec
         {
             WriteVariableRecord(doc.Variables[i], buf, tr + TrailerVarRecordsOffset + i * EesVarRecordSize);
         }
+        WriteSources(doc, null, buf, tr);
 
         byte[] contents;
         if (doc.RawPostVarTrailer is { Length: > 0 } raw) contents = raw;
@@ -794,7 +993,7 @@ public static partial class EesBinaryCodec
         {
             EesSections sections = before?.Sections ?? EesSections.New();
             WriteContents(sections, doc, before ?? new EesDocument(), IndexOfVariables(buf[tr..]));
-            contents = sections.Write();
+            contents = EesKeyComments.Replace(sections.Write(), 0, CommentsByRecord(doc, buf, tr));
         }
         return buf.Concat(contents).ToArray();
     }

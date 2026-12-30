@@ -27,6 +27,8 @@ public sealed class LseRunOptions
     public string? ModelPath { get; set; }
     public LookupTableStore? LookupTables { get; set; }
     public bool FailOnUnitMismatch { get; set; }
+    /// <summary>For Check/Format: reads the model, counts its equations and checks its units, but does not solve it.</summary>
+    public bool CheckOnly { get; set; }
     public bool AutoUnits { get; set; }
     public Dictionary<string, double>? Overrides { get; set; }
     /// <summary>Text variables that are given outside the equations.</summary>
@@ -90,6 +92,8 @@ public sealed class LseExecutionResult
     public bool SolveSucceeded { get; set; }
     public bool Succeeded => ParseSucceeded && SolveSucceeded;
     public string? FailureMessage { get; set; }
+    /// <summary>The Parametric Table that supplies what is missing for a solution; null when it is not that.</summary>
+    public string? NeedsTable { get; set; }
     public EesFileNode? Ast { get; set; }
     public EesFileNode? DiscretizedAst { get; set; }
     public PdeDiscretizationInfo? PdeInfo { get; set; }
@@ -101,7 +105,14 @@ public sealed class LseExecutionResult
     public List<BuckinghamPiResult> BuckinghamPiResults { get; } = new();
     public Dictionary<string, List<double>> IntegralTable { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<PlotData> Plots { get; } = new();
-    public List<string> FormattedEquations { get; } = new();
+    private List<string>? _formattedEquations;
+    /// <summary>The equations as in a book, made when someone looks at them.</summary>
+    public List<string> FormattedEquations => Ast == null ? new() : _formattedEquations ??= FormattedEquationRenderer.RenderUnicode(Ast).ToList();
+    internal string SourceText { get; set; } = "";
+    internal string ExpandedText { get; set; } = "";
+    /// <summary>The equations in mathematical notation with the comments between them, as the Formatted Equations window shows them.</summary>
+    public List<Formatting.MathNotation.Entry> Notation(bool withNotes = true, bool withUnits = true)
+        => Ast == null ? new() : Formatting.MathNotation.Of(Ast, SourceText, ExpandedText, withNotes, withUnits);
     public List<ParametricTableResult> ParametricTables { get; } = new();
     public double ElapsedMs { get; set; }
 }
@@ -138,6 +149,9 @@ public sealed class PreparedLseModel
 
     /// <summary>The unit check of the first table run; the runs of a table differ in values, not in units.</summary>
     internal Tuple<int, UnitCheckReport>? TableUnitCheck { get; set; }
+
+    /// <summary>The equations with their loops written out, from the first run.</summary>
+    internal ExpandedStatements? Expansion { get; set; }
 }
 
 /// <summary>
@@ -151,41 +165,109 @@ public static partial class LseEngine
 
     public static EesFileNode ParseToAst(string sourceText)
     {
-        var inputStream = new AntlrInputStream(sourceText);
-        var lexer = new EesLexer(inputStream);
-        var tokenStream = new CommonTokenStream(lexer);
-        var parser = new EesParser(tokenStream);
         var lines = SourceLines.Of(sourceText);
-        var errorListener = new BetterErrorListener(lines);
-        parser.RemoveErrorListeners();
-        lexer.RemoveErrorListeners();
-        lexer.AddErrorListener(errorListener);
-
-        // Two-stage parsing: the fast SLL prediction accepts nearly every valid text, and whatever it accepts is what full LL
-        // prediction gives. Only a text it rejects is parsed again, with full prediction and error reporting.
-        EesParser.EesFileContext parseTree;
-        parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.SLL;
-        parser.ErrorHandler = new BailErrorStrategy();
-        try
+        var reader = new EquationReader(sourceText, lines);
+        var file = new EesFileNode();
+        AntlrInputStream? characters = null;
+        (int Index, int Line)? before = null;
+        while (!reader.AtEnd)
         {
-            parseTree = parser.eesFile();
+            var place = reader.Place;
+            if (!reader.AtDefinition && reader.Next() is { } statement) { file.Statements.Add(statement); before = place; continue; }
+            characters ??= new AntlrInputStream(sourceText);
+            if (reader.AtDefinition && Definition(characters, place, lines, file) is { } next)
+            {
+                if (next < 0) break;
+                before = null;
+                if (reader.ContinueAt(next)) continue;
+                place = reader.Place;
+            }
+            // From the statement before, because the words of a message depend on what a mistake comes after.
+            if (before != null) file.Statements.RemoveAt(file.Statements.Count - 1);
+            Add(ParseByGrammar(characters, before ?? place, lines), file);
+            break;
         }
+        return file;
+    }
+
+    /// <summary>What the grammar files alone make of a text. <see cref="ParseToAst"/> gives the same, faster.</summary>
+    internal static EesFileNode ParseByGrammar(string sourceText) => ParseByGrammar(new AntlrInputStream(sourceText), (0, 1), SourceLines.Of(sourceText));
+
+    /// <summary>
+    /// Two-stage parsing: the fast SLL prediction accepts nearly every valid text, and whatever it accepts is what full LL
+    /// prediction gives. Only a text it rejects is parsed again, with full prediction and error reporting.
+    /// </summary>
+    private static EesFileNode ParseByGrammar(AntlrInputStream characters, (int Index, int Line) from, SourceLines? lines)
+    {
+        var errorListener = new BetterErrorListener(lines);
+        var parser = FastParser(characters, from, errorListener);
+        var tokens = (CommonTokenStream)parser.TokenStream;
+        EesParser.EesFileContext tree;
+        try { tree = parser.eesFile(); }
         catch (Antlr4.Runtime.Misc.ParseCanceledException)
         {
-            tokenStream.Seek(0);
+            tokens.Seek(0);
             parser.Reset();
             parser.AddErrorListener(errorListener);
             parser.ErrorHandler = new DefaultErrorStrategy();
             parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.LL;
-            parseTree = parser.eesFile();
+            tree = parser.eesFile();
         }
-        if (lines != null)
-            foreach (var token in tokenStream.GetTokens().OfType<CommonToken>()) token.Line = lines.Own(token.Line);
-        var astBuilder = new AstBuilderVisitor();
-        var root = astBuilder.VisitEesFile(parseTree);
-        if (root is not EesFileNode fileNode)
-            throw new InvalidOperationException("AST root was not EesFileNode.");
-        return fileNode;
+        UseOwnLines(tokens, lines);
+        return (EesFileNode)new AstBuilderVisitor().VisitEesFile(tree);
+    }
+
+    private static EesParser FastParser(AntlrInputStream characters, (int Index, int Line) from, BetterErrorListener errorListener)
+    {
+        characters.Seek(from.Index);
+        int column = 0;
+        while (column < from.Index && characters.LA(-1 - column) != '\n') column++;
+        var lexer = new EesLexer(characters) { Line = from.Line, Column = column };
+        lexer.RemoveErrorListeners();
+        lexer.AddErrorListener(errorListener);
+        var parser = new EesParser(new CommonTokenStream(lexer)) { ErrorHandler = new BailErrorStrategy() };
+        parser.RemoveErrorListeners();
+        parser.Interpreter.PredictionMode = Antlr4.Runtime.Atn.PredictionMode.SLL;
+        return parser;
+    }
+
+    /// <summary>
+    /// Reads one function, procedure or subprogram and tells where the text goes on, -1 for its end. Null when that is not certain: with a
+    /// mistake, or when more follows on the line of its END.
+    /// </summary>
+    private static int? Definition(AntlrInputStream characters, (int Index, int Line) from, SourceLines? lines, EesFileNode file)
+    {
+        try
+        {
+            var parser = FastParser(characters, from, new BetterErrorListener(lines));
+            var tokens = (CommonTokenStream)parser.TokenStream;
+            var item = parser.topLevelItem();
+            var next = tokens.LT(1);
+            if (next.Type != TokenConstants.EOF && tokens.LT(-1).Type != EesLexer.SEMI) return null;
+            UseOwnLines(tokens, lines);
+            switch (new AstBuilderVisitor().Visit(item))
+            {
+                case FunctionDefNode function: file.Functions.Add(function); break;
+                case ProcedureDefNode procedure: file.Procedures.Add(procedure); break;
+                case SubprogramDefNode subprogram: file.Subprograms.Add(subprogram); break;
+                default: return null;
+            }
+            return next.Type == TokenConstants.EOF ? -1 : next.StartIndex;
+        }
+        catch (Exception mistake) when (mistake is Antlr4.Runtime.Misc.ParseCanceledException or ParsingException) { return null; }
+    }
+
+    private static void UseOwnLines(CommonTokenStream tokens, SourceLines? lines)
+    {
+        if (lines != null) foreach (var token in tokens.GetTokens().OfType<CommonToken>()) token.Line = lines.Own(token.Line);
+    }
+
+    private static void Add(EesFileNode part, EesFileNode whole)
+    {
+        whole.Functions.AddRange(part.Functions);
+        whole.Procedures.AddRange(part.Procedures);
+        whole.Subprograms.AddRange(part.Subprograms);
+        whole.Statements.AddRange(part.Statements);
     }
 
     /// <summary>The version of LibreSolvE, as every frontend shows it.</summary>
@@ -210,7 +292,10 @@ public static partial class LseEngine
         var (source, opts) = PrepareDocument(doc, path, options);
         var res = Run(source, opts);
         if (res.SolveReport is { Underspecified: true } rep && doc.ParametricTables.FirstOrDefault(t => t.InputColumns.Any(c => rep.FreeVariables.Contains(c, StringComparer.OrdinalIgnoreCase))) is { } table)
+        {
+            res.NeedsTable = table.Name;
             res.FailureMessage += $" Parametric Table '{table.Name}' supplies {string.Join(", ", table.InputColumns)}: solve the table instead (F3, or --solve-table).";
+        }
         return res;
     }
 
@@ -295,6 +380,7 @@ public static partial class LseEngine
             var pp = EesPreprocessor.Process(sourceText, ppCtx);
             (result.DataDirectives, result.MacroAfter, result.MacroAfterEveryRun) = (pp.DataDirectives, pp.MacroAfterSource, pp.MacroAfterEveryRun);
             string expandedSource = pp.ExpandedSource;
+            // A long text is read while its directives and units are looked up.
             var superset = SupersetDirectiveParser.Extract(expandedSource);
             var unitsDict = UnitParser.ExtractUnitsFromSource(expandedSource);
             if (options.VariableUnits != null)
@@ -309,7 +395,7 @@ public static partial class LseEngine
             var fileNode = ParseToAst(expandedSource);
             result.ParseSucceeded = true;
             result.Ast = fileNode;
-            result.FormattedEquations.AddRange(FormattedEquationRenderer.RenderUnicode(fileNode));
+            (result.SourceText, result.ExpandedText) = (sourceText, expandedSource);
 
             var activeLookupTables = options.LookupTables ?? new LookupTableStore();
             var (givenNumbers, givenTexts) = Session.InputDirectives.Read(pp.DataDirectives, fileNode, options, activeLookupTables);
@@ -330,15 +416,13 @@ public static partial class LseEngine
                 foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
                 foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
                 // Extract $VarInfo units='...' targets before converting literals to coherent SI
-                foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
-                {
-                    var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-                    if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
-                }
+                foreach (var info in VariableDirective.In(execAst).Where(i => i.Units != null))
+                    foreach (string name in info.IsWholeArray ? autoDisplayUnits.Keys.Where(info.Names).Append(info.Name).ToList() : info.Targets()) autoDisplayUnits[name] = info.Units!;
                 execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
             }
 
             var settings = options.SolverSettings.Clone();
+            settings.LooksForFreeVariables = options.Overrides == null;
             if (superset.RequestedSolver.HasValue) settings.SolverType = superset.RequestedSolver.Value;
             if (pdeInfo?.RequestedOdeMethod.HasValue == true) settings.OdeMethod = pdeInfo.RequestedOdeMethod.Value;
             if (superset.RequestedOdeMethod.HasValue) settings.OdeMethod = superset.RequestedOdeMethod.Value;
@@ -347,6 +431,7 @@ public static partial class LseEngine
             Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
             foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
             foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
+            foreach (var (name, guess, lower, upper) in superset.Sources) settings.SetSources(name, guess, lower, upper);
 
             var store = new VariableStore();
             var registry = new FunctionRegistry();
@@ -373,7 +458,8 @@ public static partial class LseEngine
                 SourceEesDocument = options.SourceEesDocument,
                 DiagramInputs = options.DiagramInputs,
                 ComplexUnit = pp.ComplexUnit,
-                GivenToComplex = givenNumbers
+                GivenToComplex = givenNumbers,
+                CheckOnly = options.CheckOnly
             };
             if (options.DiagramInputs != null)
             {
@@ -386,7 +472,7 @@ public static partial class LseEngine
 
             if (SolverTrace.From(pp.DataDirectives, settings) is { } trace) settings.Trace = trace;
             executor.Execute(execAst, superset.PlotCommands);
-            bool solved = executor.SolveRemainingAlgebraicEquations();
+            bool solved = !options.CheckOnly && executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
             settings.Trace?.WriteTo(activeLookupTables);
             if (ok) executor.CombineComplex();
@@ -432,7 +518,7 @@ public static partial class LseEngine
             result.Store = store;
             result.Executor = executor;
             result.BoundInputs = executor.BoundInputs.Concat(DiagramTextInputs(options.SourceEesDocument, options.DiagramInputs, execAst, store)).ToList();
-            if (ok) result.Notes = pp.Remarks.Concat(NotesOf(executor, store)).ToList();
+            if (ok) result.Notes = pp.Remarks.Concat(NotesOf(executor, store)).Concat(executor.LastSolveReport?.Remarks ?? new()).ToList();
             result.SolveReport ??= executor.LastSolveReport;
             result.UnitReport = executor.LastUnitReport;
             result.UnitSystem = registry.UnitSystem;
@@ -454,6 +540,8 @@ public static partial class LseEngine
                 ok = false;
                 result.FailureMessage = string.Join("; ", result.UnitReport.Issues.Where(i => i.Severity == UnitIssueSeverity.Error).Select(i => i.Message));
             }
+            else if (options.CheckOnly)
+                result.FailureMessage = executor.HasErrors ? string.Join("; ", executor.ExecutionErrors) : null;
             else if (!ok)
             {
                 result.FailureMessage = executor.HasErrors
@@ -480,7 +568,7 @@ public static partial class LseEngine
         catch (Exception ex)
         {
             result.SolveSucceeded = false;
-            result.FailureMessage = $"{ex.GetType().Name}: {ex.Message}";
+            result.FailureMessage = $"{ex.GetType().Name}: {Evaluation.CallTrace.Describe(ex)}";
         }
 
         result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
@@ -523,11 +611,8 @@ public static partial class LseEngine
             autoDisplayUnits = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var kvp in unitsDict) autoDisplayUnits[kvp.Key] = kvp.Value;
             foreach (var kvp in superset.DisplayUnits) autoDisplayUnits[kvp.Key] = kvp.Value;
-            foreach (var dir in execAst.Statements.OfType<DirectiveNode>())
-            {
-                var vm = Regex.Match(dir.Text, @"^\s*\$VarInfo\s+([A-Za-z][A-Za-z0-9_]*)\b.*?\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
-                if (vm.Success) autoDisplayUnits[vm.Groups[1].Value] = vm.Groups[2].Value;
-            }
+            foreach (var info in VariableDirective.In(execAst).Where(i => i.Units != null))
+                foreach (string name in info.IsWholeArray ? autoDisplayUnits.Keys.Where(info.Names).Append(info.Name).ToList() : info.Targets()) autoDisplayUnits[name] = info.Units!;
             execAst = ConvertAstLiteralsToCoherentSI(execAst, autoDisplayUnits);
         }
 
@@ -540,6 +625,7 @@ public static partial class LseEngine
         Session.InputDirectives.ApplyStopCriteria(pp.DataDirectives, settings);
         foreach (var kvp in superset.Guesses) settings.SetGuessValue(kvp.Key, kvp.Value);
         foreach (var kvp in superset.Bounds) settings.SetBounds(kvp.Key, kvp.Value.Min, kvp.Value.Max);
+        foreach (var (name, guess, lower, upper) in superset.Sources) settings.SetSources(name, guess, lower, upper);
 
         EesFileNode? doLastAst = !string.IsNullOrWhiteSpace(pp.DoLastSource) ? ParseToAst(pp.DoLastSource) : null;
 
@@ -627,8 +713,10 @@ public static partial class LseEngine
                 ComplexUnit = model.ComplexUnit, GivenToComplex = model.ComplexUnit == null || overrides == null ? model.GivenNumbers : new Dictionary<string, double>(model.GivenNumbers.Where(g => !overrides.ContainsKey(g.Key)).Concat(overrides), StringComparer.OrdinalIgnoreCase) };
             if (model.LookupTables != null) executor.LookupTables = model.LookupTables;
             if (inTableRun) executor.EarlierUnitCheck = model.TableUnitCheck;
+            executor.Expansion = model.Expansion;
 
             executor.Execute(model.ExecAst, null);
+            model.Expansion ??= executor.Expansion;
             if (inTableRun && executor.LastUnitReport != null) model.TableUnitCheck ??= Tuple.Create(executor.ExpandedEquationCount, executor.LastUnitReport);
             bool solved = executor.SolveRemainingAlgebraicEquations();
             bool ok = solved && !executor.HasErrors;
@@ -667,7 +755,7 @@ public static partial class LseEngine
         catch (Exception ex)
         {
             result.SolveSucceeded = false;
-            result.FailureMessage = $"{ex.GetType().Name}: {ex.Message}";
+            result.FailureMessage = $"{ex.GetType().Name}: {Evaluation.CallTrace.Describe(ex)}";
         }
         result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
         return result;
@@ -723,8 +811,7 @@ public static partial class LseEngine
                 // ApplyAutoUnitsDisplayConversion converts to the requested display unit after solving.
                 if (dir.Text.TrimStart().StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase))
                 {
-                    string stripped = Regex.Replace(dir.Text, @"\bunits\s*=\s*'[^']*'", "", RegexOptions.IgnoreCase);
-                    return new DirectiveNode(stripped) { Line = dir.Line };
+                    return new DirectiveNode(VariableDirective.InSI(dir.Text)) { Line = dir.Line };
                 }
                 return dir;
 
@@ -784,8 +871,9 @@ public static partial class LseEngine
             double siVal = store.GetVariable(varName);
             if (!double.IsFinite(siVal)) continue;
 
-            if (displayUnits.TryGetValue(varName, out string? targetUnit) &&
-                DimensionalUnits.TryParse(targetUnit, out var targetDv))
+            if (!displayUnits.TryGetValue(varName, out string? targetUnit) && varName.EndsWith(']')) displayUnits.TryGetValue(varName[..varName.IndexOf('[')] + "[]", out targetUnit);
+            if (targetUnit?.EndsWith('$') == true && store.HasStringVariable(targetUnit)) targetUnit = store.GetStringVariable(targetUnit);
+            if (targetUnit != null && DimensionalUnits.TryParse(targetUnit, out var targetDv))
             {
                 // Verify dimensional compatibility before converting back to target display unit
                 if (unitReport != null &&

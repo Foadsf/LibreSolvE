@@ -17,7 +17,11 @@ internal sealed partial class WorkbenchWindow
     /// <summary>The Diagram that is on the screen and what it does with keys.</summary>
     private (Toplevel Screen, Func<Key, bool> Keys)? _screen;
 
-    private void MarkSaved() => (_saved, _savedDiagram) = (Source, _doc.Diagram?.Version ?? 0);
+    private void MarkSaved()
+    {
+        (_saved, _savedDiagram, _tablesChanged, _variablesChanged) = (Source, _doc.Diagram?.Version ?? 0, false, false);
+        DropAutosave();
+    }
 
     private void ShowDiagram(int window)
     {
@@ -31,6 +35,7 @@ internal sealed partial class WorkbenchWindow
         }
         var diagram = _doc.Diagram!;
         DiagramItem? selected = null;
+        IReadOnlyList<DiagramItem> copies = Array.Empty<DiagramItem>();
         diagram.IsShown = true; // EES reads the controls only while the window is open
 
         var screen = new Window("") { X = 0, Y = 0, Width = Dim.Fill(), Height = Dim.Fill(), ColorScheme = StudioBase };
@@ -90,7 +95,7 @@ internal sealed partial class WorkbenchWindow
             scroll.ContentOffset = at;
             var controls = scroll.Subviews[0].Subviews;
             if (focus > 0 && focus < controls.Count) controls[focus].SetFocus(); else controls.FirstOrDefault(v => v.CanFocus)?.SetFocus();
-            foot.Text = editing ? $" EDIT {(selected == null ? "" : Describe(selected) + "  ")}Tab next  Arrows move  Shift+Arrows size  Enter change  Ins add  Del remove  F4 done"
+            foot.Text = editing ? $" EDIT {(selected == null ? "" : Describe(selected) + "  ")}Tab next  Arrows move  Shift+Arrows size  Enter change  Ins add  Del remove  F5 commands  Ctrl+Z undo  F4 done"
                 : $" Tab next  F2 Solve  F3 Animate  F4 Edit  {(diagram.Windows.Count > 1 ? "Ctrl+W windows  " : "")}Esc close";
             filling = false;
             screen.SetNeedsDisplay();
@@ -132,6 +137,7 @@ internal sealed partial class WorkbenchWindow
             {
                 if (selected == null) return;
                 var r = selected.Rect;
+                diagram.BeginChange();
                 Change(() => diagram.Move(selected, new DiagramRect(Math.Max(0, r.Left + x), Math.Max(0, r.Top + y), w == 0 ? r.Width : Math.Max(4, r.Width + w), h == 0 ? r.Height : Math.Max(4, r.Height + h))));
             }
             switch (key)
@@ -146,10 +152,14 @@ internal sealed partial class WorkbenchWindow
                 case Key.CursorRight | Key.ShiftMask: Move(0, 0, dx, 0); break;
                 case Key.CursorUp | Key.ShiftMask: Move(0, 0, 0, -dy); break;
                 case Key.CursorDown | Key.ShiftMask: Move(0, 0, 0, dy); break;
-                case Key.Enter: if (selected != null) { EditDiagramItem(diagram, selected); Draw(); } break;
+                case Key.Enter: if (selected != null) { diagram.BeginChange(); EditDiagramItem(diagram, selected); Draw(); } break;
                 case Key.InsertChar: Insert(); break;
+                case Key.F5: Commands(); break;
+                case Key.CtrlMask | Key.Z: if (!diagram.Undo()) foot.Text = " Nothing to take back."; else { selected = null; Draw(); } break;
+                case Key.CtrlMask | Key.Y: if (!diagram.Redo()) foot.Text = " Nothing to do again."; else { selected = null; Draw(); } break;
                 case Key.DeleteChar:
                     if (selected == null || MessageBox.Query("Diagram", $"Remove {Describe(selected)}?", "Remove", "Cancel") != 0) break;
+                    diagram.BeginChange();
                     diagram.Remove(selected);
                     Select(null);
                     break;
@@ -160,8 +170,42 @@ internal sealed partial class WorkbenchWindow
             return true;
         }
 
+        // What the menu of the right mouse button has in the window app.
+        void Commands()
+        {
+            var item = selected;
+            var can = new List<(string Name, Action Run)>();
+            if (item != null)
+            {
+                can.Add(("Copy", () => copies = Diagram.Copy(new[] { item })));
+                can.Add(("Duplicate", () => selected = diagram.Paste(Diagram.Copy(new[] { item }), window).FirstOrDefault()));
+            }
+            if (copies.Count > 0) can.Add(("Paste", () => selected = diagram.Paste(copies, window).FirstOrDefault()));
+            if (item != null)
+            {
+                foreach (var (name, order) in new[] { ("Move to front", DiagramOrder.ToFront), ("Move forward", DiagramOrder.Forward), ("Move backward", DiagramOrder.Backward), ("Move to back", DiagramOrder.ToBack) })
+                    can.Add((name, () => diagram.Arrange(new[] { item }, order)));
+                if (Diagram.CanTurn(item))
+                {
+                    can.Add(("Flip horizontal", () => diagram.Flip(item, true)));
+                    can.Add(("Flip vertical", () => diagram.Flip(item, false)));
+                    can.Add(("Rotate 90 degrees left", () => diagram.Turn(item, 90)));
+                    can.Add(("Rotate 90 degrees right", () => diagram.Turn(item, -90)));
+                }
+                if (Diagram.IsGroup(item)) can.Add(("Ungroup", () => selected = diagram.Ungroup(item).FirstOrDefault()));
+            }
+            var drawn = Items().Where(Diagram.CanGroup).ToList();
+            if (drawn.Count > 1) can.Add(("Group all drawings and texts", () => selected = diagram.Group(drawn)));
+            if (can.Count == 0) { foot.Text = " Select an item first (Tab)."; return; }
+            int chosen = PickFrom("Diagram", can.Select(c => c.Name).ToArray(), 0);
+            if (chosen < 0) return;
+            diagram.BeginChange();
+            Change(can[chosen].Run);
+        }
+
         void Insert()
         {
+            diagram.BeginChange();
             var kinds = new[] { DiagramKind.Text, DiagramKind.Input, DiagramKind.Output, DiagramKind.Line, DiagramKind.Box, DiagramKind.Ellipse, DiagramKind.CalculateButton, DiagramKind.CheckBox, DiagramKind.RadioGroup };
             int chosen = PickFrom("Add to the Diagram", new[] { "Text", "Input variable", "Output variable", "Line", "Box", "Ellipse", "Calculate button", "Check box", "Radio buttons" }, 0);
             if (chosen < 0) return;

@@ -187,11 +187,13 @@ public partial class StatementExecutor
         _odeHelperEquations.Clear();
         _deferredStringAssignments.Clear();
         _callStatements.Clear();
+        _expandedCalls.Clear();
         _integralSpecs.Clear();
         _innerIntegrals.Clear();
         _integralTable.Clear();
         _createdPlots.Clear();
         _executionErrors.Clear();
+        _varInfo.Clear();
 
         if (commentPlotCommands != null)
             foreach (var cmd in commentPlotCommands)
@@ -216,9 +218,7 @@ public partial class StatementExecutor
         SeedConstantScalars(fileNode.Statements);
 
         // 4. Expand DUPLICATE loops & flatten array accesses into concrete equations
-        var flatStatements = new List<StatementNode>();
-        ExpandStatements(fileNode.Statements, new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), flatStatements);
-        flatStatements = InlineSubprograms(flatStatements);
+        var flatStatements = InlineSubprograms(WriteOut(fileNode.Statements));
         if (ComplexUnit != null) _complex = new ComplexMode(ComplexUnit, flatStatements);
 
         // 5. Attach inline NumberNode units (`T = 50 [C]`) to VariableStore
@@ -302,9 +302,14 @@ public partial class StatementExecutor
             }
         }
 
+        ApplyLaterVarInfo();
+        if (_solverSettings.LetterDefaults != null)
+            foreach (string name in _allExpandedEquations.SelectMany(e => new[] { e.LeftHandSide, e.RightHandSide }).Concat(_callStatements.SelectMany(c => c.Inputs.Concat(c.Outputs))).SelectMany(CollectVars).Distinct(StringComparer.OrdinalIgnoreCase))
+                if (_solverSettings.DefaultFor(name) is { Units.Length: > 0 } start && string.IsNullOrWhiteSpace(_variableStore.GetUnit(name))) _variableStore.SetUnit(name, start.Units);
+
         // 7. Static bidirectional dimensional-homogeneity & scale check
         ExpandedEquationCount = _allExpandedEquations.Count;
-        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem);
+        LastUnitReport = EarlierUnitCheck?.Item1 == ExpandedEquationCount ? EarlierUnitCheck.Item2 : UnitChecker.Check(WithToldUnits(written ?? _allExpandedEquations), written == null ? _variableStore.GetAllUnits() : WithUnitsOfOne(_variableStore.GetAllUnits()), _functionRegistry.UnitSystem, Session.UnitCheckLines.Unchecked(_directives), _variableStore.ConstantUnits());
         // Propagate inferred canonical units onto previously unannotated variables
         foreach (var kvp in LastUnitReport.InferredUnits)
         {
@@ -320,11 +325,18 @@ public partial class StatementExecutor
 
         // 8. Expand PROCEDURE calls into one equation per output
         ExpandProcedureCalls();
+        ApplyLaterVarInfo(); // the outputs of the calls
 
         var afterIntegration = SetAsideIntegralValues();
 
         // 9. Run explicit sequential pass for constant / direct equations (before ODEs & simultaneous solve)
         RunDirectEvaluationPass(_algebraicEquations);
+
+        if (CheckOnly)
+        {
+            CloseOpenSystem(includeIntegrals: _integralSpecs.Count > 0);
+            return;
+        }
 
         // 10. If ODE Integral() definitions exist, separate ODE helper equations from pure algebraic equations & integrate
         if (_integralSpecs.Count > 0)
@@ -433,7 +445,7 @@ public partial class StatementExecutor
         }
         foreach (var e in open)
             try { _evaluator.EvaluateString(e.RightHandSide); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {e.Line} ({e.LeftHandSide} = {e.RightHandSide}): {ex.Message}"); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _executionErrors.Add($"Line {e.Line} ({CallTrace.Readable(e.ToString())}): {CallTrace.Describe(ex)}"); }
     }
 
     /// <summary>The size of the Arrays table: the highest index, and one column per array (per second index of a matrix).</summary>
@@ -460,6 +472,18 @@ public partial class StatementExecutor
         _executionErrors.Add(report.DiagnosticsMessage);
         return false;
     }
+
+    internal IEnumerable<(EquationNode Equation, IReadOnlyCollection<string> Left, IReadOnlyCollection<string> Right)> EquationVariables => _allExpandedEquations.Select(e => (e, (IReadOnlyCollection<string>)CollectVars(e.LeftHandSide), (IReadOnlyCollection<string>)CollectVars(e.RightHandSide)));
+
+    /// <summary>Calls that stand among <see cref="EquationVariables"/> already, with an equation for each output.</summary>
+    private readonly HashSet<CallStatementNode> _expandedCalls = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The variables that integrals run over; their limits determine them.</summary>
+    internal IEnumerable<string> IntegrationVariables => _integralSpecs.Select(s => s.IntegralCall.Arguments.ElementAtOrDefault(1)).OfType<VariableNode>().Select(v => v.Name);
+
+    /// <summary>The calls that could not be written as equations.</summary>
+    internal IEnumerable<(CallStatementNode Call, IReadOnlyCollection<string> Inputs, IReadOnlyCollection<string> Outputs)> CallVariables
+        => _callStatements.Where(c => !_expandedCalls.Contains(c)).Select(c => (c, (IReadOnlyCollection<string>)c.Inputs.SelectMany(CollectVars).ToList(), (IReadOnlyCollection<string>)c.Outputs.SelectMany(CollectVars).ToList()));
 
     internal IEnumerable<string> NamedVariables => _allExpandedEquations.SelectMany(e => CollectVars(e.LeftHandSide).Concat(CollectVars(e.RightHandSide)));
 
@@ -549,20 +573,25 @@ public partial class StatementExecutor
                 lhsCount[lv.Name] = lhsCount.GetValueOrDefault(lv.Name) + 1;
 
         // Multi-pass seeding of simple scalar definitions (e.g., `M = 21`, `n = 5`, `L = 1.0`) so DUPLICATE bounds work
+        List<EquationNode>? open = null;
         for (int pass = 0; pass < 4; pass++)
         {
             bool progress = false;
-            foreach (var stmt in statements)
+            var later = new List<EquationNode>();
+            foreach (var eq in open ?? statements.OfType<EquationNode>())
             {
-                if (stmt is not EquationNode eq) continue;
                 if (eq.LeftHandSide is not VariableNode lv || lv.Name.EndsWith('$')) continue;
                 if (lhsCount.GetValueOrDefault(lv.Name) > 1) continue;
                 if (_variableStore.IsUserExplicitlySet(lv.Name)) continue;
-                if (ContainsIntegral(eq.RightHandSide)) continue;
+                if (pass == 0 && ContainsIntegral(eq.RightHandSide)) continue;
 
                 var rhsVars = CollectVars(eq.RightHandSide);
                 if (rhsVars.Contains(lv.Name)) continue;
-                if (rhsVars.All(v => _variableStore.IsExplicitlySet(v)))
+                later.Add(eq);
+                bool known = true;
+                foreach (string v in rhsVars)
+                    if (!_variableStore.IsExplicitlySet(v)) { known = false; break; }
+                if (known)
                 {
                     try
                     {
@@ -578,6 +607,7 @@ public partial class StatementExecutor
                 }
             }
             if (!progress) break;
+            open = later;
         }
     }
 
@@ -594,10 +624,10 @@ public partial class StatementExecutor
                 {
                     var startNode = SubstituteExpression(dup.Start, loopEnv);
                     var endNode = SubstituteExpression(dup.End, loopEnv);
-                    if (CollectVars(startNode).Concat(CollectVars(endNode)).FirstOrDefault(v => !_variableStore.IsExplicitlySet(v) && !_variableStore.IsSolvedSet(v)) is { } open)
+                    if (CollectVars(startNode).Concat(CollectVars(endNode)).FirstOrDefault(v => !IsGiven(v) && !_variableStore.IsSolvedSet(v)) is { } open)
                         throw new InvalidOperationException($"Line {dup.Line}: the limits of DUPLICATE {dup.IndexVar} must be known before solving, and {open} is not.");
-                    int s = (int)Math.Round(_evaluator.Evaluate(startNode));
-                    int e = (int)Math.Round(_evaluator.Evaluate(endNode));
+                    int s = (int)Math.Round(IndexValue(startNode));
+                    int e = (int)Math.Round(IndexValue(endNode));
                     if (e - s > 50_000)
                         throw new InvalidOperationException($"DUPLICATE loop '{dup.IndexVar}={s},{e}' exceeds safety limit (50,000 iterations).");
 
@@ -619,9 +649,9 @@ public partial class StatementExecutor
                     // Expand EES Array-Range assignments: X[1, 1..N] = [1, 2, 3] or B[1..N] = [a, b, c]
                     if (lhs is ArrayRangeNode lRange && rhs is ArrayLiteralNode rLit)
                     {
-                        int sIdx = (int)Math.Round(_evaluator.Evaluate(lRange.Start));
-                        var prefVals = lRange.PrefixIndices.Select(p => (int)Math.Round(_evaluator.Evaluate(p))).ToList();
-                        var suffVals = lRange.SuffixIndices.Select(sf => (int)Math.Round(_evaluator.Evaluate(sf))).ToList();
+                        int sIdx = (int)Math.Round(IndexValue(lRange.Start));
+                        var prefVals = lRange.PrefixIndices.Select(p => (int)Math.Round(IndexValue(p))).ToList();
+                        var suffVals = lRange.SuffixIndices.Select(sf => (int)Math.Round(IndexValue(sf))).ToList();
                         for (int k = 0; k < rLit.Elements.Count; k++)
                         {
                             string elem = lRange.FormatElementName(prefVals, sIdx + k, suffVals);
@@ -631,7 +661,7 @@ public partial class StatementExecutor
                     }
                     if (lhs is ArrayRangeNode lr2 && rhs is ArrayRangeNode rr2)
                     {
-                        List<string> to = lr2.ElementNames(_evaluator.Evaluate).ToList(), from = rr2.ElementNames(_evaluator.Evaluate).ToList();
+                        List<string> to = lr2.ElementNames(IndexValue).ToList(), from = rr2.ElementNames(IndexValue).ToList();
                         if (to.Count != from.Count) throw new InvalidOperationException($"Line {eq.Line}: {lr2} has {to.Count} elements and {rr2} has {from.Count}.");
                         for (int k = 0; k < to.Count; k++)
                             output.Add(new EquationNode(new VariableNode(to[k]) { Line = eq.Line }, new VariableNode(from[k]) { Line = eq.Line }) { Line = eq.Line });
@@ -670,14 +700,14 @@ public partial class StatementExecutor
             case ArrayAccessNode arr:
             {
                 var subIndices = arr.Indices.Select(idx => SubstituteExpression(idx, loopEnv)).ToList();
-                bool canFlatten = subIndices.All(idx => CollectVars(idx).All(v => _variableStore.IsExplicitlySet(v)));
+                bool canFlatten = subIndices.All(idx => idx is NumberNode || CollectVars(idx).All(IsGiven));
                 if (!canFlatten)
                     return new ArrayAccessNode(arr.BaseName, subIndices) { Line = arr.Line };
 
                 var idxVals = new List<string>(subIndices.Count);
                 foreach (var subIdx in subIndices)
                 {
-                    int iv = (int)Math.Round(_evaluator.Evaluate(subIdx));
+                    int iv = (int)Math.Round(subIdx is NumberNode whole ? whole.Value : IndexValue(subIdx));
                     idxVals.Add(iv.ToString(CultureInfo.InvariantCulture));
                 }
                 return new VariableNode($"{arr.BaseName}[{string.Join(",", idxVals)}]") { Line = arr.Line };
@@ -714,13 +744,12 @@ public partial class StatementExecutor
                 {
                     var sNode = SubstituteExpression(ser.Value, loopEnv);
                     var eNode = SubstituteExpression(fn.Arguments[2], loopEnv);
-                    if (CollectVars(sNode).All(v => _variableStore.IsExplicitlySet(v)) &&
-                        CollectVars(eNode).All(v => _variableStore.IsExplicitlySet(v)))
+                    if (CollectVars(sNode).All(IsGiven) && CollectVars(eNode).All(IsGiven))
                     {
                         try
                         {
-                            int sVal = (int)Math.Round(_evaluator.Evaluate(sNode));
-                            int eVal = (int)Math.Round(_evaluator.Evaluate(eNode));
+                            int sVal = (int)Math.Round(IndexValue(sNode));
+                            int eVal = (int)Math.Round(IndexValue(eNode));
                             if (eVal >= sVal && eVal - sVal <= 200)
                             {
                                 var op = fnUp == "SUM" ? BinaryOperator.Add : BinaryOperator.Multiply;
@@ -774,14 +803,14 @@ public partial class StatementExecutor
             {
                 if (BuiltInUnits(call) is not var (inUnits, outUnits)) continue;
                 for (int k = 0; k < Math.Min(outUnits.Length, call.Outputs.Count); k++)
-                    all.Add(new EquationNode(call.Outputs[k], new FunctionCallNode(call.TargetName, call.Inputs) { Line = call.Line, ToldUnits = (outUnits[k], k == 0 ? inUnits : Array.Empty<string?>()) }) { Line = call.Line });
+                    if (call.Outputs[k] is not EmptyArgNode) all.Add(new EquationNode(call.Outputs[k], new FunctionCallNode(call.TargetName, call.Inputs) { Line = call.Line, ToldUnits = (outUnits[k], k == 0 ? inUnits : Array.Empty<string?>()) }) { Line = call.Line });
                 continue;
             }
             List<ExpressionNode> inputs = Numbered(call.Inputs), outputs = Numbered(call.Outputs);
             inputs.ForEach(Tell);
             string?[] wanted = _evaluator.UnitsOf(routine, inputs, outputs.Count, ofOutputs: false), given = _evaluator.UnitsOf(routine, inputs, outputs.Count, ofOutputs: true);
             for (int k = 0; k < outputs.Count; k++)
-                all.Add(new EquationNode(outputs[k], new FunctionCallNode(call.TargetName, inputs) { Line = call.Line, ToldUnits = (given[k], k == 0 ? wanted : Array.Empty<string?>()) }) { Line = call.Line });
+                if (outputs[k] is not EmptyArgNode) all.Add(new EquationNode(outputs[k], new FunctionCallNode(call.TargetName, inputs) { Line = call.Line, ToldUnits = (given[k], k == 0 ? wanted : Array.Empty<string?>()) }) { Line = call.Line });
         }
         return all;
     }
@@ -813,10 +842,12 @@ public partial class StatementExecutor
         foreach (var call in _callStatements)
         {
             callSeq++;
+            int before = _allExpandedEquations.Count;
             if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
             {
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue; // left out, as in CALL P(a: , c)
                     // A text output is no numeric equation; it is evaluated as soon as the inputs are known.
                     if (proc.Outputs[k].EndsWith('$') || (call.Outputs[k] is VariableNode outVarNode && IsStringVarName(outVarNode.Name)))
                     {
@@ -864,6 +895,7 @@ public partial class StatementExecutor
                     new List<StatementNode> { new CallStatementNode(call.TargetName, Variables(formalInputs), Variables(formalOutputs)) });
                 for (int k = 0; k < outputs.Count; k++)
                 {
+                    if (outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (external, k);
                     var eq = new EquationNode(outputs[k], new FunctionCallNode(synthFn, inputs) { Line = call.Line }) { Line = call.Line };
@@ -895,6 +927,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < Math.Min(3, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_NASA_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (nasaProc, k);
                     var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
@@ -917,6 +950,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < Math.Min(8, call.Outputs.Count); k++)
                 {
+                    if (call.Outputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_NH3H2O_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (nh3Proc, k);
                     var eq = new EquationNode(call.Outputs[k], new FunctionCallNode(synthFn, call.Inputs) { Line = call.Line }) { Line = call.Line };
@@ -966,6 +1000,7 @@ public partial class StatementExecutor
                     });
                 for (int k = 0; k < outCount; k++)
                 {
+                    if (wantedOutputs[k] is EmptyArgNode) continue;
                     string synthFn = $"__proc_{call.TargetName}_{callSeq}_{k}";
                     _evaluator.SyntheticProcCalls[synthFn] = (builtinProc, k);
                     var eq = new EquationNode(wantedOutputs[k], new FunctionCallNode(synthFn, givenInputs) { Line = call.Line }) { Line = call.Line };
@@ -981,6 +1016,7 @@ public partial class StatementExecutor
             {
                 _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'. If it is part of an EES library, {IO.UserlibLoader.Hint}");
             }
+            if (_allExpandedEquations.Count > before || _evaluator.UserProcedures.ContainsKey(call.TargetName)) _expandedCalls.Add(call);
         }
     }
 
@@ -1034,9 +1070,9 @@ public partial class StatementExecutor
 
     private HashSet<string> OpenVariables(EquationNode eq)
     {
-        var vars = CopyVars(eq.LeftHandSide);
-        vars.UnionWith(CollectVars(eq.RightHandSide));
-        vars.RemoveWhere(IsKnown);
+        var vars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string v in CollectVars(eq.LeftHandSide)) if (!IsKnown(v)) vars.Add(v);
+        foreach (string v in CollectVars(eq.RightHandSide)) if (!IsKnown(v)) vars.Add(v);
         return vars;
     }
 
@@ -1054,6 +1090,8 @@ public partial class StatementExecutor
 
     /// <summary>Set while solving a Parametric Table: the table, not the last saved run, then supplies the table inputs.</summary>
     public bool InTableRun { get; set; }
+    /// <summary>Stops when the equations are counted and their units are checked, without solving them.</summary>
+    public bool CheckOnly { get; init; }
 
     /// <summary>The run of the Parametric Table whose inputs are the ones saved with the solution; 1 when there is none.</summary>
     private int SavedTableRun()
@@ -1079,6 +1117,19 @@ public partial class StatementExecutor
         _ => null
     };
 
+    /// <summary>Inputs that no equation has, because they only give other variables their guess or limits.</summary>
+    private void BindSources()
+    {
+        if (!_solverSettings.HasSources || SourceEesDocument is not { IsBinarySource: true } document) return;
+        foreach (string name in _solverSettings.AllVariableSettings.Values.SelectMany(s => s.Sources).Distinct(StringComparer.OrdinalIgnoreCase).Where(n => !IsKnown(n)).ToList())
+            if (document.Variables.Find(v => v.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) is { IsStringVariable: false, SolvedValue: { } value } input && double.IsFinite(value)
+                && (ExternalInputSource(input) ?? (input.SolveBlock == 0 && !InTableRun ? "saved in the .EES file; no equation has it" : null)) is { } source && !_algebraicEquations.Any(e => OpenVariables(e).Contains(name)))
+            {
+                _variableStore.SetVariable(input.Name, value);
+                _boundInputs.Add(new InputBinding(input.Name, value, source));
+            }
+    }
+
     /// <summary>
     /// Supplies the inputs that live outside the Equations window and fails when variables stay undefined.
     /// In a native .EES file those are the variables EES recorded as "not solved by any block" (see
@@ -1087,6 +1138,7 @@ public partial class StatementExecutor
     /// </summary>
     private bool CloseOpenSystem(bool includeIntegrals)
     {
+        BindSources();
         var eqs = new List<HashSet<string>>();
         foreach (var eq in _algebraicEquations)
         {
@@ -1284,7 +1336,7 @@ public partial class StatementExecutor
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        _executionErrors.Add($"Line {eq.Line} ({eq}): {ex.Message}");
+                        _executionErrors.Add($"Line {eq.Line} ({CallTrace.Readable(eq.ToString())}): {CallTrace.Describe(ex)}");
                         equations.RemoveAt(i);
                     }
                 }
@@ -1443,13 +1495,14 @@ public partial class StatementExecutor
         _integralTable = odeSolver.BuildIntegralTable(mainIndVar, outStep, expandedCols);
     }
 
+    private static readonly Regex ElementRange = new(@"^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$", RegexOptions.Compiled);
+
     private List<string> ExpandIntegralTableColumns(List<string> rawCols)
     {
         var expanded = new List<string>();
-        var rangeRx = new Regex(@"^([A-Za-z][A-Za-z0-9_]*)\[([^\]]+)\]$", RegexOptions.Compiled);
         foreach (var col in rawCols)
         {
-            var m = rangeRx.Match(col);
+            var m = ElementRange.Match(col);
             if (!m.Success || !m.Groups[2].Value.Contains(".."))
             {
                 expanded.Add(col);
@@ -1911,58 +1964,97 @@ public partial class StatementExecutor
         return list.ToArray();
     }
 
-    private sealed record VarInfoDirective(IReadOnlyList<string> Variables, double? Guess, double? Lower, double? Upper, string? Units);
-
     // Directives are re-applied on every run of a table, sweep or optimization, so each is parsed once.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VarInfoDirective> ParsedVarInfo = new();
-    [GeneratedRegex(@"^([A-Za-z][A-Za-z0-9_\\@%?!]*)\[(\d+)\.\.(\d+)\]$")]
-    private static partial Regex VarInfoRangePattern();
-    private static readonly Regex VarInfoRange = VarInfoRangePattern();
-    [GeneratedRegex(@"\b(guess|lower|upper)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase)]
-    private static partial Regex VarInfoNumberPattern();
-    private static readonly Regex VarInfoNumber = VarInfoNumberPattern();
-    [GeneratedRegex(@"\bunits\s*=\s*'([^']+)'", RegexOptions.IgnoreCase)]
-    private static partial Regex VarInfoUnitsPattern();
-    private static readonly Regex VarInfoUnits = VarInfoUnitsPattern();
-
-    /// <summary>$VarInfo VarName (or VarName[1..N]) guess=1.0 lower=0 upper=100 units='kPa'</summary>
-    private static VarInfoDirective ParseVarInfo(DirectiveNode directive)
-    {
-        string text = directive.Text.Trim();
-        var parts = text.Split(new[] { ' ', '\t' }, 3, StringSplitOptions.RemoveEmptyEntries);
-        var targets = new List<string>();
-        if (parts.Length >= 2)
-        {
-            var range = VarInfoRange.Match(parts[1]);
-            if (range.Success && int.TryParse(range.Groups[2].Value, out int first) && int.TryParse(range.Groups[3].Value, out int last))
-                for (int k = first; k <= last && k - first < 2000; k++) targets.Add($"{range.Groups[1].Value}[{k}]");
-            else
-                targets.Add(parts[1]);
-        }
-        var numbers = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in VarInfoNumber.Matches(text))
-            if (double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v)) numbers.TryAdd(m.Groups[1].Value, v);
-        double? Number(string key) => numbers.TryGetValue(key, out double v) ? v : null;
-        var units = VarInfoUnits.Match(text);
-        return new VarInfoDirective(targets, Number("guess"), Number("lower"), Number("upper"), units.Success ? units.Groups[1].Value : null);
-    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<DirectiveNode, VariableDirective[]> ParsedVarInfo = new();
 
     private void ApplyVarInfo(DirectiveNode directive)
     {
-        var info = ParsedVarInfo.GetValue(directive, ParseVarInfo);
-        foreach (var name in info.Variables)
+        foreach (var info in ParsedVarInfo.GetValue(directive, d => VariableDirective.Parse(d.Text) is { } parsed ? new[] { parsed } : Array.Empty<VariableDirective>()))
         {
-            if (info.Guess.HasValue) _solverSettings.SetGuessValue(name, info.Guess.Value);
-            if (info.Lower.HasValue || info.Upper.HasValue) _solverSettings.SetBounds(name, info.Lower, info.Upper);
-            if (info.Units != null) _variableStore.SetUnit(name, info.Units);
+            _varInfo.Add(info);
+            try
+            {
+                foreach (string name in info.IsWholeArray ? Enumerable.Empty<string>() : info.Targets())
+                {
+                    info.ApplyTo(_solverSettings, name);
+                    if (!info.UnitsAreText) _variableStore.SetUnit(name, info.Units);
+                }
+            }
+            catch (FormatException wrong) { _executionErrors.Add($"Line {directive.Line}: {wrong.Message}"); }
         }
     }
 
+    private readonly List<VariableDirective> _varInfo = new();
+
+    /// <summary>
+    /// Directives about all elements of an array or with the units in a text variable need the equations. Then all are applied again
+    /// in their order, for the last one that names a variable counts.
+    /// </summary>
+    private void ApplyLaterVarInfo()
+    {
+        if (!_varInfo.Any(i => i.IsWholeArray || i.UnitsAreText)) return;
+        var told = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var elements = _varInfo.Any(i => i.IsWholeArray) ? NamedVariables.Concat(_variableStore.GetAllVariableNames()).Where(n => n.EndsWith(']')).Distinct(StringComparer.OrdinalIgnoreCase).ToList() : new();
+        foreach (var info in _varInfo)
+        {
+            string? units = !info.UnitsAreText ? info.Units : _variableStore.HasStringVariable(info.Units!) ? _variableStore.GetStringVariable(info.Units!) : null;
+            foreach (string name in info.IsWholeArray ? elements.Where(info.Names) : info.Targets())
+            {
+                try { info.ApplyTo(_solverSettings, name); }
+                catch (FormatException wrong) { if (!_executionErrors.Any(e => e.EndsWith(wrong.Message, StringComparison.Ordinal))) _executionErrors.Add(wrong.Message); return; }
+                // Units in an equation count more than those for a whole array.
+                if (string.IsNullOrEmpty(units) || (info.IsWholeArray || info.UnitsAreText) && _variableStore.HasUnit(name) && !told.Contains(name)) continue;
+                _variableStore.SetUnit(name, units);
+                told.Add(name);
+            }
+        }
+    }
+
+    /// <summary>$Constant Name# = ValueSI [UnitsSI] ValueEng [UnitsEng], or $Constant Name#$ = 'text'. A value may be a simple expression with other constants.</summary>
     private void ParseConstantDirective(string text)
     {
-        var m = Regex.Match(text, @"\$Constant\s+([A-Za-z][A-Za-z0-9_#]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)", RegexOptions.IgnoreCase);
-        if (m.Success && double.TryParse(m.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double v))
-            _variableStore.Constants[m.Groups[1].Value] = v;
+        var m = Regex.Match(text, @"^\$Constant\s+([A-Za-z][A-Za-z0-9_\\]*#?\$?)\s*=\s*(.*)$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (!m.Success) { Wrong(); return; }
+        string name = m.Groups[1].Value, rest = m.Groups[2].Value.Trim();
+        if (name.EndsWith('$'))
+        {
+            if (Regex.Match(rest, "^'((?:[^']|'')*)'") is { Success: true } given) _variableStore.Constants[name] = new ConstantInfo(name, "", double.NaN, "", double.NaN, "", given.Groups[1].Value.Replace("''", "'"));
+            else Wrong();
+            return;
+        }
+        rest = Regex.Replace(rest, @"\s*(?://.*|;\s*)$", "", RegexOptions.Singleline);
+        const string part = @"([^\s\[\{""]+)\s*(?:\[([^\]]*)\])?";
+        var v = Regex.Match(rest, $@"^{part}\s*(?:{part})?");
+        if (!v.Success || SimpleValue(v.Groups[1].Value) is not { } si) { Wrong(); return; }
+        string unit = v.Groups[2].Value.Trim();
+        // Words after the value are a remark, not a value for English units.
+        if (!v.Groups[3].Success || SimpleValue(v.Groups[3].Value) is not { } english) { _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, si, unit); return; }
+        _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, english, v.Groups[4].Value.Trim());
+
+        void Wrong() => _executionErrors.Add($"'{text.Trim()}' needs a name and a value, as in $Constant k#=1.2 [W/m-K] or $Constant fluid#$='Water'.");
+    }
+
+    /// <summary>Numbers and constants with + - * / between them, without spaces; null when it is anything else.</summary>
+    private double? SimpleValue(string text)
+    {
+        var parts = Regex.Match(text, @"^(?<sign>[-+]?)(?:(?<v>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[A-Za-z][A-Za-z0-9_\\]*#?)(?<op>[-+*/](?=.)|$))+$");
+        if (!parts.Success) return null;
+        double sum = 0, term = 0;
+        string before = parts.Groups["sign"].Value == "-" ? "-" : "+";
+        for (int i = 0; i < parts.Groups["v"].Captures.Count; i++)
+        {
+            string word = parts.Groups["v"].Captures[i].Value;
+            if (!double.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) && !(IsConstant(word) && _variableStore.TryGetVariable(word, out value))) return null;
+            switch (before)
+            {
+                case "*": term *= value; break;
+                case "/": term /= value; break;
+                default: sum += term; term = before == "-" ? -value : value; break;
+            }
+            before = parts.Groups["op"].Captures[i].Value;
+        }
+        return double.IsFinite(sum + term) ? sum + term : null;
+        bool IsConstant(string name) => _variableStore.Constants.ContainsKey(name) || VariableStore.IsBuiltInConstant(name);
     }
 
     private void ProcessPlotCommands()
@@ -2015,7 +2107,7 @@ public partial class StatementExecutor
     /// <summary>The numeric variables in an expression. The set is shared: copy it before changing it.</summary>
     private IReadOnlySet<string> CollectVars(ExpressionNode node)
     {
-        if (_varsIn.TryGetValue(node, out var known)) return known;
+        if (_varsIn.TryGetValue(node, out var known) || _sharedVariables != null && _sharedVariables.TryGetValue(node, out known)) return known;
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _collectedRange = false;
         CollectVarsInto(node, set);

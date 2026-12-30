@@ -118,4 +118,60 @@ public sealed class SubprogramTests
         Assert.Contains("elements", Fail("SUBPROGRAM f(x[1..3] : y)\ny = x[1] + x[3]\nEND\na[1]=1\na[2]=2\nCALL f(a[1..2] : y)\n"));
         Assert.Contains("DUPLICATE", Fail("n^2 = 9\nDUPLICATE i = 1, n\na[i] = i\nEND\n"));
     }
+
+    [Fact]
+    public void OutputsOfACall_CanBeLeftOut()
+    {
+        var result = LseEngine.Run("""
+            procedure p(a:b,c$,d)
+              $RequiredOutputs 1
+              b=a
+              c$='two'
+              d=3*a
+            end
+            module m(a:b,c)
+              b=a+1
+              c=b*2
+            end
+            subprogram s(a:b,c)
+              b=a+1
+              c=b*2
+            end
+            procedure q(a:b,c)
+              call p(a: , ,b)
+              call s(a: ,c)
+            end
+            call p(1:x)
+            call p(1: , ,y)
+            call p(1: ,t$)
+            call q(7:q_1,q_2)
+            call m(3: ,u)
+            call m(3:v)
+            $TabWidth 1 in
+            """);
+        Assert.True(result.SolveSucceeded, result.FailureMessage);
+        foreach (var (name, value) in new[] { ("x", 1.0), ("y", 3), ("q_1", 21), ("q_2", 16), ("u", 8), ("v", 4) }) Assert.Equal(value, result.Store!.GetVariable(name), 9);
+        Assert.Equal("two", result.Store!.GetStringVariable("t$"));
+        Assert.DoesNotContain(result.Notes, w => w.Contains("TabWidth") || w.Contains("RequiredOutputs"));
+    }
+
+    [Fact]
+    public void ModuleVariables_AreNamedAfterTheModuleAndTheCall()
+    {
+        var result = LseEngine.Run("module Turbine(a:b)\n h=a^2\n b=h+1\nend\ncall Turbine(3:x)\ncall Turbine(4:y)\n");
+        Assert.Equal(9, result.Store!.GetVariable(@"Turbine\1.h"));
+        Assert.Equal(16, result.Store!.GetVariable(@"Turbine\2.h"));
+    }
+
+    [Fact]
+    public void AnErrorInAFunction_TellsWhereAndFromWhereItWasCalled()
+    {
+        var result = LseEngine.Run("function inner(q)\n inner=ln(q)\nend\nfunction outer(q)\n z=q-5\n outer=inner(z)+1\nend\nprocedure pp(a:b)\n b=outer(a)\nend\ncall pp(2:y)\n");
+        Assert.False(result.SolveSucceeded);
+        string message = result.FailureMessage!;
+        Assert.Contains("CALL pp(2)", message);
+        Assert.DoesNotContain("__", message);
+        int at = message.IndexOf("FUNCTION inner, line 2", StringComparison.Ordinal), then = message.IndexOf("called from FUNCTION outer, line 6", StringComparison.Ordinal), last = message.IndexOf("called from PROCEDURE pp, line 9", StringComparison.Ordinal);
+        Assert.True(at > 0 && then > at && last > then, message);
+    }
 }

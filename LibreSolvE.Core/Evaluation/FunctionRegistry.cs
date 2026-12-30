@@ -36,16 +36,19 @@ public class FunctionRegistry
         public int MaxArgs { get; }
         public string Category { get; }
         public string Signature { get; }
+        /// <summary>What the function gives, in a few words; may be empty.</summary>
+        public string Description { get; }
         public FunctionDelegate Implementation { get; }
 
         public FunctionInfo(string name, int minArgs, int maxArgs, FunctionDelegate implementation,
-            string category = "Math", string signature = "")
+            string category = "Math", string signature = "", string description = "")
         {
             Name = name;
             MinArgs = minArgs;
             MaxArgs = maxArgs;
             Category = category;
             Signature = string.IsNullOrEmpty(signature) ? $"{name}(...)" : signature;
+            Description = description.Length > 0 ? description : FunctionDescriptions.Of(name);
             Implementation = implementation ?? throw new ArgumentNullException(nameof(implementation));
         }
     }
@@ -54,7 +57,7 @@ public class FunctionRegistry
         string category = "Math", string signature = "", string description = "")
     {
         if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Function name cannot be empty.", nameof(name));
-        _functions[name] = new FunctionInfo(name, minArgs, maxArgs, implementation, category, signature);
+        _functions[name] = new FunctionInfo(name, minArgs, maxArgs, implementation, category, signature, description);
     }
 
     public bool HasFunction(string name) => _functions.ContainsKey(name);
@@ -64,7 +67,7 @@ public class FunctionRegistry
     public FunctionInfo GetFunctionInfo(string name)
     {
         if (_functions.TryGetValue(name, out var info)) return info;
-        throw new KeyNotFoundException($"Function '{name}' is not registered.");
+        throw new KeyNotFoundException($"There is no function '{name}'. If it is part of an EES library, {IO.UserlibLoader.Hint}");
     }
 
     public double EvaluateFunction(string name, double[] args)

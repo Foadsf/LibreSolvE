@@ -861,11 +861,10 @@ public static class EesHandbookLibraries
                 searchDirs.Add(Path.Combine(parent, "Userlib", "Python"));
             }
         }
-        string? envDir = Environment.GetEnvironmentVariable("LSE_USERLIB_DIR");
-        if (!string.IsNullOrWhiteSpace(envDir))
+        foreach (string library in IO.UserlibLoader.GetSearchDirectories(null))
         {
-            searchDirs.Add(envDir);
-            searchDirs.Add(Path.Combine(envDir, "Python"));
+            searchDirs.Add(library);
+            searchDirs.Add(Path.Combine(library, "Python"));
         }
         searchDirs.Add(Path.Combine(AppContext.BaseDirectory, "Userlib", "Python"));
 

@@ -21,9 +21,9 @@ public sealed class PrintJob
     private double _y;
     private string _title = "";
 
-    private PrintJob(ModelSession session, bool landscape)
+    private PrintJob(ModelSession? session, bool landscape)
     {
-        _session = session;
+        _session = session!; // only TextPdf has none, and it adds no part of a model
         (double w, double h) = RegionInfo.CurrentRegion.TwoLetterISORegionName is "US" or "CA" or "MX" ? (612.0, 792.0) : (595.3, 841.9);
         (_width, _height) = landscape ? (h, w) : (w, h);
     }
@@ -51,6 +51,7 @@ public sealed class PrintJob
         for (int i = 0; i < lookups.Count; i++) parts.Add(($"Look{i + 1}", lookups[i].Name));
         if (session.Document.Diagram is { } diagram) for (int i = 0; i < diagram.Windows.Count; i++) parts.Add((i == 0 ? "Diag" : $"Diag{i + 1}", diagram.Windows[i].Name));
         for (int i = 0; i < session.Plots.Count; i++) parts.Add(($"Plot{i + 1}", session.Plots[i].Name));
+        if (session.HasReport) parts.Add(("Rep", "Report"));
         return parts;
     }
 
@@ -64,45 +65,115 @@ public sealed class PrintJob
         return job._pdf.Save(Path.GetFileName(session.ModelPath));
     }
 
-    private void Add(string part)
+    /// <summary>The pages with a piece of text, such as the selected equations.</summary>
+    public static byte[] TextPdf(string title, string text, bool landscape = false)
+    {
+        var job = new PrintJob(null, landscape);
+        job.Lines(title, text.ReplaceLineEndings("\n").TrimEnd().Split('\n'), "Courier", wrap: true);
+        return job._pdf.Save(title);
+    }
+
+    /// <summary>What a window shows: lines of text, a picture, or the formatted equations.</summary>
+    internal sealed record Shown(string Title, IReadOnlyList<string>? Lines = null, bool Wrap = false, (IReadOnlyList<SceneItem> Items, double Width, double Height, (double, double, double, double)? Axes)? Picture = null, LseExecutionResult? Formulas = null, bool IsReport = false);
+
+    /// <summary>What there is to see of a part such as Equ, Sol, Par2 or Plot1.</summary>
+    internal static Shown What(ModelSession session, string part)
     {
         var m = Regex.Match(part.Trim(), @"^([A-Za-z]+?)(\d*)$");
         string kind = m.Groups[1].Value.ToUpperInvariant();
         int number = m.Groups[2].Length > 0 ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 1;
         bool Is(string start) => kind.Length >= 3 && (kind.StartsWith(start) || start.StartsWith(kind));
-        LseExecutionResult Solved() => _session.Solution is { Succeeded: true } s ? s : throw new InvalidOperationException($"'{part}' cannot be printed: the model is not solved.");
+        LseExecutionResult Solved() => session.Solution is { Succeeded: true } s ? s : throw new InvalidOperationException($"'{part}' cannot be printed: the model is not solved.");
         T At<T>(IReadOnlyList<T> all, string what) => number >= 1 && number <= all.Count ? all[number - 1] : throw new InvalidOperationException($"There is no {what} {number} to print.");
 
         if (!m.Success) throw new FormatException($"'{part}' is not a window that can be printed.");
-        if (Is("EQUATIONS")) Lines("Equations", _session.Document.EquationsText.ReplaceLineEndings("\n").TrimEnd().Split('\n'), "Courier", wrap: true);
-        else if (Is("FORMATTED")) Lines("Formatted Equations", Solved().FormattedEquations.Where(l => !l.StartsWith('▸')).Select(l => l.Replace('\\', '/')), "Times", wrap: true, gap: 1.6);
-        else if (Is("SOLUTION")) Lines("Solution", SolutionLines(Solved()), "Courier");
-        else if (Is("RESIDUALS")) Lines("Residuals", Solved().SolveReport?.Residuals.Select(r => $"{Math.Max(0, r.BlockIndex),4}  {r.Residual,9:E1}  {r.Equation}") ?? Array.Empty<string>(), "Courier", wrap: true);
-        else if (Is("ARRAYS")) Lines("Arrays", TextGrid.Arrays(Solved().Store!).Split('\n'), "Courier");
-        else if (Is("INTEGRAL")) Lines("Integral Table", TextGrid.Of(Solved().IntegralTable).Split('\n'), "Courier");
-        else if (Is("PARAMETRIC"))
+        if (Is("EQUATIONS")) return new("Equations", session.Document.EquationsText.ReplaceLineEndings("\n").TrimEnd().Split('\n'), Wrap: true);
+        if (Is("FORMATTED")) return new("Formatted Equations", Formulas: Solved());
+        if (Is("SOLUTION")) return new("Solution", SolutionLines(Solved()).ToList());
+        if (Is("RESIDUALS")) return new("Residuals", Solved().SolveReport?.Residuals.Select(r => $"{Math.Max(0, r.BlockIndex),4}  {r.Residual,9:E1}  {r.Equation}").ToArray() ?? Array.Empty<string>(), Wrap: true);
+        if (Is("ARRAYS")) return new("Arrays", TextGrid.Arrays(Solved().Store!).Split('\n'));
+        if (Is("INTEGRAL")) return new("Integral Table", TextGrid.Of(Solved().IntegralTable).Split('\n'));
+        if (Is("REPORT")) return new("Report", IsReport: true);
+        if (Is("PARAMETRIC"))
         {
-            var table = At(_session.Document.ParametricTables, "Parametric table");
-            Lines(table.Name, (_session.TableResult is { } solved && solved.TableName == table.Name ? TextGrid.Of(solved) : TextGrid.Of(table)).Split('\n'), "Courier");
+            var table = At(session.Document.ParametricTables, "Parametric table");
+            return new(table.Name, (session.TableResult is { } solved && solved.TableName == table.Name ? TextGrid.Of(solved) : TextGrid.Of(table)).Split('\n'));
         }
-        else if (Is("LOOKUP"))
+        if (Is("LOOKUP"))
         {
-            var table = At(_session.Tables.GetAllTables().Where(t => !t.IsParametric).ToList(), "Lookup table");
-            Lines(table.Name, TextGrid.Of(table).Split('\n'), "Courier");
+            var table = At(session.Tables.GetAllTables().Where(t => !t.IsParametric).ToList(), "Lookup table");
+            return new(table.Name, TextGrid.Of(table).Split('\n'));
         }
-        else if (Is("DIAGRAM"))
+        if (Is("DIAGRAM"))
         {
-            var window = At(_session.Diagram.Windows, "Diagram window");
-            var scene = _session.DrawDiagram(window.Number, withControls: true);
-            Picture(window.Name, scene.Items, scene.Width, scene.Height, null);
+            var window = At(session.Diagram.Windows, "Diagram window");
+            var scene = session.DrawDiagram(window.Number, withControls: true);
+            return new(window.Name, Picture: (scene.Items, scene.Width, scene.Height, null));
         }
-        else if (Is("PLOT"))
+        if (Is("PLOT"))
         {
-            var plot = At(_session.Plots, "plot");
+            var plot = At(session.Plots, "plot");
             var scene = PlotScene.Build(plot.Data);
-            Picture(plot.Name, scene.Items, scene.Width, scene.Height, scene.Axes);
+            var (left, top, right, bottom) = scene.Axes;
+            return new(plot.Name, Picture: (scene.Items.Select(i => i is ScenePath { Clipped: true } c ? c with { Clipped = false, Within = c.Within ?? new SceneBox(left, top, right, bottom) } : i).ToList(), scene.Width, scene.Height, null));
         }
-        else throw new FormatException($"'{part}' is not a window that can be printed.");
+        throw new FormatException($"'{part}' is not a window that can be printed.");
+    }
+
+    private void Add(string part)
+    {
+        Shown what = What(_session, part);
+        if (what.IsReport) Report(_session.ReportText);
+        else if (what.Formulas != null) Formulas(what.Title, what.Formulas);
+        else if (what.Picture is { } p) Picture(what.Title, p.Items, p.Width, p.Height, p.Axes);
+        else Lines(what.Title, what.Lines!, "Courier", what.Wrap);
+    }
+
+    /// <summary>The report that was written for the model, page after page.</summary>
+    private void Report(string text)
+    {
+        void Page()
+        {
+            _pdf.NewPage(_width, _height);
+            _pdf.Text(_width / 2 - 3, _height - Margin / 2, $"{_pdf.PageCount}", 9);
+            _y = Margin;
+        }
+        Page();
+        var strips = ModelReport.Read(_session, text).Layout(_width - 2 * Margin);
+        double bottom = _height - Margin;
+        for (int i = 0; i < strips.Count; i++)
+        {
+            ReportStrip strip = strips[i];
+            // A heading stays with what follows it.
+            double needs = strip.Height + (strip.KeepsWithNext && i + 1 < strips.Count ? Math.Min(strips[i + 1].Height, bottom - Margin - strip.Height) : 0);
+            if (strip.NewPage || _y + needs > bottom && _y > Margin) Page();
+            if (strip.Items.Count > 0) _pdf.Scene(strip.Items, strip.Width, strip.Depth, Margin + strip.X, _y, strip.Scale, strip.Axes);
+            _y += strip.Height;
+        }
+    }
+
+    public static byte[] ReportPdf(ModelSession session, string text, bool landscape = false)
+    {
+        var job = new PrintJob(session, landscape);
+        job.Report(text);
+        return job._pdf.Save(Path.GetFileName(session.ModelPath));
+    }
+
+    private void Formulas(string title, LseExecutionResult result)
+    {
+        NewPage(title);
+        double room = _width - 2 * Margin, start = _y, top = 0;
+        foreach (var line in new Formatting.MathLayout().Page(result.Notation(), room, 11))
+        {
+            if (start + line.Top + line.Height - top > _height - Margin && line.Top > top)
+            {
+                NewPage(title);
+                (start, top) = (_y, line.Top);
+            }
+            // A formula wider than the paper is made smaller.
+            double scale = Math.Min(1, room / line.Width);
+            _pdf.Scene(line.Items.Select(i => Formatting.MathLayout.Shifted(i, 0, -line.Top)), Math.Max(room, line.Width) + 4, line.Height, Margin, start + line.Top - top + line.Height * (1 - scale) / 2, scale);
+        }
     }
 
     private static IEnumerable<string> SolutionLines(LseExecutionResult result)
@@ -121,7 +192,7 @@ public sealed class PrintJob
         _pdf.NewPage(_width, _height);
         _title = title;
         _pdf.Text(Margin, Margin - 14, title, 11, bold: true);
-        string file = Path.GetFileName(_session.ModelPath), page = $"{_pdf.PageCount}";
+        string file = Path.GetFileName(_session?.ModelPath) ?? "", page = $"{_pdf.PageCount}";
         _pdf.Text(_width - Margin - PdfWriter.Measure(new[] { new TextRun(file, 0, false, false, false) }, 9), Margin - 14, file, 9);
         _pdf.Line(Margin, Margin - 8, _width - Margin, Margin - 8);
         _pdf.Text(_width / 2 - 3, _height - Margin / 2, page, 9);

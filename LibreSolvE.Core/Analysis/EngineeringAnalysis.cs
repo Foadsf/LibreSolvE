@@ -16,7 +16,9 @@ namespace LibreSolvE.Core.Analysis;
 // =============================================================================
 public sealed partial class LookupTable
 {
-    public string Name { get; }
+    public string Name { get; internal set; }
+    /// <summary>The file that $OpenLookup read it from, with the time of the file then.</summary>
+    internal (string Path, DateTime Time)? OpenedFrom { get; set; }
     /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
     public bool IsParametric { get; init; }
     /// <summary>Read from a file because an equation names it, so not a table of the model itself.</summary>
@@ -29,6 +31,9 @@ public sealed partial class LookupTable
     public List<double[]> Rows { get; } = new();
     /// <summary>Text cells by zero-based row and column.</summary>
     public Dictionary<(int Row, int Column), string> Text { get; } = new();
+    /// <summary>How the numbers of a column are shown, by its name, where that is not the automatic format.</summary>
+    public Dictionary<string, string> Formats { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public IO.TableLook Look { get; } = new();
 
     public LookupTable(string name) => Name = name;
 
@@ -520,6 +525,8 @@ public sealed partial class SupersetDirectives
     public List<string> PlotCommands { get; } = new();
     public Dictionary<string, double> Guesses { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, (double? Min, double? Max)> Bounds { get; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Guesses and limits given as the name of another variable.</summary>
+    public List<(string Variable, string? Guess, string? Lower, string? Upper)> Sources { get; } = new();
     public List<ParametricSweepSpec> ParametricSweeps { get; } = new();
     public List<BuckinghamDirectiveSpec> BuckinghamSpecs { get; } = new();
     public Dictionary<string, string> DisplayUnits { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -549,19 +556,22 @@ public static partial class SupersetDirectiveParser
             switch (kind)
             {
                 case "GUESS":
-                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)"))
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]*\])?)\s*=\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?|[A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]+\])?)"))
                     {
-                        if (double.TryParse(kv.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val))
+                        if (Evaluation.VariableSettings.NameIn(kv.Groups[2].Value) is { } source) result.Sources.Add((kv.Groups[1].Value, source, null, null));
+                        else if (double.TryParse(kv.Groups[2].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out double val))
                             result.Guesses[kv.Groups[1].Value] = val;
                     }
                     break;
 
                 case "BOUNDS":
-                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][A-Za-z0-9_\[\],]*)\s*=\s*\[\s*([^,\]]*)\s*,\s*([^\]]*)\s*\]"))
+                    foreach (Match kv in Regex.Matches(args, @"([A-Za-z][^\s=,\[\]]*(?:\[[^\[\]]*\])?)\s*=\s*\[\s*([^,\[\]]*(?:\[[^\[\]]*\])?)\s*,\s*([^,\[\]]*(?:\[[^\[\]]*\])?)\s*\]"))
                     {
+                        string? lower = Evaluation.VariableSettings.NameIn(kv.Groups[2].Value), upper = Evaluation.VariableSettings.NameIn(kv.Groups[3].Value);
+                        if (lower != null || upper != null) result.Sources.Add((kv.Groups[1].Value, null, lower, upper));
                         double? lo = double.TryParse(kv.Groups[2].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double l) ? l : null;
                         double? hi = double.TryParse(kv.Groups[3].Value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out double h) ? h : null;
-                        result.Bounds[kv.Groups[1].Value] = (lo, hi);
+                        if (lo != null || hi != null) result.Bounds[kv.Groups[1].Value] = (lo, hi);
                     }
                     break;
 
@@ -692,7 +702,7 @@ public static partial class FormattedEquationRenderer
                 string dt = dir.Text.Trim();
                 // $VarInfo and $TabStops are GUI/layout metadata, not mathematical equations (EES F10 parity)
                 if (!dt.StartsWith("$VarInfo", StringComparison.OrdinalIgnoreCase) &&
-                    !dt.StartsWith("$TabStops", StringComparison.OrdinalIgnoreCase))
+                    !dt.StartsWith("$TabStops", StringComparison.OrdinalIgnoreCase) && !dt.StartsWith("$TabWidth", StringComparison.OrdinalIgnoreCase))
                     lines.Add($"▸ {dt}");
             }
         }
@@ -999,6 +1009,9 @@ public sealed partial class UncertaintyResult
     public List<UncertaintyContribution> Contributions { get; } = new();
 }
 
+/// <summary>The optimized variable when one of the others is a little below and above its optimum. Null where the model does not solve.</summary>
+public sealed record OptimumSensitivity(string Variable, double Lower, double? AtLower, double Optimum, double Higher, double? AtHigher);
+
 public sealed partial class OptimizationResult
 {
     /// <summary>Why no optimum was found.</summary>
@@ -1010,6 +1023,19 @@ public sealed partial class OptimizationResult
     public string AlgorithmUsed { get; set; } = "";
     public Dictionary<string, double> OptimalDecisionVariables { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int Evaluations { get; set; }
+    /// <summary>How flat the optimum is, for each variable that was varied; empty unless it was asked for.</summary>
+    public List<OptimumSensitivity> Sensitivity { get; } = new();
+
+    /// <summary>The sensitivity as a table; empty text without one.</summary>
+    public string SensitivityText()
+    {
+        if (Sensitivity.Count == 0) return "";
+        static string N(double? v) => v is { } n ? n.ToString("G6", System.Globalization.CultureInfo.InvariantCulture) : "no solution";
+        int wide = Math.Max(10, Sensitivity.Max(s => s.Variable.Length)), goal = Math.Max(13, ObjectiveVariable.Length + 2);
+        string head = $"{"".PadRight(wide)} {"lower",12} {ObjectiveVariable.PadLeft(goal)} {"optimum",12} {"higher",12} {ObjectiveVariable.PadLeft(goal)}\n";
+        return head + string.Concat(Sensitivity.Select(s => $"{s.Variable.PadRight(wide)} {N(s.Lower),12} {N(s.AtLower).PadLeft(goal)} {N(s.Optimum),12} {N(s.Higher),12} {N(s.AtHigher).PadLeft(goal)}\n"));
+    }
+
     /// <summary>All variables at the optimum, as after EES's Min/Max command.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public LseExecutionResult? Solution { get; set; }
