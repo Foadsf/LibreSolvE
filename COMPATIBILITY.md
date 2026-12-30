@@ -177,7 +177,7 @@ another Wine folder; without it LibreSolvE uses a folder of its own.
 
 ## 6a. Native F-Chart Binary `.EES` and Compressed `.EEZ` Container Support
 
-LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart binary files across Core (`EesBinaryCodec`, `LseEngine.RunFile`), CLI (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), TUI (`lse-tui`), and GUI (`lse-gui`):
+LibreSolvE natively opens, solves, modifies, and losslessly saves real F-Chart binary files across Core (`EesBinaryCodec`, `LseEngine.RunFile`), the command line (`lse`, `extract-ees`, `patch-ees`, `export-ees`, `serve`), the terminal app and the window app:
 
 - **Binary `.EES` (v10/v11 plain CP1252 and v12+ RTF Equations Window)**: Automatically detects the 16-byte Delphi `ShortString[15]` version header (`X12.196`, `X11.926`, etc.), decodes the `uint32 LE` RTF or CP1252 Equations Window payload, extracts implicit unit-system defaults (including Deg/Rad angle mode) and 338-byte binary Variable Info records (Guesses, Lower/Upper Bounds, Display Units) plus embedded Table titles from the binary tail, and preserves the original 16-byte header, trailing F-Chart metadata tags (`{$NC$...}`, `{$PX$...}`, `{$ST$...}`), and binary workspace tail (plots, tables, diagrams) byte-for-byte on save.
 - **Compressed `.EEZ` (PKZIP)**: Transparently extracts and re-compresses the inner binary `.EES` entry while preserving its original archive member name and binary workspace tail.

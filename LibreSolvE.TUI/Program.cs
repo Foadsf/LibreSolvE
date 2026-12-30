@@ -20,25 +20,12 @@ using Terminal.Gui;
 
 namespace LibreSolvE.TUI;
 
-internal static class Program
+/// <summary>The terminal app: <c>lse</c> in a terminal, or <c>lse --tui</c>.</summary>
+public static class Program
 {
-    private static readonly string AppVersion = LseEngine.Version;
-
-    public static int Main(string[] args)
+    public static int Run(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
-
-        if (args.Contains("--version") || args.Contains("-v"))
-        {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion}");
-            return 0;
-        }
-        if (args.Contains("--help") || args.Contains("-h"))
-        {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} - Interactive Engineering Equation Solver Workbench");
-            Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [<macro.emf>] [--smoke-check]");
-            return 0;
-        }
 
         // Headless CI smoke verification (verifies Core + BraillePlotter + theme setup without requiring a TTY)
         if (args.Contains("--smoke-check"))

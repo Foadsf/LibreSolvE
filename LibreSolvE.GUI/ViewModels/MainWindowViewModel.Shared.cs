@@ -319,7 +319,7 @@ public partial class MainWindowViewModel
     {
         string running = Process.GetCurrentProcess().MainModule?.FileName ?? Environment.ProcessPath ?? "";
         if (!Path.GetFileNameWithoutExtension(running).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return running;
-        string beside = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "lse-gui.exe" : "lse-gui");
+        string beside = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "lse.exe" : "lse");
         return File.Exists(beside) ? beside : throw new InvalidOperationException("The program file of LibreSolvE was not found.");
     }
 }

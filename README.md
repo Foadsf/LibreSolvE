@@ -1,9 +1,9 @@
 # LibreSolvE
 
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
-[![Version](https://img.shields.io/badge/Version-2.4.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
+[![Version](https://img.shields.io/badge/Version-2.5.0-0ea5e9.svg)](https://github.com/Foadsf/LibreSolvE/releases)
 
-**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a superset of F-Chart's **Engineering Equation Solver (EES)** specification with **CLI (`lse`)**, **Terminal Workbench (`lse-tui`)**, and **Desktop Studio GUI (`lse-gui`)**, shipped as **monolithic portable single-file executables** (no installation, no unpacking, no runtime dependencies).
+**LibreSolvE** is a Free, Libre, and Open Source (FLOSS) Engineering Equation Solver: a superset of F-Chart's **Engineering Equation Solver (EES)** specification. It is **one portable program, `lse`**, for each platform: window app, terminal app and command line in a single file, with nothing to install.
 
 ## Key capabilities
 
@@ -16,7 +16,7 @@
 - **Analysis.** Parametric Tables (F3), Min/Max with golden section, quadratic, DIRECT, simplex, variable metric and genetic methods (F4), Min/Max Tables (F5), uncertainty propagation (F6) and its table (F7), curve fits, plots, and HTML and LaTeX reports. In the Report window you write your own report around values, tables, equations and plots that follow the solution, and save it as PDF or HTML. The plots stored in an `.EES` file are drawn in all three front ends; `lse plots` saves them as SVG.
 - **Preferences.** Library folders, the unit system of new models, EES's Default Info by first letter, font, theme and autosave are kept for the next start. After a crash the apps offer the autosaved copy. File > Load Library uses a folder of EES libraries at once.
 - **Macros and files.** EES macros (`.emf`) are written and played in the macro window of the apps (File > Open or Create Macro) and play with `lse macro`. `$Export`, `$Import`, `$SaveTable`, `$CopyToLookup`, `$StopCriteria` and `$RunMacroAfter` are carried out. Macros read and write `.xlsx` and `.docx` files directly, without Excel or Word.
-- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys. Texts and drawings on plots are edited with the mouse. Key variables, colours in tables and the unit check of single equations are there as in EES. Both open, use and edit Diagram windows (in the terminal: Ctrl+D, then F4) with groups, order, rotation and undo; the window app also aligns, and adds polygons and pictures. Both create and edit Parametric tables, Lookup tables and arrays, show the Computational Flow and purge unused variables. Numbers have EES's formats, times and dates among them, in the Solution window, tables, plots and diagrams. Variable Info has the settings of `$VarInfo` lines too. The command line (`lse`) writes text, JSON and CSV.
+- **Three front ends, one engine.** The window app and the terminal app have EES's menus and function keys. Texts and drawings on plots are edited with the mouse. Key variables, colours in tables and the unit check of single equations are there as in EES. Both open, use and edit Diagram windows (in the terminal: Ctrl+D, then F4) with groups, order, rotation and undo; the window app also aligns, and adds polygons and pictures. Both create and edit Parametric tables, Lookup tables and arrays, show the Computational Flow and purge unused variables. Numbers have EES's formats, times and dates among them, in the Solution window, tables, plots and diagrams. Variable Info has the settings of `$VarInfo` lines too. The command line writes text, JSON and CSV.
 
 | Key | Command | Key | Command |
 |---|---|---|---|
@@ -33,20 +33,37 @@ LibreSolvE was compared with the solutions that EES itself saved in EES's 143 ex
 
 Speed has not been compared with EES. `lse bench 10000`, a coupled grid of 10,000 equations, takes about 1.4 s on a laptop. Half of the EES examples solve in less than 8 ms once the program runs, and the slowest takes 0.2 s.
 
-## Portable Monolithic Executables
+## One portable program
 
-Download directly from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/releases): **no installer, no archive extraction, no .NET runtime needed**:
+Download the file for your computer from [GitHub Releases](https://github.com/Foadsf/LibreSolvE/releases). There is no installer, no archive and no .NET runtime to install.
 
-| Platform | CLI (`lse`) | TUI (`lse-tui`) | Desktop Studio GUI (`lse-gui`) |
-|---|---|---|---|
-| Windows x64 | `lse-win-x64.exe` | `lse-tui-win-x64.exe` | `lse-gui-win-x64.exe` |
-| Windows ARM64 | `lse-win-arm64.exe` | `lse-tui-win-arm64.exe` | `lse-gui-win-arm64.exe` |
-| Linux x64 (glibc) | `lse-linux-x64` | `lse-tui-linux-x64` | `lse-gui-linux-x64` |
-| Linux ARM64 (glibc) | `lse-linux-arm64` | `lse-tui-linux-arm64` | `lse-gui-linux-arm64` |
-| Linux x64 (musl/Alpine) | `lse-linux-musl-x64` | `lse-tui-linux-musl-x64` | - |
-| Linux ARM64 (musl) | `lse-linux-musl-arm64` | `lse-tui-linux-musl-arm64` | - |
-| macOS Intel (x64) | `lse-osx-x64` | `lse-tui-osx-x64` | `lse-gui-osx-x64` |
-| macOS Apple Silicon (arm64) | `lse-osx-arm64` | `lse-tui-osx-arm64` | `lse-gui-osx-arm64` |
+| Platform | Program |
+|---|---|
+| Windows x64 | `lse-win-x64.exe` |
+| Windows ARM64 | `lse-win-arm64.exe` |
+| Linux x64 (glibc) | `lse-linux-x64` |
+| Linux ARM64 (glibc) | `lse-linux-arm64` |
+| Alpine Linux (musl) x64 | `lse-linux-musl-x64` |
+| Alpine Linux (musl) ARM64, without the window app | `lse-linux-musl-arm64` |
+| macOS Intel | `lse-osx-x64` |
+| macOS Apple Silicon | `lse-osx-arm64` |
+
+How it is started decides what opens. You can rename the file; the table calls it `lse`.
+
+| Start | Opens |
+|---|---|
+| Double click, or Enter, in a file manager | The window app |
+| `lse` in a terminal | The terminal app |
+| `lse model.ees`, with a relative or absolute path | Nothing: solves the file and prints the solution |
+| `lse --gui [model.ees]` | The window app, from anywhere |
+| `lse --tui [model.ees]` | The terminal app, from anywhere |
+| On Windows, a model dropped on the program or opened with it | The window app with that model |
+
+- On Linux and macOS, allow the file to run first: `chmod +x lse-linux-x64`.
+- For "Open With" on Linux, use the command `lse --gui`.
+- macOS runs a double-clicked program in a Terminal window. LibreSolvE recognises that, opens the window app and leaves the Terminal window free to close.
+- Before Windows 11 24H2, a console window can appear for a moment at a double click.
+- The first start puts two graphics libraries (10 MB) in a `.net` folder: in your home folder, or in the temporary folder on Windows.
 
 ## Quick Start
 
@@ -98,10 +115,10 @@ lse macro cycle.emf model.ees
 lse dll my_functions.dll
 
 # Open a model in the terminal app
-lse-tui examples/031_BurgersNonlinearPDE_ColeHopf.lse
+lse --tui examples/031_BurgersNonlinearPDE_ColeHopf.lse
 
 # Open a model in the window app
-lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
+lse --gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 ```
 
 ## Documentation
@@ -109,6 +126,14 @@ lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 - [`GRAMMAR.ebnf`](GRAMMAR.ebnf): Formal ISO/IEC 14977 EBNF grammar specification
 - [`COMPATIBILITY.md`](COMPATIBILITY.md): Normative bidirectional EES compatibility contract
 - [`SYNTAX_AUDIT.md`](SYNTAX_AUDIT.md): Canonical audit of deviations across real EES, LibreSolvE, and EngineeringSuite
+
+## Build
+
+```bash
+dotnet publish LibreSolvE.CLI -c Release -r linux-x64 -o out
+```
+
+This makes the one program, `out/lse`. Other platforms are `win-x64`, `win-arm64`, `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64` and `osx-arm64`.
 
 ## Tests
 

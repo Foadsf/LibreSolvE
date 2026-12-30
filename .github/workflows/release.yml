@@ -4,8 +4,9 @@ name: build-and-release
 # all major OSes and CPU architectures (Windows x64/arm64, Linux glibc & musl
 # x64/arm64, macOS x64/arm64).
 #
-# Zero installation and zero unpacking required: bare executables are uploaded
-# directly as GitHub Release assets alongside SHA256SUMS.txt.
+# One program for each platform. It opens the terminal app in a terminal, the
+# window app from a file manager, and solves the files that it is given.
+# Bare executables are uploaded as GitHub Release assets alongside SHA256SUMS.txt.
 
 on:
   push:
@@ -48,14 +49,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, rid: win-x64,          ext: '.exe', build_gui: true  }
-          - { os: ubuntu-latest,  rid: win-arm64,        ext: '.exe', build_gui: true  }
-          - { os: ubuntu-latest,  rid: linux-x64,        ext: '',     build_gui: true  }
-          - { os: ubuntu-latest,  rid: linux-arm64,      ext: '',     build_gui: true  }
-          - { os: ubuntu-latest,  rid: linux-musl-x64,   ext: '',     build_gui: false }
-          - { os: ubuntu-latest,  rid: linux-musl-arm64, ext: '',     build_gui: false }
-          - { os: ubuntu-latest,  rid: osx-x64,          ext: '',     build_gui: true  }
-          - { os: ubuntu-latest,  rid: osx-arm64,        ext: '',     build_gui: true  }
+          - { os: windows-latest, rid: win-x64, ext: '.exe' }
+          - { os: ubuntu-latest,  rid: win-arm64, ext: '.exe' }
+          - { os: ubuntu-latest,  rid: linux-x64, ext: '' }
+          - { os: ubuntu-latest,  rid: linux-arm64, ext: '' }
+          - { os: ubuntu-latest,  rid: linux-musl-x64, ext: '' }
+          - { os: ubuntu-latest,  rid: linux-musl-arm64, ext: '' }
+          - { os: ubuntu-latest,  rid: osx-x64, ext: '' }
+          - { os: ubuntu-latest,  rid: osx-arm64, ext: '' }
 
     steps:
       - uses: actions/checkout@v4
@@ -66,54 +67,9 @@ jobs:
 
       - uses: ./.github/actions/antlr
 
-      - name: Publish monolithic CLI (lse)
+      - name: Publish the program
         shell: bash
-        run: |
-          dotnet publish LibreSolvE.CLI/LibreSolvE.CLI.csproj \
-            -c Release \
-            -r ${{ matrix.rid }} \
-            --self-contained true \
-            -p:PublishSingleFile=true \
-            -p:PublishReadyToRun=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:IncludeAllContentForSelfExtract=true \
-            -p:EnableCompressionInSingleFile=true \
-            -p:DebugType=none \
-            -p:GenerateDocumentationFile=false \
-            -o out/cli/${{ matrix.rid }}
-
-      - name: Publish monolithic TUI (lse-tui)
-        shell: bash
-        run: |
-          dotnet publish LibreSolvE.TUI/LibreSolvE.TUI.csproj \
-            -c Release \
-            -r ${{ matrix.rid }} \
-            --self-contained true \
-            -p:PublishSingleFile=true \
-            -p:PublishReadyToRun=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:IncludeAllContentForSelfExtract=true \
-            -p:EnableCompressionInSingleFile=true \
-            -p:DebugType=none \
-            -p:GenerateDocumentationFile=false \
-            -o out/tui/${{ matrix.rid }}
-
-      - name: Publish monolithic GUI (lse-gui)
-        if: matrix.build_gui == true
-        shell: bash
-        run: |
-          dotnet publish LibreSolvE.GUI/LibreSolvE.GUI.csproj \
-            -c Release \
-            -r ${{ matrix.rid }} \
-            --self-contained true \
-            -p:PublishSingleFile=true \
-            -p:PublishReadyToRun=true \
-            -p:IncludeNativeLibrariesForSelfExtract=true \
-            -p:IncludeAllContentForSelfExtract=true \
-            -p:EnableCompressionInSingleFile=true \
-            -p:DebugType=none \
-            -p:GenerateDocumentationFile=false \
-            -o out/gui/${{ matrix.rid }}
+        run: dotnet publish LibreSolvE.CLI/LibreSolvE.CLI.csproj -c Release -r ${{ matrix.rid }} -o out/${{ matrix.rid }}
 
       - name: Verify strictly monolithic single-file binaries & stage bare executables
         shell: bash
@@ -138,11 +94,7 @@ jobs:
             chmod +x "dist/$dst_name" || true
           }
 
-          check_bin "out/cli/${{ matrix.rid }}" "lse${{ matrix.ext }}" "lse-${{ matrix.rid }}${{ matrix.ext }}"
-          check_bin "out/tui/${{ matrix.rid }}" "lse-tui${{ matrix.ext }}" "lse-tui-${{ matrix.rid }}${{ matrix.ext }}"
-          if [ "${{ matrix.build_gui }}" = "true" ]; then
-            check_bin "out/gui/${{ matrix.rid }}" "lse-gui${{ matrix.ext }}" "lse-gui-${{ matrix.rid }}${{ matrix.ext }}"
-          fi
+          check_bin "out/${{ matrix.rid }}" "lse${{ matrix.ext }}" "lse-${{ matrix.rid }}${{ matrix.ext }}"
           ls -lh dist/
 
       - name: Verify Mach-O headers, dylib purity & ad-hoc sign via rcodesign (Linux host, no macOS runner)
@@ -207,8 +159,6 @@ jobs:
         shell: bash
         run: |
           cli="./dist/lse-${{ matrix.rid }}${{ matrix.ext }}"
-          tui="./dist/lse-tui-${{ matrix.rid }}${{ matrix.ext }}"
-          gui="./dist/lse-gui-${{ matrix.rid }}${{ matrix.ext }}"
 
           echo "--- CLI valid Rankine cycle (IAPWS-95) ---"
           "$cli" -i examples/025_RankineCycle_Steam_IAPWS97.lse -q
@@ -263,10 +213,10 @@ jobs:
           [ "$rc" -ne 0 ] || { echo "FAIL: invalid EES exited 0"; exit 1; }
 
           echo "--- TUI headless smoke check ---"
-          "$tui" --smoke-check
+          "$cli" --tui --smoke-check
 
           echo "--- GUI headless smoke check ---"
-          "$gui" --smoke-check
+          "$cli" --gui --smoke-check
 
       - uses: actions/upload-artifact@v4
         with:
@@ -274,9 +224,55 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  start:
+    name: start on ${{ matrix.rid }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest,   rid: win-x64 }
+          - { os: windows-2022,     rid: win-x64 }
+          - { os: windows-11-arm,   rid: win-arm64 }
+          - { os: ubuntu-latest,    rid: linux-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { os: ubuntu-latest,    rid: linux-musl-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-musl-arm64 }
+          - { os: macos-15-intel,   rid: osx-x64 }
+          - { os: macos-latest,     rid: osx-arm64 }
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries-${{ matrix.rid }}
+          path: dist
+
+      - name: Double click, terminal, script (Windows)
+        if: startsWith(matrix.rid, 'win-')
+        shell: pwsh
+        run: .github/scripts/start-windows.ps1 dist/lse-${{ matrix.rid }}.exe examples/001_BasicEquationsMixed.lse
+
+      - name: File manager, terminal, script (Linux, macOS)
+        if: ${{ !startsWith(matrix.rid, 'win-') && !contains(matrix.rid, 'musl') }}
+        run: |
+          chmod +x dist/lse-${{ matrix.rid }}
+          if [ "$(uname -s)" = Linux ]; then command -v Xvfb || { sudo apt-get update && sudo apt-get install -y xvfb; }; fi
+          .github/scripts/start-unix.sh dist/lse-${{ matrix.rid }} examples/001_BasicEquationsMixed.lse
+
+      # The graphics library has no build for musl on ARM64, so the window app is not there.
+      - name: File manager, terminal, script (Alpine)
+        if: contains(matrix.rid, 'musl')
+        run: |
+          chmod +x dist/lse-${{ matrix.rid }}
+          docker run --rm -v "$PWD:/work" -w /work alpine:3.20 sh -c '
+            apk add --no-cache libstdc++ icu-libs python3 xvfb fontconfig font-dejavu libx11 libice libsm libxrandr libxi libxcursor procps > /dev/null &&
+            .github/scripts/start-unix.sh dist/lse-${{ matrix.rid }} examples/001_BasicEquationsMixed.lse ${{ endsWith(matrix.rid, 'arm64') && 'no-window' || 'window' }}'
+
   release:
     name: Publish Monolithic Portable Release
-    needs: build
+    needs: [build, start]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -300,4 +296,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "LibreSolvE ${GITHUB_REF_NAME} - Portable Monolithic Executables" \
-            --notes "Monolithic, self-contained, zero-installation, zero-unpacking portable executables for Windows (x64/arm64), Linux (x64/arm64/musl-x64/musl-arm64), and macOS (x64/arm64). Download and run directly (on Linux/macOS: \`chmod +x ./lse-*\`). Includes CLI (\`lse\`), TUI (\`lse-tui\`), and Desktop Studio GUI (\`lse-gui\`)."
+            --notes "One portable program for each platform: Windows (x64/arm64), Linux (x64/arm64, and musl for Alpine), macOS (x64/arm64). Nothing to install. A double click opens the window app, \`lse\` in a terminal the terminal app, \`lse model.lse\` solves a file; \`--gui\` and \`--tui\` choose. On Linux and macOS first: \`chmod +x ./lse-*\`."

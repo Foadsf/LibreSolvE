@@ -5,7 +5,8 @@ using System.Linq;
 
 namespace LibreSolvE.GUI;
 
-sealed class Program
+/// <summary>The window app: <c>lse</c> started from a file manager, or <c>lse --gui</c>.</summary>
+public sealed class Program
 {
     public static string? InitialFilePath { get; private set; }
     /// <summary>A macro named on the command line, played when the window is open.</summary>
@@ -16,14 +17,8 @@ sealed class Program
     /// <summary>What the user keeps for every model. Read once; the window writes it.</summary>
     public static LibreSolvE.Core.Session.Preferences Preferences { get; private set; } = new();
 
-    [STAThread]
-    public static int Main(string[] args)
+    public static int Run(string[] args)
     {
-        if (args.Contains("--version") || args.Contains("-v"))
-        {
-            Console.WriteLine($"LibreSolvE GUI (lse-gui) v{LseEngine.Version}");
-            return 0;
-        }
         if (args.Contains("--smoke-check"))
         {
             var r = LseEngine.Run("$UnitSystem SI C kPa kJ mass\nT = 500 [C]\nh = Enthalpy(Water, T=T, P=8000)\n");
