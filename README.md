@@ -60,6 +60,7 @@ How it is started decides what opens. You can rename the file; the table calls i
 | On Windows, a model dropped on the program or opened with it | The window app with that model |
 
 - On Linux and macOS, allow the file to run first: `chmod +x lse-linux-x64`.
+- Alpine needs two packages: `apk add libstdc++ icu-libs`.
 - For "Open With" on Linux, use the command `lse --gui`.
 - macOS runs a double-clicked program in a Terminal window. LibreSolvE recognises that, opens the window app and leaves the Terminal window free to close.
 - Before Windows 11 24H2, a console window can appear for a moment at a double click.
