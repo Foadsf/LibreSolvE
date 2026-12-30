@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using LibreSolvE.Core;
@@ -24,8 +25,16 @@ internal static class Program
 {
     private static readonly string AppVersion = LseEngine.Version;
 
+    [STAThread] // for the window app on Windows
     public static int Main(string[] args)
     {
+        Start start = Starter.Find();
+        Face face;
+        try { (face, args) = StartChoice.Choose(args, start, File.Exists); }
+        catch (ArgumentException ex) { Console.Error.WriteLine($"Error: {ex.Message}"); return 2; }
+        if (face == Face.TerminalApp) return OpenTerminalApp(args);
+        if (face == Face.WindowApp) return OpenWindowApp(args, start);
+
         Console.OutputEncoding = Encoding.UTF8;
 
         if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
@@ -35,7 +44,7 @@ internal static class Program
         }
         if (args.Contains("--version") || args.Contains("-v"))
         {
-            Console.WriteLine($"LibreSolvE CLI (lse) v{AppVersion} - Canonical EES-Compatible Superset Engine");
+            Console.WriteLine($"LibreSolvE (lse) v{AppVersion} - Canonical EES-Compatible Superset Engine");
             return 0;
         }
 
@@ -77,6 +86,36 @@ internal static class Program
         if (cmd == "serve") return RunServe();
 
         return RunSolve(args);
+    }
+
+    // Each app is a method of its own that is not inlined, so that solving a file does not load the libraries of the apps.
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int OpenTerminalApp(string[] args)
+    {
+        Starter.NeedConsole();
+        if (!args.Contains("--smoke-check") && (Console.IsInputRedirected || Console.IsOutputRedirected))
+        {
+            Console.Error.WriteLine($"Error: the terminal app needs a terminal. {StartChoice.Window} opens the window app, and `lse <file>` solves a file.");
+            return 2;
+        }
+        return TUI.Program.Run(args);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int OpenWindowApp(string[] args, Start start)
+    {
+        if (!args.Contains("--smoke-check"))
+        {
+            if (Starter.NoWindow() is { } reason) { Console.Error.WriteLine($"Error: {reason}"); return 2; }
+            if (args.All(File.Exists) && Starter.LeaveConsole(args, start)) return 0;
+        }
+        try { return GUI.Program.Run(args); }
+        catch (Exception ex) when ((ex as TypeInitializationException)?.InnerException is DllNotFoundException || ex is DllNotFoundException)
+        {
+            Console.Error.WriteLine($"Error: the window app misses a library of the system: {(ex.InnerException ?? ex).Message.Split('\n')[0]}\n{StartChoice.Terminal} opens the terminal app.");
+            return 2;
+        }
     }
 
     private static int RunSolve(string[] args)
@@ -1431,9 +1470,12 @@ internal static class Program
 
     private static void PrintUsage()
     {
-        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE CLI (lse) v{AppVersion}[/] - Canonical EES-Compatible Engineering Equation Solver\n");
+        AnsiConsole.MarkupLine($"[bold cyan]LibreSolvE (lse) v{AppVersion}[/] - Canonical EES-Compatible Engineering Equation Solver\n");
         Console.WriteLine("Usage:");
-        Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]");
+        Console.WriteLine("  lse                                           Open the terminal app; from a file manager, the window app");
+        Console.WriteLine("  lse --gui [file] [macro.emf]                  Open the window app");
+        Console.WriteLine("  lse --tui [file] [macro.emf]                  Open the terminal app");
+        Console.WriteLine("  lse <file.lse|file.ees|file.ris> [options]    Solve a file and print the solution");
         Console.WriteLine("  lse -i <file> [options]");
         Console.WriteLine("  lse import-ris <file.ris> [-o <output.lse>]   Convert EngineeringSuite .ris to canonical EES");
         Console.WriteLine("  lse convert-ees <file.ees> [-o <output.lse>]  Decode native binary .EES to canonical .lse");

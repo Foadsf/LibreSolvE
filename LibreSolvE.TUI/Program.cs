@@ -20,25 +20,12 @@ using Terminal.Gui;
 
 namespace LibreSolvE.TUI;
 
-internal static class Program
+/// <summary>The terminal app: <c>lse</c> in a terminal, or <c>lse --tui</c>.</summary>
+public static class Program
 {
-    private static readonly string AppVersion = LseEngine.Version;
-
-    public static int Main(string[] args)
+    public static int Run(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
-
-        if (args.Contains("--version") || args.Contains("-v"))
-        {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion}");
-            return 0;
-        }
-        if (args.Contains("--help") || args.Contains("-h"))
-        {
-            Console.WriteLine($"LibreSolvE TUI (lse-tui) v{AppVersion} - Interactive Engineering Equation Solver Workbench");
-            Console.WriteLine("Usage: lse-tui [<file.lse|file.ees|file.ris>] [<macro.emf>] [--smoke-check]");
-            return 0;
-        }
 
         // Headless CI smoke verification (verifies Core + BraillePlotter + theme setup without requiring a TTY)
         if (args.Contains("--smoke-check"))
@@ -69,6 +56,7 @@ internal static class Program
         // Terminal.Gui 1.18's ncurses driver throws when a character arrives right behind a Backspace, which ends the program and loses
         // the model. Its .NET driver reads the same keys correctly and needs no ncurses library.
         Application.UseSystemConsole = !OperatingSystem.IsWindows();
+        using var shell = OperatingSystem.IsWindows() ? null : ShellForLibrary.IfMissing();
         Application.Init();
         try
         {
@@ -83,6 +71,35 @@ internal static class Program
             Application.Shutdown();
         }
         return 0;
+    }
+}
+
+/// <summary>
+/// Terminal.Gui 1.18 runs small commands with bash, one of them at its start, and stops the program where there is none, as on Alpine.
+/// Any shell can run them, so a script of that name leads to sh while the app is open.
+/// </summary>
+internal sealed class ShellForLibrary : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("lse-").FullName;
+    private readonly string? _path = Environment.GetEnvironmentVariable("PATH");
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private ShellForLibrary()
+    {
+        string script = Path.Combine(_folder, "bash");
+        File.WriteAllText(script, "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        Environment.SetEnvironmentVariable("PATH", $"{_path}:{_folder}");
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public static ShellForLibrary? IfMissing() => (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':').Any(f => f.Length > 0 && File.Exists(Path.Combine(f, "bash"))) ? null : new();
+
+    public void Dispose()
+    {
+        Environment.SetEnvironmentVariable("PATH", _path);
+        try { Directory.Delete(_folder, true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // only a small file in the temporary folder
     }
 }
 

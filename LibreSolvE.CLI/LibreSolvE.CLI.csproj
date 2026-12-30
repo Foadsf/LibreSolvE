@@ -2,6 +2,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LibreSolvE.Core\LibreSolvE.Core.csproj" />
+    <ProjectReference Include="..\LibreSolvE.TUI\LibreSolvE.TUI.csproj" />
+    <ProjectReference Include="..\LibreSolvE.GUI\LibreSolvE.GUI.csproj" />
     <PackageReference Include="Spectre.Console" Version="0.49.1" />
   </ItemGroup>
 
@@ -15,6 +17,22 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>lse</AssemblyName>
+    <!-- The window app needs these two on Windows. -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!-- One file for each platform: dotnet publish LibreSolvE.CLI -c Release -r linux-x64 -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- All native code together: a small model takes 130 ms with it and 330 ms without. -->
+    <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- A compressed file is less than half as large, but takes half a second longer at every start, or unpacks 145 MB into the user's folder. -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
   </PropertyGroup>
 
 </Project>

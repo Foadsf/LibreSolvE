@@ -176,10 +176,10 @@ public sealed class SharedFilesTests : IDisposable
         Put("data/d.csv", "a,b\n1,2\n");
         Put("private.txt", "not named by a model");
         string two = Put("sub/one.lse", "z = 1\n");
-        string target = Path.Combine(_folder, "out"), program = Put("bin/lse-gui", "the program");
+        string target = Path.Combine(_folder, "out"), program = Put("bin/lse", "the program");
         string start = Distribution.Make(target, "My models", new[] { one, two }, program);
         Assert.True(File.Exists(start));
-        Assert.True(File.Exists(Path.Combine(target, "program", "lse-gui")));
+        Assert.True(File.Exists(Path.Combine(target, "program", "lse")));
         string models = Path.Combine(target, "models");
         Assert.True(File.Exists(Path.Combine(models, "data", "d.csv")));
         Assert.False(File.Exists(Path.Combine(models, "private.txt")));

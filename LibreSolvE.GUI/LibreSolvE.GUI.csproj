@@ -1,15 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Tables run faster without the second recompilation: 18 % less time and 30 % less CPU measured. -->
-    <TieredPGO>false</TieredPGO>
-    <!-- The collector that works beside the program made reading a long model three times slower. -->
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <OutputType>WinExe</OutputType>
+    <!-- A part of the program lse (LibreSolvE.CLI), which starts it. -->
     <TargetFramework>net8.0</TargetFramework>
-    <AssemblyName>lse-gui</AssemblyName>
     <Nullable>enable</Nullable>
-    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
   </PropertyGroup>
 
