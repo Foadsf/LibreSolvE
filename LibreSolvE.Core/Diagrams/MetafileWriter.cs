@@ -18,7 +18,8 @@ internal sealed class MetafileWriter
         (width, height) = (Math.Max(1, width), Math.Max(1, height));
         var to = new MetafileWriter();
         int w = (int)Math.Ceiling(width), h = (int)Math.Ceiling(height);
-        to.Record(1, 0, 0, w, h, 0, 0, (int)Math.Round(width * 2540 / 96), (int)Math.Round(height * 2540 / 96), 0x464D4520, 0x10000, 0, 0, 2, 0, 0, 0, 9600, 9600, 2540, 2540, 0, 0, 0, 2540000, 2540000);
+        // Three handles: the first one is reserved, then come a pen and a brush.
+        to.Record(1, 0, 0, w, h, 0, 0, (int)Math.Round(width * 2540 / 96), (int)Math.Round(height * 2540 / 96), 0x464D4520, 0x10000, 0, 0, 3, 0, 0, 0, 9600, 9600, 2540, 2540, 0, 0, 0, 2540000, 2540000);
         to.Record(17, 8);
         to.Record(9, (int)Math.Round(width * Steps), (int)Math.Round(height * Steps));
         to.Record(10, (int)Math.Round(left * Steps), (int)Math.Round(top * Steps));

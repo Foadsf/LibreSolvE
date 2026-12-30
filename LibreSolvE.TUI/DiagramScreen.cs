@@ -19,7 +19,7 @@ internal sealed partial class WorkbenchWindow
 
     private void MarkSaved()
     {
-        (_saved, _savedDiagram, _tablesChanged) = (Source, _doc.Diagram?.Version ?? 0, false);
+        (_saved, _savedDiagram, _tablesChanged, _variablesChanged) = (Source, _doc.Diagram?.Version ?? 0, false, false);
         DropAutosave();
     }
 

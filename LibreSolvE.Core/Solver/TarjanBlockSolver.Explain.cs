@@ -47,6 +47,8 @@ public sealed partial class TarjanBlockSolver
                 foreach (var e in equations) if (!(Relative(e) <= 1e-9)) return Array.Empty<string>();
             }
         }
+        // A function may refuse values beside the solution, which says nothing against the solution itself.
+        catch (Exception ex) when (ex is not OperationCanceledException) { return Array.Empty<string>(); }
         finally { for (int j = 0; j < at.Length; j++) _store.SetSolvedVariable(variables[j], at[j]); }
         double most = way.Max(Math.Abs);
         return variables.Where((_, j) => Math.Abs(way[j]) > 1e-6 * most).OrderBy(v => v, VariableNameOrder.Instance).ToList();

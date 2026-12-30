@@ -267,7 +267,8 @@ internal static class EesPlotContent
         if (axis.Grid != was?.Grid) r[isX ? 0x0E : 0x0F] = (byte)(axis.Grid ? 1 : 0);
         if (axis.Decimals != was?.Decimals) r[isX ? 0x9B : 0x9D] = (byte)Math.Clamp(axis.Decimals, 0, 12);
         if (axis.Format != was?.Format) r[isX ? 0x9F : 0xA0] = axis.Format switch { PlotNumberFormat.Scientific => 0, PlotNumberFormat.Fixed => 1, PlotNumberFormat.Hidden => 2, PlotNumberFormat.Engineering => 5, PlotNumberFormat.Time => 6, PlotNumberFormat.Significant => 7, PlotNumberFormat.Date => 8, _ => 3 };
-        if (axis.MinorTicks != was?.MinorTicks || axis.MinorGrid != was.MinorGrid) Put16(r, isX ? 0xA1 : 0xA3, Math.Clamp(axis.MinorTicks, 0, 20) * (axis is { Grid: true, MinorGrid: true } ? -1 : 1));
+        // EES keeps a negative number of ticks while the grid is off, which would come back with the grid.
+        if (axis.MinorTicks != was?.MinorTicks || axis.Grid != was.Grid || axis.MinorGrid != was.MinorGrid) Put16(r, isX ? 0xA1 : 0xA3, Math.Clamp(axis.MinorTicks, 0, 20) * (axis is { Grid: true, MinorGrid: true } ? -1 : 1));
         // On a polar plot this place says where the angles begin and which way they go.
         if (!isPolar && axis.ZeroLine != (was?.ZeroLine ?? false)) Put16(r, isX ? 0xB0 : 0xB2, axis.ZeroLine ? 1 : 0);
     }

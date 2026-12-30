@@ -194,6 +194,9 @@ public sealed class EquationEditor : TextBox
         _popup.IsOpen = false;
     }
 
+    /// <summary>The list was asked for, or the user went through it.</summary>
+    private bool _isChosen;
+
     /// <summary>Shows the names that begin with the word before the caret.</summary>
     /// <param name="least">How many letters it must have.</param>
     private void Offer(int least)
@@ -206,6 +209,7 @@ public sealed class EquationEditor : TextBox
         if (found.Count == 0 || found.Count == 1 && found[0].Name.Equals(word.Word, StringComparison.OrdinalIgnoreCase)) return;
         _choices.ItemsSource = found;
         _choices.SelectedIndex = 0;
+        _isChosen = least == 1;
         Rect at = _text.TextLayout.HitTestTextPosition(word.Start);
         _popup.PlacementTarget = _text;
         _popup.PlacementRect = at.WithWidth(1);
@@ -242,12 +246,15 @@ public sealed class EquationEditor : TextBox
             case Key.Up: _choices.SelectedIndex = (_choices.SelectedIndex + count - 1) % count; break;
             case Key.PageDown: _choices.SelectedIndex = Math.Min(count - 1, _choices.SelectedIndex + 8); break;
             case Key.PageUp: _choices.SelectedIndex = Math.Max(0, _choices.SelectedIndex - 8); break;
+            // T_1 may be complete although there is a T_10: Enter ends the line unless something was chosen from the list.
+            case Key.Enter when !_isChosen || e.KeyModifiers != KeyModifiers.None: _popup.IsOpen = false; return;
             case Key.Tab or Key.Enter when e.KeyModifiers == KeyModifiers.None: Take(); break;
             case Key.Escape: _popup.IsOpen = false; break;
             case Key.Left or Key.Right or Key.Home or Key.End: _popup.IsOpen = false; return;
             case Key.Back: Avalonia.Threading.Dispatcher.UIThread.Post(() => Offer(2)); return;
             default: return;
         }
+        _isChosen = true;
         if (_choices.SelectedItem is { } shown) _choices.ScrollIntoView(shown);
         e.Handled = true;
     }

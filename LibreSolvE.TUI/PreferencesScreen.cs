@@ -53,6 +53,7 @@ internal sealed partial class WorkbenchWindow
                 {
                     char letter = char.ToUpperInvariant(info.Name[0]);
                     if (!letters.TryGetValue(letter, out var start) || start == before.GetValueOrDefault(letter)) continue;
+                    _variablesChanged = true;
                     if (start.Guess is { } guess) info.SetGuess(guess);
                     if (start.Lower != null) (info.LowerBound, info.LowerFrom) = (start.Lower, null);
                     if (start.Upper != null) (info.UpperBound, info.UpperFrom) = (start.Upper, null);
@@ -200,7 +201,7 @@ internal sealed partial class WorkbenchWindow
         if (now < _autosaveDue || _running != null) return;
         _autosaveDue = now.AddMinutes(_preferences.AutosaveMinutes);
         string text = Source;
-        if (_hasAutosave && text == _autosavedText && (_doc.Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged) return;
+        if (_hasAutosave && text == _autosavedText && (_doc.Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged && !_variablesChanged) return;
         if (_hasAutosave && _autosaved != _currentFile) DropAutosave();
         if (!Autosave.Write(DocumentToSave(), _currentFile)) return;
         (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (_currentFile, true, text, _doc.Diagram?.Version ?? 0);

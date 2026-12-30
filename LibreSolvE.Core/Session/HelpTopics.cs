@@ -29,8 +29,8 @@ public static class HelpTopics
         ("$ExportPlot 'file.png' 'Plot 1'", "Saves a plot as a picture after the calculation."),
         ("$SaveTable Parametric 'file.csv'", "Saves a table after the calculation."),
         ("$SaveLookup 'Lookup 1' 'file.csv'", "Saves a Lookup table after the calculation."),
-        ("$OpenLookup 'file.lkt' /Rename='Lookup 2'", "Opens a table from a file, for Lookup, Interpolate and the like."),
-        ("$CopyToLookup 'Lookup 1' X[1..10] 1 1", "Copies values into the cells of a Lookup table after the calculation."),
+        ("$OpenLookup 'file.lkt' /Rename='Lookup 2'", "Opens a table from a file before the calculation, for Lookup, Interpolate and the like. /Rename gives it another name. A string variable after the file gets the name of the table."),
+        ("$CopyToLookup /T /C /R 'Lookup 1' 'x' 1 X[1..10]", "Copies values into a column of a Lookup table after the calculation, from the row that is given. /T makes the table, /C the column and /R the rows that are missing."),
         ("$ClearLookup 'Lookup 1'", "Empties cells of a Lookup table before the calculation."),
         ("$ClearParametric 'Table 1'", "Empties the calculated cells of a Parametric Table."),
         ("$SumRow On", "Shows a row with sums under the tables."),
@@ -43,7 +43,7 @@ public static class HelpTopics
         ("$If / $IfNot / $Else / $EndIf", "Equations that are used only when a condition holds, such as $If ParametricTable or $If UnitSystem('SI')=1."),
         ("$RunMacroAfter ... $EndMacro", "Macro commands that are carried out after the calculation. /A does so after every run of a table."),
         ("$ShowWindow Solution", "Which window is in front after the calculation."),
-        ("$HideWindow Residuals", "A window that is not to be shown."),
+        ("$HideWindow Warnings", "Keeps the remarks about a calculation from being shown. The other windows stay in the row above the results."),
         ("$Arrays Off", "Whether arrays stand in the Arrays window, the Solution window, or both."),
         ("$Reference R134a ASH", "The reference state of a substance: DFT, IIR, ASH, NBP, or a temperature, pressure, enthalpy and entropy."),
         ("$Trace /1000 X, Y", "Writes the values that the solver tries for X and Y into a Lookup table."),
@@ -53,7 +53,7 @@ public static class HelpTopics
         ("$AutoUnits", "LibreSolvE: converts mixed units into SI before solving and back afterwards."),
         ("{$PDE ...}", "LibreSolvE: a partial differential equation with its grid and boundary conditions. EES takes the braces for a comment."),
         ("{$PI rho, V, D, mu}", "LibreSolvE: dimensionless groups of these variables by Buckingham's theorem."),
-        ("{$PARAMETRIC T = 300..500, N=20}", "LibreSolvE: solves the model for a range of one variable."),
+        ("{$PARAMETRIC T = 300..500:20}", "LibreSolvE: solves the model for a range of one variable, here at 20 values."),
         ("{$PLOT x, y}", "LibreSolvE: a plot of the Integral Table."),
         ("{$PROPPLOT T-s, Water}", "LibreSolvE: a property plot with the states of the model.")
     };
@@ -91,6 +91,13 @@ public static class HelpTopics
         ("Files", "", "LibreSolvE opens and saves .EES files as they are, with tables, plots and the Diagram window, and its own .lse text files. It reads .LIB, .LKT, .CSV, .EMF macros and .RIS references.")
     };
 
+    /// <summary>What the terminal app does in another way.</summary>
+    private static readonly (string Name, string Usage, string Text)[] InTerminal =
+    {
+        ("Windows", "", "The row above the results has the windows of EES. The Windows menu shows one of them; Full Height there gives it the whole screen."),
+        ("Macros", "Solve\nSolveTable 'Table 1'", "A list of commands that LibreSolvE carries out by itself. Open or Create Macro in the File menu writes one and plays it; Play Macro plays a file.")
+    };
+
     /// <summary>The word that finds all of <see cref="OfLibraries"/>.</summary>
     public const string ExternalLibraries = "External library";
 
@@ -99,10 +106,11 @@ public static class HelpTopics
         .Select(d => new HelpTopic(d.Name, $"{ExternalLibraries} {Path.GetFileName(d.File)}", d.Usage, (d.Comment.Length > 0 ? d.Comment + "\n\n" : "") + d.File, d.Help)).ToList();
 
     /// <param name="modelFolder">The folder of the model, which can have libraries of its own.</param>
-    public static IReadOnlyList<HelpTopic> All(string? modelFolder = null)
+    /// <param name="inTerminal">For the terminal app, which has no windows to arrange and records no macros.</param>
+    public static IReadOnlyList<HelpTopic> All(string? modelFolder = null, bool inTerminal = false)
     {
         var topics = new List<HelpTopic>();
-        topics.AddRange(Statements.Select(s => new HelpTopic(s.Name, "How to", s.Usage, s.Text)));
+        topics.AddRange((inTerminal ? Statements.Where(s => s.Name != "Distributable programs").Select(s => InTerminal.FirstOrDefault(t => t.Name == s.Name) is { Name: not null } other ? other : s) : Statements).Select(s => new HelpTopic(s.Name, "How to", s.Usage, s.Text)));
         topics.AddRange(new FunctionRegistry().GetAllFunctions().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select(f => new HelpTopic(f.Name, f.Category, f.Signature, f.Description)));
         topics.AddRange(ThermophysicalProperties.PropertyFunctionNames.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .Where(p => !topics.Any(t => t.Name.Equals(p, StringComparison.OrdinalIgnoreCase)))

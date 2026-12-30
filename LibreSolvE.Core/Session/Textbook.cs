@@ -17,7 +17,7 @@ public sealed record Textbook(string Title, string About, IReadOnlyList<Textbook
     public static Textbook Read(string path)
     {
         byte[] bytes = File.ReadAllBytes(path);
-        string[] lines = EesBinaryCodec.DecodeText(bytes).Split('\n').Select(l => l.Trim()).ToArray();
+        string[] lines = EesBinaryCodec.DecodeTextFile(bytes).Split('\n').Select(l => l.Trim()).ToArray();
         // The title, a version, three lines about the book and a reserved one come before the menus.
         if (bytes.Contains((byte)0) || lines.Length < 7 || lines[0].Length == 0 || !Array.Exists(lines, l => l.Contains('|'))) throw new InvalidDataException($"'{Path.GetFileName(path)}' is not a textbook index.");
         string folder = Path.GetDirectoryName(Path.GetFullPath(path))!;

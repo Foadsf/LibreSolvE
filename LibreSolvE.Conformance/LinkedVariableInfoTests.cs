@@ -97,10 +97,10 @@ public class LinkedVariableInfoTests
         Assert.Equal("Variable Info of CR: The guess 21 must lie between the limits 2 and 20.", wrong.Message);
     }
 
-    [Fact]
+    [CorpusFact]
     public void The_Variable_Info_of_every_example_can_be_solved_with_as_it_is()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        string folder = CorpusFactAttribute.Folder!;
         int limited = 0;
         foreach (string file in System.IO.Directory.EnumerateFiles(folder, "*.ees", new System.IO.EnumerationOptions { RecurseSubdirectories = true, MatchCasing = System.IO.MatchCasing.CaseInsensitive }))
             foreach (var v in EesBinaryCodec.ReadFile(file).Variables)

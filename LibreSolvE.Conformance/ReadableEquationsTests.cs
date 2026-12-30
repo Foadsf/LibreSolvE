@@ -163,7 +163,7 @@ public sealed class ReadableEquationsTests
     {
         byte[] pdf = Core.Printing.PrintJob.TextPdf("Selection", string.Join('\n', Enumerable.Range(1, 200).Select(i => $"x[{i}] = {i} \"é\"")));
         Assert.Equal("%PDF-", System.Text.Encoding.ASCII.GetString(pdf, 0, 5));
-        Assert.True(System.Text.Encoding.Latin1.GetString(pdf).Split("/Type /Page").Length > 3 || pdf.Length > 5000);
+        Assert.Matches("/Count [3-9]/", System.Text.Encoding.Latin1.GetString(pdf)); // 200 lines need several pages
     }
 
     [Fact]

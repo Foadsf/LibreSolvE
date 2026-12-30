@@ -310,8 +310,10 @@ public partial class MainWindowViewModel
             _macroLog.CaretIndex = _macroLog.Text!.Length;
         }
         follow.Tick += (_, _) => { Flush(); if (!IsSolving) follow.Stop(); };
+        string before = "";
         WithSession($"Playing {name}", session =>
         {
+            before = session.Contents();
             session.MayChangeFiles = true;
             var runner = new MacroRunner(session) { Logged = line => { lock (pending) pending.AppendLine(line); } };
             try { return runner.Run(text) ? null : runner.Error; }
@@ -319,7 +321,7 @@ public partial class MainWindowViewModel
         }, error =>
         {
             Flush();
-            TakeOver(_session!);
+            TakeOver(_session!, before);
             ErrorBanner = error == null ? "" : $"{name} stopped at {error}";
             KpiSummary = StatusText = error == null ? $"Played {name}" : $"{name} stopped";
         });
@@ -349,7 +351,7 @@ public partial class MainWindowViewModel
         if (now < _autosaveDue || IsSolving) return;
         _autosaveDue = now.AddMinutes(_preferences.AutosaveMinutes);
         string text = EquationsVM.EquationText!;
-        if (_hasAutosave && text == _autosavedText && (Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged) return;
+        if (_hasAutosave && text == _autosavedText && (Diagram?.Version ?? 0) == _autosavedDiagram && !_tablesChanged && !_variablesChanged) return;
         if (_hasAutosave && _autosaved != _filePath) DropAutosave();
         if (!Autosave.Write(BuildCurrentEesDocument(lenient: true), _filePath)) return;
         (_autosaved, _hasAutosave, _autosavedText, _autosavedDiagram) = (_filePath, true, text, Diagram?.Version ?? 0);

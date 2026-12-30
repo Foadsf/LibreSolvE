@@ -16,7 +16,9 @@ namespace LibreSolvE.Core.Analysis;
 // =============================================================================
 public sealed partial class LookupTable
 {
-    public string Name { get; }
+    public string Name { get; internal set; }
+    /// <summary>The file that $OpenLookup read it from, with the time of the file then.</summary>
+    internal (string Path, DateTime Time)? OpenedFrom { get; set; }
     /// <summary>True for a Parametric Table, which the table functions can read as well.</summary>
     public bool IsParametric { get; init; }
     /// <summary>Read from a file because an equation names it, so not a table of the model itself.</summary>

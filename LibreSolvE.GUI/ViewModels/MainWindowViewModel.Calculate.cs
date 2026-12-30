@@ -308,12 +308,24 @@ public partial class MainWindowViewModel
     // ----- Unsaved changes -----
 
     private string _savedText = "";
-    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _tablesChanged || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
+    public bool HasUnsavedChanges => (EquationsVM.EquationText ?? "").ReplaceLineEndings("\n") != _savedText || _tablesChanged || _variablesChanged || _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
     private int _savedDiagram;
+    /// <summary>Something was entered in Variable Info since the model was saved.</summary>
+    private bool _variablesChanged;
+    /// <summary>LibreSolvE itself is filling in Variable Info.</summary>
+    private bool _fillsVariables;
+
+    private void WatchVariableInfo() => VariableInfoRows.CollectionChanged += (_, e) =>
+    {
+        if (e.NewItems != null) foreach (VariableInfoRowItem row in e.NewItems) row.PropertyChanged += (_, p) =>
+        {
+            if (!_fillsVariables && p.PropertyName is (nameof(row.GuessText) or nameof(row.LowerText) or nameof(row.UpperText) or nameof(row.Units) or nameof(row.Display) or nameof(row.KeyOrder) or nameof(row.KeyComment))) _variablesChanged = true;
+        };
+    };
 
     private void MarkSaved()
     {
-        (_savedText, _savedDiagram, _tablesChanged) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0, false);
+        (_savedText, _savedDiagram, _tablesChanged, _variablesChanged) = ((EquationsVM.EquationText ?? "").ReplaceLineEndings("\n"), Diagram?.Version ?? 0, false, false);
         DropAutosave();
     }
 

@@ -339,7 +339,7 @@ public sealed class SessionAndMacroTests : IDisposable
     {
         var session = Session("y=x^2");
         Play(session, "x=2\nPropPlot Water TS 0 0");
-        session.Refresh(new EesDocument { EquationsText = "y=x^3" }, new LseRunOptions());
+        session.Refresh(new EesDocument { EquationsText = "y=x^3" }, new LseRunOptions(), session.ModelPath);
         Assert.Equal(8, session.Solve().Store!.GetVariable("y"));
         Assert.Single(session.Plots);
     }

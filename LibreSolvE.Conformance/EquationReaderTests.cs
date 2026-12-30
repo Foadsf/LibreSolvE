@@ -105,10 +105,10 @@ public class EquationReaderTests
         return changed.ToString();
     }
 
-    [Fact]
+    [CorpusFact]
     public void The_examples_of_EES_come_out_as_the_grammar_says()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder || !Directory.Exists(folder)) return;
+        string folder = CorpusFactAttribute.Folder!;
         foreach (string file in Directory.GetFiles(folder).Where(f => Path.GetExtension(f).ToLowerInvariant() is ".ees" or ".eez" or ".lse"))
         {
             string text;

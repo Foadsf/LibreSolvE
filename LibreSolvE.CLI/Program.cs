@@ -291,7 +291,10 @@ internal static class Program
         if (!string.IsNullOrEmpty(paramSpec) && result.ParseSucceeded)
         {
             if (TryParseParamSpec(paramSpec, out var spec))
-                cliSweep = LseEngine.RunParametricSweep(source, spec, options);
+            {
+                try { cliSweep = LseEngine.RunParametricSweep(source, spec, options); }
+                catch (InvalidOperationException wrong) { Console.Error.WriteLine(wrong.Message); return 2; }
+            }
             else
             {
                 Console.Error.WriteLine($"Invalid --parametric format '{paramSpec}'. Expected Var=start..end:steps");

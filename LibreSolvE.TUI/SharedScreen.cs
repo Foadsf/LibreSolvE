@@ -40,6 +40,7 @@ internal sealed partial class WorkbenchWindow
     {
         if (AskToOpen("Open Variable Information", "Guesses, limits, units and formats in a .VAR file") is not { } path) return;
         int known = VariableFile.Read(File.ReadAllText(path), names.Select(InfoOf).ToList());
+        if (known > 0) _variablesChanged = true;
         Banner(known == 0 ? $"{Path.GetFileName(path)} has none of the variables of this model." : $"Took {known} variables from {Path.GetFileName(path)}.");
     });
 
@@ -65,6 +66,7 @@ internal sealed partial class WorkbenchWindow
     {
         if (_uncertain.All(t => t.Length == 0)) { Banner("Uncertainty Propagation (F6) first says which variables they are."); return; }
         if (AskToSave("Save Uncertainty Information", "A .UNC file that other models can open", ".unc") is not { } path) return;
+        if (File.Exists(path) && MessageBox.Query("Save Uncertainty Information", $"Replace {Path.GetFileName(path)}?", "Replace", "Cancel") != 0) return;
         File.WriteAllText(path, UncertaintyFile.Text(_uncertain[0], _uncertain[1]));
         Banner($"Saved {Path.GetFileName(path)}.");
     });
@@ -97,22 +99,6 @@ internal sealed partial class WorkbenchWindow
         if (lines[chosen].File is not { } file) ShowTextbook(); // the name of a chapter
         else if (File.Exists(file)) LoadFile(file);
         else MessageBox.ErrorQuery(book.Title, Wrap($"{Path.GetFileName(file)} is not in {Path.GetDirectoryName(file)}.", 60), "OK");
-    }
-
-    /// <summary>A list of which Enter takes one line.</summary>
-    private static int? Choose(string title, List<string> lines)
-    {
-        int? chosen = null;
-        var dialog = new Dialog(title, Math.Clamp(lines.Max(l => l.Length) + 6, 44, 90), Math.Clamp(lines.Count + 5, 8, 22));
-        var list = new ListView(lines) { X = 1, Y = 0, Width = Dim.Fill(1), Height = Dim.Fill(1) };
-        list.OpenSelectedItem += e => { chosen = e.Item; Application.RequestStop(); };
-        dialog.Add(list);
-        var close = new Button("Close");
-        close.Clicked += () => Application.RequestStop();
-        dialog.AddButton(close);
-        dialog.Loaded += list.SetFocus;
-        Application.Run(dialog);
-        return chosen;
     }
 
     // ----- Library Manager -----
@@ -149,7 +135,7 @@ internal sealed partial class WorkbenchWindow
 
     private void ShowHelpIndex(string find)
     {
-        var all = HelpTopics.All(_currentFile != null ? Path.GetDirectoryName(Path.GetFullPath(_currentFile)) : null);
+        var all = HelpTopics.All(_currentFile != null ? Path.GetDirectoryName(Path.GetFullPath(_currentFile)) : null, inTerminal: true);
         if (!HelpTopics.Find(all, find).Any()) find = "Libraries";
         var shown = HelpTopics.Find(all, find).ToList();
         var dialog = new Dialog("Help Index", Math.Min(100, Application.Driver.Cols - 2), Math.Min(30, Application.Driver.Rows - 2));

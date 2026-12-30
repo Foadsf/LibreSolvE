@@ -187,6 +187,7 @@ public partial class StatementExecutor
         _odeHelperEquations.Clear();
         _deferredStringAssignments.Clear();
         _callStatements.Clear();
+        _expandedCalls.Clear();
         _integralSpecs.Clear();
         _innerIntegrals.Clear();
         _integralTable.Clear();
@@ -474,8 +475,15 @@ public partial class StatementExecutor
 
     internal IEnumerable<(EquationNode Equation, IReadOnlyCollection<string> Left, IReadOnlyCollection<string> Right)> EquationVariables => _allExpandedEquations.Select(e => (e, (IReadOnlyCollection<string>)CollectVars(e.LeftHandSide), (IReadOnlyCollection<string>)CollectVars(e.RightHandSide)));
 
+    /// <summary>Calls that stand among <see cref="EquationVariables"/> already, with an equation for each output.</summary>
+    private readonly HashSet<CallStatementNode> _expandedCalls = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The variables that integrals run over; their limits determine them.</summary>
+    internal IEnumerable<string> IntegrationVariables => _integralSpecs.Select(s => s.IntegralCall.Arguments.ElementAtOrDefault(1)).OfType<VariableNode>().Select(v => v.Name);
+
+    /// <summary>The calls that could not be written as equations.</summary>
     internal IEnumerable<(CallStatementNode Call, IReadOnlyCollection<string> Inputs, IReadOnlyCollection<string> Outputs)> CallVariables
-        => _callStatements.Select(c => (c, (IReadOnlyCollection<string>)c.Inputs.SelectMany(CollectVars).ToList(), (IReadOnlyCollection<string>)c.Outputs.SelectMany(CollectVars).ToList()));
+        => _callStatements.Where(c => !_expandedCalls.Contains(c)).Select(c => (c, (IReadOnlyCollection<string>)c.Inputs.SelectMany(CollectVars).ToList(), (IReadOnlyCollection<string>)c.Outputs.SelectMany(CollectVars).ToList()));
 
     internal IEnumerable<string> NamedVariables => _allExpandedEquations.SelectMany(e => CollectVars(e.LeftHandSide).Concat(CollectVars(e.RightHandSide)));
 
@@ -834,6 +842,7 @@ public partial class StatementExecutor
         foreach (var call in _callStatements)
         {
             callSeq++;
+            int before = _allExpandedEquations.Count;
             if (_evaluator.UserProcedures.TryGetValue(call.TargetName, out var proc))
             {
                 for (int k = 0; k < Math.Min(proc.Outputs.Count, call.Outputs.Count); k++)
@@ -1007,6 +1016,7 @@ public partial class StatementExecutor
             {
                 _executionErrors.Add($"Line {call.Line}: Unknown procedure or subprogram '{call.TargetName}'. If it is part of an EES library, {IO.UserlibLoader.Hint}");
             }
+            if (_allExpandedEquations.Count > before || _evaluator.UserProcedures.ContainsKey(call.TargetName)) _expandedCalls.Add(call);
         }
     }
 
@@ -2012,12 +2022,13 @@ public partial class StatementExecutor
             else Wrong();
             return;
         }
+        rest = Regex.Replace(rest, @"\s*(?://.*|;\s*)$", "", RegexOptions.Singleline);
         const string part = @"([^\s\[\{""]+)\s*(?:\[([^\]]*)\])?";
         var v = Regex.Match(rest, $@"^{part}\s*(?:{part})?");
         if (!v.Success || SimpleValue(v.Groups[1].Value) is not { } si) { Wrong(); return; }
         string unit = v.Groups[2].Value.Trim();
-        if (!v.Groups[3].Success) { _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, si, unit); return; }
-        if (SimpleValue(v.Groups[3].Value) is not { } english) { Wrong(); return; }
+        // Words after the value are a remark, not a value for English units.
+        if (!v.Groups[3].Success || SimpleValue(v.Groups[3].Value) is not { } english) { _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, si, unit); return; }
         _variableStore.Constants[name] = new ConstantInfo(name, "", si, unit, english, v.Groups[4].Value.Trim());
 
         void Wrong() => _executionErrors.Add($"'{text.Trim()}' needs a name and a value, as in $Constant k#=1.2 [W/m-K] or $Constant fluid#$='Water'.");

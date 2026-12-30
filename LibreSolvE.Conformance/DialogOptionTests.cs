@@ -152,7 +152,8 @@ public class DialogOptionTests
     {
         var spec = new OptimizationSpec("y", new[] { ("x", 0.0, 10.0), ("z", 0.0, 10.0) }, false, OptimizationAlgorithm.NelderMead, MaxCalls: 12);
         var found = OptimizationEngine.Optimize("y=(x-3)^2+(z-4)^2\nx=1\nz=1\n", spec);
-        Assert.True(found.Evaluations <= 14, $"{found.Evaluations}");
+        Assert.InRange(found.Evaluations, 5, 14);
+        Assert.InRange(found.OptimalObjective, 0, 24.99); // it starts at 25 or more
     }
 
     private static readonly PlotAxis Fancy = new() { Min = 0, Max = 4e6, Step = 1e6, Grid = true, MinorTicks = 3, MinorGrid = true, ZeroLine = true, Power = 6, Angle = 45 };

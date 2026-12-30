@@ -27,7 +27,9 @@ public sealed class Preferences
     public SortedDictionary<char, LetterDefault> Letters { get; set; } = new();
 
     public static string DefaultPath => Path.Combine(DataFolder, "preferences.json");
-    internal static string DataFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibreSolvE");
+    /// <summary>Where preferences, own constants and the helper programs are; LSE_DATA_FOLDER names another place.</summary>
+    internal static string DataFolder => Environment.GetEnvironmentVariable("LSE_DATA_FOLDER") is { Length: > 0 } own ? Path.GetFullPath(own)
+        : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify), "LibreSolvE");
 
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
 

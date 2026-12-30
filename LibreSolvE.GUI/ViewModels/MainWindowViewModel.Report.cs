@@ -24,20 +24,33 @@ public partial class MainWindowViewModel
         WithSession("Preparing the report", session => session, session => { (KpiSummary, StatusText) = before; ShowReport(session); });
     }
 
+    /// <summary>The file of the text in the Report window.</summary>
+    private string _reportOf = "";
+
+    /// <summary>After Save As the report belongs to the new file.</summary>
+    private void MoveReport(string before)
+    {
+        static string Of(string model) => Path.ChangeExtension(Path.GetFullPath(model), ".report.md");
+        if (_report == null || _reportOf != Of(before)) return;
+        _reportOf = Of(ModelPath);
+        _report.Title = $"Report: {Path.GetFileName(ModelPath)}";
+        _report.Changed = true;
+    }
+
     private void ShowReport(ModelSession session)
     {
         if (_window == null || _report != null) return;
         var window = _report = new ReportWindow { Icon = _window.Icon, Title = $"Report: {Path.GetFileName(ModelPath)}" };
-        string from = session.ReportPath;
-        window.Draw = text => DrawReport(window, from, text);
-        window.Asked += async what => await ReportAsync(window, from, what);
+        _reportOf = session.ReportPath;
+        window.Draw = text => DrawReport(window, _reportOf, text);
+        window.Asked += async what => await ReportAsync(window, _reportOf, what);
         bool mayClose = false;
         window.Closing += async (_, e) =>
         {
             if (mayClose || !window.Changed) return;
             e.Cancel = true;
             int answer = await AskReportAsync(window);
-            if (answer == 2 || answer == 0 && !SaveReport(window, from)) return;
+            if (answer == 2 || answer == 0 && !SaveReport(window, _reportOf)) return;
             mayClose = true;
             window.Close();
         };

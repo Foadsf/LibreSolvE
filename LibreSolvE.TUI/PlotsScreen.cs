@@ -85,7 +85,7 @@ internal sealed partial class WorkbenchWindow
             Application.Run(dialog);
             if (!accepted) return;
             try { if (accept()) return; }
-            catch (Exception ex) when (ex is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or NotSupportedException) { MessageBox.ErrorQuery(title, Wrap(ex.Message, 60), "OK"); }
+            catch (Exception ex) when (ex is FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException or NotSupportedException or IOException or UnauthorizedAccessException or InvalidDataException) { MessageBox.ErrorQuery(title, Wrap(ex.Message, 60), "OK"); }
         }
     }
 

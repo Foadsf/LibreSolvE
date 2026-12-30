@@ -40,11 +40,13 @@ public partial class MainWindowViewModel
     }
 
     /// <summary>A command on files: what goes wrong is shown, and the app goes on.</summary>
-    private AsyncRelayCommand OnFiles(Func<Task> action) => new(async () =>
+    private AsyncRelayCommand OnFiles(Func<Task> action) => new(() => { ErrorBanner = ""; return ShowFailure(action); });
+
+    private async Task ShowFailure(Func<Task> action)
     {
-        try { ErrorBanner = ""; await action(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or InvalidOperationException) { ErrorBanner = ex.Message; }
-    });
+        try { await action(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or InvalidOperationException or ArgumentException or NotSupportedException) { ErrorBanner = StatusText = ex.Message; }
+    }
 
     // ----- Variable information (.VAR) -----
 

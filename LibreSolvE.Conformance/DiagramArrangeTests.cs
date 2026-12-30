@@ -233,10 +233,10 @@ public sealed class DiagramArrangeTests : IDisposable
         Assert.Equal(3, Scene(Diagram).Items.Count); // the line and two heads
     }
 
-    [Fact]
+    [CorpusFact]
     public void Groups_that_EES_made_come_apart()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        string folder = CorpusFactAttribute.Folder!;
         int groups = 0;
         foreach (string file in Directory.EnumerateFiles(folder, "*engine.EES", SearchOption.AllDirectories))
         {

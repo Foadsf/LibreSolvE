@@ -184,12 +184,12 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Options", "_Function Info", Key.Null, "", ShowFunctions),
             ("_Options", "_Unit Conversion Info...", Key.Null, "", ConvertUnits),
             ("_Options", "_Constants", Key.Null, "", ShowConstants),
-            ("_Options", "Add New Consta_nt...", Key.Null, "", AddConstant),
+            ("_Options", "_Add New Constant...", Key.Null, "", AddConstant),
             ("_Options", "_Default Info...", Key.Null, "", EditDefaultInfo),
-            ("_Options", "P_references...", Key.Null, "", EditPreferences),
+            ("_Options", "Pr_eferences...", Key.Null, "", EditPreferences),
             ("_Options", "_Purge Unused Variables...", Key.Null, "", PurgeUnused),
             ("_Options", "Unit _System...", Key.Null, "", ChooseUnitSystem),
-            ("_Options", "Stop C_riteria...", Key.Null, "", ChooseStopCriteria),
+            ("_Options", "S_top Criteria...", Key.Null, "", ChooseStopCriteria),
             ("_Options", "Solver: _Newton (default)", Key.Null, "", () => SetSolver(SolverType.HybridNewton)),
             ("_Options", "Solver: _Levenberg-Marquardt", Key.Null, "", () => SetSolver(SolverType.LevenbergMarquardt)),
             ("_Options", "Solver: Nelder-_Mead", Key.Null, "", () => SetSolver(SolverType.NelderMead)),
@@ -201,7 +201,7 @@ internal sealed partial class WorkbenchWindow : Window
             ("_Calculate", "Min/Max Ta_ble...", Key.F5, "F5", () => MinMax(inTable: true)),
             ("_Calculate", "_Uncertainty Propagation...", Key.F6, "F6", () => Uncertainty(inTable: false)),
             ("_Calculate", "Uncertaint_y Table...", Key.F7, "F7", () => Uncertainty(inTable: true)),
-            ("_Calculate", "_Open Uncertainties...", Key.Null, "", OpenUncertainty),
+            ("_Calculate", "Ope_n Uncertainties...", Key.Null, "", OpenUncertainty),
             ("_Calculate", "Sa_ve Uncertainties...", Key.Null, "", SaveUncertainty),
             ("_Calculate", "C_heck Units", Key.F8, "F8", CheckUnits),
             ("_Calculate", "Update _Guesses", Key.CtrlMask | Key.G, "Ctrl+G", UpdateGuesses),
@@ -455,7 +455,7 @@ internal sealed partial class WorkbenchWindow : Window
         return choice == 1;
     }
 
-    private bool IsSaved => Source == _saved && !_tablesChanged && (_doc.Diagram?.Version ?? 0) == _savedDiagram;
+    private bool IsSaved => Source == _saved && !_tablesChanged && !_variablesChanged && (_doc.Diagram?.Version ?? 0) == _savedDiagram;
 
     private void Quit() { if (MayDiscard()) Application.RequestStop(); }
 
@@ -470,6 +470,7 @@ internal sealed partial class WorkbenchWindow : Window
     {
         Stop();
         _currentFile = path;
+        _uncertain = new[] { "", "" };
         _lastResult = null;
         DropSession();
         _editor.Text = equations;
@@ -549,9 +550,10 @@ internal sealed partial class WorkbenchWindow : Window
     private bool MaySaveText(ref string path)
     {
         bool diagram = (_doc.Diagram?.Version ?? 0) != _savedDiagram;
-        if (IsEesPath(path) || !_tablesChanged && !diagram) return true;
+        if (IsEesPath(path) || !_tablesChanged && !diagram && !_variablesChanged) return true;
+        string left = string.Join(" and ", new[] { _tablesChanged ? "the tables" : null, diagram ? "the Diagram window" : null, _variablesChanged ? "what was entered in Variable Info" : null }.OfType<string>());
         string ees = Path.ChangeExtension(path, ".ees");
-        int choice = MessageBox.Query("Save", $"A text file holds only the equations, not the {(diagram ? _tablesChanged ? "tables and the Diagram window" : "Diagram window" : "tables")}.\nAn .ees file holds everything.", "Save as " + Path.GetFileName(ees), "Equations only", "Cancel");
+        int choice = MessageBox.Query("Save", $"A text file holds only the equations, not\n{left}.\nAn .ees file holds everything.", "Save as " + Path.GetFileName(ees), "Equations only", "Cancel");
         if (choice == 0) path = ees;
         return choice is 0 or 1;
     }
@@ -641,7 +643,7 @@ internal sealed partial class WorkbenchWindow : Window
         InBackground(what, (doc, options) =>
         {
             if (session == null) session = new ModelSession(doc, ModelPath, options) { Clipboard = new TerminalClipboard(), Ask = AskFromBackground, AskValue = AskValueFromBackground };
-            else session.Refresh(doc, options);
+            else session.Refresh(doc, options, ModelPath);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
         }, result =>
@@ -724,8 +726,10 @@ internal sealed partial class WorkbenchWindow : Window
     {
         var log = new List<string>();
         ShowTab(_macroView);
+        string before = "";
         WithSession($"Playing {name}", session =>
         {
+            before = session.Contents();
             session.MayChangeFiles = true;
             var runner = new MacroRunner(session) { Logged = line => { lock (log) log.Add(line); } };
             try { return runner.Run(text) ? null : runner.Error; }
@@ -735,10 +739,16 @@ internal sealed partial class WorkbenchWindow : Window
             var played = _session!;
             if (played.ModelPath != Path.GetFullPath(ModelPath) || !ReferenceEquals(played.Document, _doc))
             {
-                (_doc, _currentFile) = (played.Document, played.ModelPath);
+                (_doc, _currentFile) = (played.Document, File.Exists(played.ModelPath) ? played.ModelPath : null);
                 _editor.Text = _doc.EquationsText;
-                MarkSaved();
             }
+            // What was not saved before the macro is still not saved, unless the macro did that or opened another model.
+            if (played.Kept is { } kept)
+            {
+                MarkSaved();
+                (_saved, _tablesChanged) = (kept.Text.Replace("\r", ""), played.Contents() != kept.Contents);
+            }
+            else _tablesChanged |= played.Contents() != before;
             if (played.Solution != null) ShowResult(played.Solution);
             if (played.TableResult is { } table) ShowTable("Table", table);
             _macroView.Text = string.Join("\n", log);
@@ -880,16 +890,22 @@ internal sealed partial class WorkbenchWindow : Window
             Ask(info.Name, open, values =>
             {
                 string Entry(string label, string kept) => Array.FindIndex(open, f => f.Item1 == label) is >= 0 and var i ? values[i] : kept;
-                info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
-                info.Display = Entry("Format (F2 N5 E3 G4 T1 D1 H)", info.Display);
+                var undo = info.Remember();
+                try
+                {
+                    info.SetEntries(Entry("Guess", now.Guess), Entry("Lower", now.Lower), Entry("Upper", now.Upper));
+                    info.Display = Entry("Format (F2 N5 E3 G4 T1 D1 H)", info.Display);
+                }
+                catch (FormatException) { undo(); throw; }
                 info.Units = Entry("Units", info.Units);
                 if (told?.Key == null)
                 {
                     string key = Entry(KeyField, "").Trim();
-                    info.KeyComment = key == "-" ? "" : key;
+                    // The comment stays for when it is a key variable again, as in EES.
                     if (key == "-") info.KeyOrder = 0;
-                    else if (info.KeyOrder == 0) info.KeyOrder = _doc.Variables.Max(v => v.KeyOrder) + 1;
+                    else (info.KeyOrder, info.KeyComment) = (info.KeyOrder > 0 ? info.KeyOrder : _doc.Variables.Max(v => v.KeyOrder) + 1, key);
                 }
+                _variablesChanged = true;
                 if (_lastResult is { Succeeded: true } solved) ShowSolution(solved);
             });
             list.SetSource(names.Select(Row).ToList());

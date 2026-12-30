@@ -48,6 +48,13 @@ public sealed partial class EesVariableInfo
     public string? GuessFrom { get; set; }
     public string? LowerFrom { get; set; }
     public string? UpperFrom { get; set; }
+    /// <summary>Gives back an action that undoes everything the Variable Info window changes from now on.</summary>
+    public Action Remember()
+    {
+        var was = (GuessValue, HasNonDefaultGuess, GuessFrom, LowerBound, UpperBound, LowerFrom, UpperFrom, Format, KeyOrder, KeyComment, Units);
+        return () => (GuessValue, HasNonDefaultGuess, GuessFrom, LowerBound, UpperBound, LowerFrom, UpperFrom, Format, KeyOrder, KeyComment, Units) = was;
+    }
+
     public bool HasLimits => LowerBound.HasValue || UpperBound.HasValue || LowerFrom != null || UpperFrom != null;
     public void ResetGuess() => (GuessValue, HasNonDefaultGuess, GuessFrom) = (1, false, null);
     public void ResetLimits() => (LowerBound, UpperBound, LowerFrom, UpperFrom) = (null, null, null, null);

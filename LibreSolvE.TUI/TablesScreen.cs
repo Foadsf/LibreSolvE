@@ -185,6 +185,8 @@ internal sealed partial class WorkbenchWindow
 {
     /// <summary>Tables or the list of variables were changed since the model was last saved.</summary>
     private bool _tablesChanged;
+    /// <summary>Something was entered in Variable Info since the model was saved.</summary>
+    private bool _variablesChanged;
 
     private LookupTableStore Lookups => _session?.Tables ?? _doc.EmbeddedLookupTables;
     private List<LookupTable> LookupList => Lookups.GetAllTables().Where(t => !t.IsParametric).ToList();
@@ -501,6 +503,13 @@ internal sealed partial class WorkbenchWindow
             Edit("Delete rows", () => table.DeleteRows(r1, r2 - r1 + 1));
         }
 
+        // The cursor goes along, so that the same command moves the column on.
+        void MoveColumn(int by)
+        {
+            int at = grid.Column;
+            Edit("Move column", () => { table.MoveColumn(at, at + by); grid.MoveTo(grid.Row, at + by); });
+        }
+
         void InsertColumns()
         {
             int at = Math.Min(grid.Column + 1, table.ColumnCount);
@@ -557,8 +566,8 @@ internal sealed partial class WorkbenchWindow
                 }));
             }
             else actions.RemoveAt(0);
-            if (grid.Column > 0) actions.Add(("Move column left", () => Edit("Move column", () => table.MoveColumn(grid.Column, grid.Column - 1))));
-            if (grid.Column < table.ColumnCount - 1) actions.Add(("Move column right", () => Edit("Move column", () => table.MoveColumn(grid.Column, grid.Column + 1))));
+            if (grid.Column > 0) actions.Add(("Move column left", () => MoveColumn(-1)));
+            if (grid.Column < table.ColumnCount - 1) actions.Add(("Move column right", () => MoveColumn(1)));
             if (table.TakesFormat) actions.Add(("Format of the numbers", () =>
             {
                 var formats = Core.Formatting.DisplayFormat.Choices;

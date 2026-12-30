@@ -66,7 +66,9 @@ public partial class MainWindowViewModel
                 if (value == null) return;
                 var data = new Avalonia.Input.DataObject();
                 data.Set("image/svg+xml", Encoding.UTF8.GetBytes(value));
-                Dispatcher.UIThread.InvokeAsync(() => clipboard.SetDataObjectAsync(data)).GetAwaiter().GetResult();
+                // The window itself must not wait for work that it has to do.
+                if (Dispatcher.UIThread.CheckAccess()) _ = clipboard.SetDataObjectAsync(data);
+                else Dispatcher.UIThread.InvokeAsync(() => clipboard.SetDataObjectAsync(data)).GetAwaiter().GetResult();
             }
         }
     }
@@ -82,7 +84,7 @@ public partial class MainWindowViewModel
         {
             if (session == null)
                 session = new ModelSession(doc, path, options) { Clipboard = clipboard, SavePicture = SavePicture, Ask = AskFromBackground, AskValue = AskValueFromBackground };
-            else session.Refresh(doc, options);
+            else session.Refresh(doc, options, path);
             session.Cancellation = options.SolverSettings.Cancellation;
             return work(session);
         }, result =>
@@ -175,11 +177,20 @@ public partial class MainWindowViewModel
     public ICommand PrintCommand => _printCommand ??= new CommunityToolkit.Mvvm.Input.RelayCommand(() => Print(null));
 
     /// <param name="part">The window that is chosen first, such as Diag; null for the equations and the solution.</param>
-    private void Print(string? part) => WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
+    private void Print(string? part)
     {
-        StatusText = "Ready";
+        var before = (KpiSummary, StatusText);
+        WithSession("Preparing to print", session => (Core.Printing.PrintJob.PartsOf(session), Core.Printing.Printer.Names()), async found =>
+        {
+            (KpiSummary, StatusText) = before;
+            await PrintAsync(part, found.Item1, found.Item2);
+        });
+    }
+
+    private async Task PrintAsync(string? part, IReadOnlyList<(string Code, string Name)> windows, IReadOnlyList<string> printers)
+    {
         if (_window == null) return;
-        var dialog = new Views.PrintDialog(found.Item1, part, _printing, found.Item2) { Preview = PreviewPages };
+        var dialog = new Views.PrintDialog(windows, part, _printing, printers) { Preview = PreviewPages };
         await dialog.ShowDialog(_window);
         if (dialog.Parts is not { Count: > 0 } parts) return;
         _printing = dialog.Settings;
@@ -197,15 +208,25 @@ public partial class MainWindowViewModel
             try { return session.Print(parts); }
             finally { session.MayChangeFiles = may; session.Messages.Clear(); }
         }, done => KpiSummary = StatusText = done);
-    });
+    }
 
     /// <summary>Shows the model as a macro left it.</summary>
-    private void TakeOver(ModelSession session)
+    /// <param name="before">The tables and plots before the macro, as <see cref="ModelSession.Contents"/> tells them.</param>
+    private void TakeOver(ModelSession session, string before)
     {
         bool another = session.ModelPath != Path.GetFullPath(ModelPath);
-        var saved = (_savedText, _savedDiagram);
-        LoadDocument(session.Document, another || !string.IsNullOrEmpty(_filePath) ? session.ModelPath : "", solve: false);
-        if (!another) (_savedText, _savedDiagram) = saved;
+        var saved = (_savedText, _savedDiagram, _tablesChanged, _variablesChanged);
+        // What was not saved before the macro is still not saved, and its copy is still needed.
+        var copy = (_hasAutosave, _autosaveDue);
+        if (session.Kept == null) _hasAutosave = false;
+        LoadDocument(session.Document, another ? File.Exists(session.ModelPath) ? session.ModelPath : "" : _filePath, solve: false);
+        if (session.Kept is { } kept) (_savedText, _tablesChanged) = (kept.Text.ReplaceLineEndings("\n"), session.Contents() != kept.Contents);
+        else
+        {
+            (_savedText, _savedDiagram, _tablesChanged, _variablesChanged) = saved;
+            (_hasAutosave, _autosaveDue) = copy;
+            _tablesChanged |= session.Contents() != before;
+        }
         _session = session;
         if (_loadedEesDocument == null && session.Document.ParametricTables.Count > 0)
         {

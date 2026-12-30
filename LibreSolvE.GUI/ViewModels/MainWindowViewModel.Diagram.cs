@@ -69,7 +69,7 @@ public partial class MainWindowViewModel : IDiagramUser
         Show("Diagram");
         IsEditingDiagram = true;
     });
-    public ICommand SaveDiagramCommand => _saveDiagram ??= new AsyncRelayCommand(SaveDiagramAsync);
+    public ICommand SaveDiagramCommand => _saveDiagram ??= new AsyncRelayCommand(() => ShowFailure(SaveDiagramAsync));
     public ICommand ResetDiagramInputsCommand => _resetDiagram ??= new RelayCommand(() => { Diagram?.ResetInputs(); DrawDiagram(); });
     public ICommand PlayDiagramCommand => _play ??= new RelayCommand(() => { if (_frames.IsEnabled) StopAnimation(); else Animate(1); });
 

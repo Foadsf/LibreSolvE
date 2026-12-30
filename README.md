@@ -16,7 +16,7 @@
 - **Analysis.** Parametric Tables (F3), Min/Max with golden section, quadratic, DIRECT, simplex, variable metric and genetic methods (F4), Min/Max Tables (F5), uncertainty propagation (F6) and its table (F7), curve fits, plots, and HTML and LaTeX reports. In the Report window you write your own report around values, tables, equations and plots that follow the solution, and save it as PDF or HTML. The plots stored in an `.EES` file are drawn in all three front ends; `lse plots` saves them as SVG.
 - **Preferences.** Library folders, the unit system of new models, EES's Default Info by first letter, font, theme and autosave are kept for the next start. After a crash the apps offer the autosaved copy. File > Load Library uses a folder of EES libraries at once.
 - **Macros and files.** EES macros (`.emf`) are written and played in the macro window of the apps (File > Open or Create Macro) and play with `lse macro`. `$Export`, `$Import`, `$SaveTable`, `$CopyToLookup`, `$StopCriteria` and `$RunMacroAfter` are carried out. Macros read and write `.xlsx` and `.docx` files directly, without Excel or Word.
-- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys. Texts and drawings on plots are edited with the mouse. Key variables, colours in tables and the unit check of single equations are there as in EES. Both open, use and edit Diagram windows (in the terminal: Ctrl+D, then F4) with groups, alignment, order, rotation, polygons, pictures and undo, and both create and edit Parametric tables, Lookup tables and arrays, show the Computational Flow and purge unused variables. Numbers have EES's formats, times and dates among them, in the Solution window, tables, plots and diagrams. Variable Info has the settings of `$VarInfo` lines too. The command line (`lse`) writes text, JSON and CSV.
+- **Three front ends, one engine.** The window app (`lse-gui`) and the terminal app (`lse-tui`) have EES's menus and function keys. Texts and drawings on plots are edited with the mouse. Key variables, colours in tables and the unit check of single equations are there as in EES. Both open, use and edit Diagram windows (in the terminal: Ctrl+D, then F4) with groups, order, rotation and undo; the window app also aligns, and adds polygons and pictures. Both create and edit Parametric tables, Lookup tables and arrays, show the Computational Flow and purge unused variables. Numbers have EES's formats, times and dates among them, in the Solution window, tables, plots and diagrams. Variable Info has the settings of `$VarInfo` lines too. The command line (`lse`) writes text, JSON and CSV.
 
 | Key | Command | Key | Command |
 |---|---|---|---|
@@ -116,7 +116,7 @@ lse-gui examples/037_VaporCompressionCycle_R134a_PhDiagram.lse
 dotnet test LibreSolvE.Conformance -c Release
 ```
 
-EES's example files belong to F-Chart and are not in this repository. Six tests need them and are reported as skipped until `EES_CORPUS_DIR` points at the `Userlib/Examples` folder of an EES installation.
+EES's example files belong to F-Chart and are not in this repository. Eighteen tests need them and are reported as skipped until `EES_CORPUS_DIR` points at the `Userlib/Examples` folder of an EES installation.
 
 ## License
 

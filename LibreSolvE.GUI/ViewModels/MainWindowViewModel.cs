@@ -607,10 +607,11 @@ public partial class MainWindowViewModel : ViewModelBase
     public MainWindowViewModel()
     {
         NewCommand = new AsyncRelayCommand(NewFileAsync);
-        OpenCommand = new AsyncRelayCommand(OpenFileAsync);
+        WatchVariableInfo();
+        OpenCommand = new AsyncRelayCommand(() => ShowFailure(OpenFileAsync));
         SaveCommand = new AsyncRelayCommand(SaveFileAsync);
         SaveAsCommand = new AsyncRelayCommand(() => SaveFileAsAsync());
-        ImportRisCommand = new AsyncRelayCommand(ImportRisAsync);
+        ImportRisCommand = new AsyncRelayCommand(() => ShowFailure(ImportRisAsync));
         RunCommand = new RelayCommand(RunFile);
         SolveOrStopCommand = new RelayCommand(() => { if (IsSolving) Stop(); else RunFile(); });
         StopCommand = new RelayCommand(Stop);
@@ -626,7 +627,7 @@ public partial class MainWindowViewModel : ViewModelBase
         RunOptimizeCommand = new RelayCommand(RunOptimize);
         RunUncertaintyCommand = new RelayCommand(RunUncertainty);
         CopySolutionCsvCommand = new AsyncRelayCommand(CopySolutionCsvAsync);
-        ExportHtmlReportCommand = new AsyncRelayCommand(ExportHtmlReportAsync);
+        ExportHtmlReportCommand = new AsyncRelayCommand(() => ShowFailure(ExportHtmlReportAsync));
         ExportLatexReportCommand = new AsyncRelayCommand(ExportLatexReportAsync);
         ToggleUnitConverterCommand = new RelayCommand(() => { ShowUnitConverter = !ShowUnitConverter; UpdateUnitConversionPreview(); });
         PasteUnitConvCommand = new RelayCommand(() => { InsertSnippet(ConvFormulaPreview); ShowUnitConverter = false; StatusText = $"Inserted: {ConvFormulaPreview}"; });
@@ -669,9 +670,9 @@ public partial class MainWindowViewModel : ViewModelBase
         ToggleFuncInfoCommand = new RelayCommand(() => { ShowFuncInfoBuilder = !ShowFuncInfoBuilder; UpdateFuncInfoPreview(); });
         PasteFuncInfoCommand = new RelayCommand(() => { InsertSnippet(BuilderPreview); ShowFuncInfoBuilder = false; StatusText = $"Inserted: {BuilderPreview}"; });
         CheckEquationsCommand = new RelayCommand(RunCheckEquations);
-        ExportPlotPngCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: false));
-        ExportPlotSvgCommand = new AsyncRelayCommand(() => ExportCurrentPlotAsync(asSvg: true));
-        ExportSweepCsvCommand = new AsyncRelayCommand(ExportSweepCsvAsync);
+        ExportPlotPngCommand = new AsyncRelayCommand(() => ShowFailure(() => ExportCurrentPlotAsync(asSvg: false)));
+        ExportPlotSvgCommand = new AsyncRelayCommand(() => ShowFailure(() => ExportCurrentPlotAsync(asSvg: true)));
+        ExportSweepCsvCommand = new AsyncRelayCommand(() => ShowFailure(ExportSweepCsvAsync));
         ExportLookupCsvCommand = new AsyncRelayCommand(ExportLookupCsvAsync);
         ExitCommand = new RelayCommand(() => _window?.Close());
 
@@ -693,6 +694,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public void SetWindow(Window window)
     {
+        if (_window == window) return;
         _window = window;
         StartDiagramTimers();
         StartAutosave();
@@ -1061,7 +1063,7 @@ public partial class MainWindowViewModel : ViewModelBase
             var ev = new ExpressionEvaluatorVisitor(store, reg, null);
             double val = ev.Evaluate(eq.RightHandSide);
             string entry = $"> {expr}\n  = {val.ToString("G12", CultureInfo.InvariantCulture)}";
-            CalcOutput = CalcOutput.StartsWith("Evaluate any") ? entry : entry + "\n\n" + CalcOutput;
+            CalcOutput = CalcOutput.StartsWith("Any expression") ? entry : entry + "\n\n" + CalcOutput;
         }
         catch (Exception ex)
         {
@@ -1074,6 +1076,13 @@ public partial class MainWindowViewModel : ViewModelBase
     private void SyncVariableInfoRows(VariableStore? store, SolverSettings settings, bool solved)
     {
         if (store == null) return;
+        _fillsVariables = true;
+        try { FillVariableInfoRows(store, settings, solved); }
+        finally { _fillsVariables = false; }
+    }
+
+    private void FillVariableInfoRows(VariableStore store, SolverSettings settings, bool solved)
+    {
         var existing = VariableInfoRows.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         var directives = LibreSolvE.Core.Evaluation.VariableDirective.In(_lastResult?.Ast);
         // Without a solution the store may lack variables; their guesses and limits are what is needed then, and what was entered must not get lost.
@@ -1268,6 +1277,8 @@ public partial class MainWindowViewModel : ViewModelBase
         Record("UpdateGuesses");
         if (_lastResult?.Store == null) return;
         int updated = 0;
+        // A text file has no place for guesses, so there is nothing to save.
+        _fillsVariables = _loadedEesDocument == null;
         foreach (var row in VariableInfoRows)
         {
             // A guess that is the name of a variable stays: it follows that variable.
@@ -1277,6 +1288,7 @@ public partial class MainWindowViewModel : ViewModelBase
                 updated++;
             }
         }
+        _fillsVariables = false;
         StatusText = $"Updated {updated} variable guess value(s) from current solution.";
     }
 
@@ -1663,7 +1675,7 @@ public partial class MainWindowViewModel : ViewModelBase
             note = NoteOf(document);
             return true;
         }
-        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is FormatException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             ErrorBanner = StatusText = $"Not saved. {ex.Message}";
             return false;
@@ -1675,7 +1687,10 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private static string NoteOf(EesDocument saved) => saved.SavingNote == null ? "" : ". " + saved.SavingNote;
 
-    private async Task SaveFileAsync()
+    /// <summary>Shows what goes wrong; the changes count as unsaved then.</summary>
+    private Task SaveFileAsync() => ShowFailure(SaveFileNowAsync);
+
+    private async Task SaveFileNowAsync()
     {
         // An EngineeringSuite .ris was converted on opening, so it cannot be written back.
         if (string.IsNullOrEmpty(_filePath) || _filePath.EndsWith(".ris", StringComparison.OrdinalIgnoreCase)) { await SaveFileAsAsync(); return; }
@@ -1698,13 +1713,16 @@ public partial class MainWindowViewModel : ViewModelBase
     private async Task<bool> MaySaveTextAsync()
     {
         bool diagram = _loadedEesDocument != null && (Diagram?.Version ?? 0) != _savedDiagram;
-        if (_window == null || !_tablesChanged && !diagram) return true;
-        int choice = await AskAsync("Save", $"A text file holds only the equations, not the {(diagram ? _tablesChanged ? "tables and the Diagram window" : "Diagram window" : "tables")}.\nAn .ees file holds everything.", "Save as .ees...", "Equations only", "Cancel");
+        if (_window == null || !_tablesChanged && !diagram && !_variablesChanged) return true;
+        string left = string.Join(" and ", new[] { _tablesChanged ? "the tables" : null, diagram ? "the Diagram window" : null, _variablesChanged ? "what was entered in Variable Info" : null }.OfType<string>());
+        int choice = await AskAsync("Save", $"A text file holds only the equations, not {left}.\nAn .ees file holds everything.", "Save as .ees...", "Equations only", "Cancel");
         if (choice == 0) await SaveFileAsAsync(asEes: true);
         return choice == 1;
     }
 
-    private async Task SaveFileAsAsync(bool asEes = false)
+    private Task SaveFileAsAsync(bool asEes = false) => ShowFailure(() => SaveFileAsNowAsync(asEes));
+
+    private async Task SaveFileAsNowAsync(bool asEes)
     {
         if (_window == null) return;
         var file = await _window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
@@ -1725,7 +1743,12 @@ public partial class MainWindowViewModel : ViewModelBase
             string note = "";
             bool asBinary = local != null && IsEesPath(local);
             if (asBinary && !WriteEes(local!, out note)) return;
+            // The macros, the report and relative file names go with the new file.
+            string before = ModelPath;
             _filePath = local ?? file.Name;
+            _session?.MoveTo(ModelPath);
+            _before?.MoveTo(ModelPath);
+            MoveReport(before);
             if (local != null) Core.Session.RecentFiles.Add(local);
             if (!asBinary)
             {

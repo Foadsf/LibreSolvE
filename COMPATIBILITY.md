@@ -109,7 +109,7 @@ Bare top-level `PLOT ...` is a parser-level syntax error. Comment-embedded
 | `$AutoSetUnits` / `$CheckUnits` | Confirmed | Modern F-Chart EES |
 | `$VarInfo` | Confirmed: all keywords, `T[]` and `T[1..5]`, `Guess=300 [K]`, expressions such as `Upper=a+10`, units from a text variable. `Display=D` shows the plain number | EES v10.561 (help, whose three examples are tests) |
 | `$Constant` / `$TabStops` | Confirmed | Modern EES |
-| `$OpenLookup` / `$SaveLookup` | Confirmed | `EES-manual.pdf` Ch. 4 p. 139 |
+| `$OpenLookup` / `$SaveLookup` | Confirmed, with `/Rename` and the variable for the name; not `?` and `/Format` | `EES-manual.pdf` Ch. 4 p. 139 |
 | `$Attributes` | Confirmed | `EES-manual.pdf` |
 | `$IF` / `$IFNOT` / `$ELSEIF` / `$ELSE` / `$ENDIF` | Confirmed | EES v10.561 (`binspec` + official examples) |
 | `$DoLast` / `$EndDoLast` | Confirmed | EES v10.561 (`DOLAST directive.EES`) |
@@ -142,7 +142,7 @@ them as a `$UnitSystem` line. EES's `.PRF`, `.DVI` and `.VAR` files are not read
 **Constants of the user.** `LibreSolvE/Constants.txt` in the same folder has the tab-separated format of EES's `Constants.txt`: name, description,
 SI value and units, English value and units. The Constants window changes it. Its constants count in all models on that computer, so a model
 that goes elsewhere should have them in `$Constant` lines. Those take the same: `$Constant k#=1.2 [W/m-K] 0.69 [Btu/hr-ft-R]` or
-`$Constant fluid#$='Water'`. The built-in constants cannot be replaced, and `lse --no-preferences` leaves the file out.
+`$Constant fluid#$='Water'`. A `$Constant` line may give a built-in constant another value, as in EES; the Constants window does not, and `lse --no-preferences` leaves the file out.
 
 **Axes and symbols of plots.** The power of ten and the slope of the numbers, grid lines at the small ticks, the zero line and "a symbol at
 every N points" are read from `.EES` files and written into them. The slope on a top axis is not read, because older files have something else there.
@@ -170,7 +170,7 @@ that runs 32-bit programs). `$Include 'my.dll'` makes the routines of a file kno
 `Userlib` folder next to the model, or in another library folder are found by name. `lse dll my.dll` lists what is in a file. The units
 that a routine states for its arguments and results take part in the unit check. A routine that fails or crashes stops the
 calculation with its message, not the app. A call takes about 1 ms. A DLL is a
-program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, and `LSE_WINEPREFIX`
+program that can do whatever you can, as in EES: solve models that use one only if you trust where it comes from. `LSE_WINE` names another Wine program, `LSE_DATA_FOLDER` another folder for the preferences and everything else that LibreSolvE keeps, and `LSE_WINEPREFIX`
 another Wine folder; without it LibreSolvE uses a folder of its own.
 
 ---

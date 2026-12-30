@@ -123,7 +123,10 @@ public class VariableStore
         return UnitOf(c);
     }
 
-    private string UnitOf(ConstantInfo c) => c.Name.ToUpperInvariant() switch
+    /// <summary>One of LibreSolvE's own; a constant of the model or the user can have the same name and counts as it is written.</summary>
+    private static bool IsOwn(ConstantInfo c) => BuiltInConstants.TryGetValue(c.Name, out var own) && ReferenceEquals(own, c);
+
+    private string UnitOf(ConstantInfo c) => !IsOwn(c) ? UnitSystem.IsSI ? c.SiUnit : c.EngUnit : c.Name.ToUpperInvariant() switch
     {
         "R#" when UnitSystem.IsSI && UnitSystem.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase) => "J/kmol-K",
         "PO#" when ResolveConstantValue(c) != (UnitSystem.IsSI ? c.SiValue : c.EngValue) => UnitSystem.PressureUnit,
@@ -131,7 +134,7 @@ public class VariableStore
     };
 
     /// <summary>Every constant that equations can have, with its units.</summary>
-    public IEnumerable<(string Name, string Unit)> ConstantUnits() => AllConstants().Concat(Constants.Values).Where(c => c.Text == null).Select(c => (c.Name, UnitOf(c)));
+    public IEnumerable<(string Name, string Unit)> ConstantUnits() => AllConstants().Where(c => !Constants.ContainsKey(c.Name)).Concat(Constants.Values).Where(c => c.Text == null).Select(c => (c.Name, UnitOf(c)));
 
     /// <summary>The built-in constants as a table.</summary>
     public static string ListConstants(bool si) => string.Join("\n", AllConstants().Select(c =>
@@ -140,6 +143,7 @@ public class VariableStore
     private double ResolveConstantValue(ConstantInfo c)
     {
         double v = UnitSystem.IsSI ? c.SiValue : c.EngValue;
+        if (!IsOwn(c)) return v;
         // Adjust energy- and pressure-dependent EES constants dynamically to active $UnitSystem
         if (string.Equals(c.Name, "R#", StringComparison.OrdinalIgnoreCase) && UnitSystem.IsSI &&
             UnitSystem.EnergyUnit.Equals("J", StringComparison.OrdinalIgnoreCase))

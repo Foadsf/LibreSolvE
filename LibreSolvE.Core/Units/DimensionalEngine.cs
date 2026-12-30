@@ -948,12 +948,15 @@ public static class UnitChecker
         var eqList = equations.ToList();
         var names = eqList.ConvertAll(NamesIn);
         var unknown = new int[eqList.Count];
+        // m*g*z/1000 is in kJ although its units say J: such an equation cannot tell the units of a variable.
+        var converts = eqList.ConvertAll(e => HasBareConversion(e.LeftHandSide) || HasBareConversion(e.RightHandSide));
         for (int pass = 0; pass < 8; pass++)
         {
             bool changed = false;
             for (int e = 0; e < eqList.Count; e++)
             {
                 var eq = eqList[e];
+                if (converts[e]) continue;
                 // It tells nothing new when all its variables are known, or when none became known since the last time.
                 if (names[e] is { } ofEquation)
                 {
@@ -1064,6 +1067,18 @@ public static class UnitChecker
             }
         }
     }
+
+    /// <summary>Whether a product or quotient has a factor such as 1000 or 1E-6 without units.</summary>
+    private static bool HasBareConversion(ExpressionNode node) => node switch
+    {
+        BinaryOperationNode { Operator: BinaryOperator.Multiply or BinaryOperator.Divide } b => IsPowerOfTen(b.Left) || IsPowerOfTen(b.Right) || HasBareConversion(b.Left) || HasBareConversion(b.Right),
+        BinaryOperationNode { Operator: BinaryOperator.Add or BinaryOperator.Subtract } b => HasBareConversion(b.Left) || HasBareConversion(b.Right),
+        UnaryOperationNode u => HasBareConversion(u.Operand),
+        _ => false
+    };
+
+    private static bool IsPowerOfTen(ExpressionNode node)
+        => node is NumberNode { UnitAnnotation: null or "", Value: > 0 } n && Math.Abs(Math.Log10(n.Value)) is >= 3 and var power && Math.Abs(power - Math.Round(power)) < 1e-12;
 
     private static bool TryInferSingleUnknown(
         ExpressionNode expr,

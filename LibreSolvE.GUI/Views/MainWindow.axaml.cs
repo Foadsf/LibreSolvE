@@ -21,7 +21,6 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
-        viewModel.SetWindow(this);
         _floating = new FloatingPanes(this, viewModel, Panes.Children.OfType<WindowPane>());
         Editor.Names = viewModel.NamesFor;
         Editor.ContextFlyout = EditorCommands(viewModel);
@@ -46,6 +45,7 @@ public partial class MainWindow : Window
         AddHandler(KeyUpEvent, OnPreviewKeyUp, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(GotFocusEvent, (_, e) => { if ((e.Source as Avalonia.Visual)?.FindAncestorOfType<TableGrid>(true) is { } cells) (_edited, _editedCells) = (null, cells); else if (e.Source is TextBox box) (_edited, _editedCells) = (box, null); }, RoutingStrategies.Bubble);
         Closing += OnClosing;
+        Deactivated += (_, _) => _altGr = false;
         if (Program.InitialMacroPath is { } macro) Opened += (_, _) => (DataContext as MainWindowViewModel)?.PlayMacro(macro);
         else Opened += async (_, _) => { if (Program.InitialTextbookPath == null) await viewModel.OfferAutosavedAsync(); };
         Opened += async (_, _) => await viewModel.FindTextbookAsync(Program.InitialTextbookPath);
@@ -174,8 +174,25 @@ public partial class MainWindow : Window
         return true;
     }
 
+    /// <summary>Keys that the focused control knows better than the window: undo and duplicate in a drawing, redo in another text field, and letters typed with AltGr.</summary>
+    private bool IsForControl(KeyEventArgs e)
+    {
+        bool control = e.KeyModifiers is KeyModifiers.Control or (KeyModifiers.Control | KeyModifiers.Shift);
+        var source = e.Source as Avalonia.Visual;
+        if (control && e.Key is (Key.Z or Key.Y or Key.D) && source?.FindAncestorOfType<PlotSceneView>(true) is { Edited: not null }) return true;
+        if (control && e.Key is (Key.Z or Key.Y) && source?.FindAncestorOfType<DiagramView>(true) is { IsEditing: true }) return true;
+        if (e.Source is not TextBox box) return false;
+        if (box != Editor && e.Key == Key.Z && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)) return true;
+        // Windows tells AltGr as Ctrl+Alt.
+        return _altGr && OperatingSystem.IsWindows() && e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Alt);
+    }
+
+    private bool _altGr;
+
     private void OnPreviewKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.RightAlt) _altGr = true;
+        if (IsForControl(e)) return;
         if (RunMenuLetter(e)) { e.Handled = true; return; }
         if (DataContext is not MainWindowViewModel vm) return;
         if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None && FindBox.IsFocused) FindNext(vm);
@@ -193,6 +210,7 @@ public partial class MainWindow : Window
     /// <summary>Letting go of Alt goes to the menu bar, but not when Alt was part of a key such as Ctrl+Alt+T.</summary>
     private void OnPreviewKeyUp(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.RightAlt) _altGr = false;
         if (e.Key is not (Key.LeftAlt or Key.RightAlt) || !_altWasForCommand) return;
         _altWasForCommand = false;
         var focused = FocusManager?.GetFocusedElement() as Control;

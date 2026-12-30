@@ -4,22 +4,32 @@ using LibreSolvE.Core.Evaluation;
 
 namespace LibreSolvE.Core.Session;
 
-/// <summary>The directives that take effect before or inside a solution: $Import, $ImportText, $ClearLookup, $StopCriteria and $CopyToLookup.</summary>
+/// <summary>The directives that take effect before or inside a solution: $Import, $ImportText, $OpenLookup, $ClearLookup, $StopCriteria and $CopyToLookup.</summary>
 internal static class InputDirectives
 {
     private static IEnumerable<CommandText> Those(IEnumerable<string> directives, params string[] names) =>
         directives.Select(CommandText.Parse).Where(d => names.Contains(d.Name, StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Clears what $ClearLookup names, and reads the values of the $Import directives.</summary>
+    /// <summary>Opens and clears the Lookup tables that $OpenLookup and $ClearLookup name, and reads the values of the $Import directives.</summary>
     public static (Dictionary<string, double> Numbers, Dictionary<string, string> Texts) Read(IReadOnlyList<string> directives, EesFileNode model, LseRunOptions options, LookupTableStore tables)
     {
         var numbers = new Dictionary<string, double>(options.Overrides ?? new(), StringComparer.OrdinalIgnoreCase);
         var texts = new Dictionary<string, string>(options.TextOverrides ?? new(), StringComparer.OrdinalIgnoreCase);
-        var wanted = Those(directives, "$Import", "$ImportText", "$ClearLookup").ToList();
+        var wanted = Those(directives, "$Import", "$ImportText", "$OpenLookup", "$ClearLookup").ToList();
         if (wanted.Count == 0) return (numbers, texts);
         var scope = ModelScope.BeforeSolving(model, options, tables);
         foreach (var directive in wanted)
         {
+            if (directive.Name.Equals("$OpenLookup", StringComparison.OrdinalIgnoreCase))
+            {
+                string opened = OpenLookup(directive, scope, tables, options.BaseDirectory);
+                if (directive.Arguments.Count < 2) continue;
+                string variable = directive.Arguments[1];
+                if (!ModelScope.IsText(variable)) throw new FormatException($"$OpenLookup: {variable} is to have the name of the table, so it must be a string variable such as {variable}$.");
+                texts[variable] = opened;
+                scope.Set(variable, new DataCell(double.NaN, opened));
+                continue;
+            }
             if (directive.Name.Equals("$ClearLookup", StringComparison.OrdinalIgnoreCase))
             {
                 string name = scope.Text(directive.Need(0, "the name of a Lookup table"));
@@ -37,6 +47,23 @@ internal static class InputDirectives
             }
         }
         return (numbers, texts);
+    }
+
+    /// <summary>$OpenLookup 'file' Name$ /Rename='Table'. As in EES, a table that is already open stays, with what was changed in it, until the file changes.</summary>
+    private static string OpenLookup(CommandText directive, ModelScope scope, LookupTableStore tables, string? folder)
+    {
+        string word = directive.Need(0, "the name of a file");
+        if (word.StartsWith('?')) throw new FormatException("$OpenLookup: write the name of the file in place of the question mark.");
+        if (directive.Has("Format")) throw new NotSupportedException("$OpenLookup: a format file is not supported.");
+        string path = ModelFiles.Resolve(scope.Text(word), folder);
+        if (!File.Exists(path)) throw new FileNotFoundException($"$OpenLookup: there is no file '{path}'.");
+        string name = directive.Option("Rename") is { Length: > 0 } given ? scope.Text(given) : Path.GetFileNameWithoutExtension(path);
+        var from = (path, File.GetLastWriteTimeUtc(path));
+        if (tables.GetAllTables().Any(t => t.OpenedFrom == from && t.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return name;
+        var table = LookupTableStore.LoadFile(path);
+        (table.Name, table.OpenedFrom) = (name, from);
+        tables.AddTable(table);
+        return name;
     }
 
     /// <summary>The values that an Import or ImportText line reads, with the variables they are for.</summary>
@@ -228,6 +255,7 @@ internal static class TableEdit
     {
         for (int r = 0; r < table.Rows.Count; r++) table.Rows[r] = Resized(table.Rows[r], table.Columns.Count).Where((_, c) => c != column).ToArray();
         table.Look.SetColumn(table.Columns[column], 0);
+        table.Formats.Remove(table.Columns[column]);
         table.Columns.RemoveAt(column);
         if (column < table.Units.Count) table.Units.RemoveAt(column);
         MoveText(table, (r, c) => c == column ? null : (r, c > column ? c - 1 : c));

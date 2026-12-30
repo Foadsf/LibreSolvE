@@ -64,12 +64,45 @@ public sealed partial class ModelSession
     /// <summary>
     /// Takes over the same model after it was edited. The variables, tables and plots that macros made stay.
     /// </summary>
-    public void Refresh(EesDocument document, LseRunOptions options)
+    /// <param name="path">Its file, which is another one after Save As.</param>
+    public void Refresh(EesDocument document, LseRunOptions options, string path)
     {
+        MoveTo(path);
+        Kept = null;
         (Document, Options) = (document, options.Clone());
         Tables = Options.LookupTables ?? document.EmbeddedLookupTables;
         Messages.Clear();
         _scope = null;
+    }
+
+    /// <summary>The model has another file now, and takes the text of its report along.</summary>
+    public void MoveTo(string path)
+    {
+        path = Path.GetFullPath(path);
+        if (path == ModelPath) return;
+        string? report = HasReport ? ReportText : null;
+        (ModelPath, Folder) = (path, Path.GetDirectoryName(path)!);
+        if (report != null && !File.Exists(ReportPath)) ReportText = report;
+    }
+
+    /// <summary>The equations and the <see cref="Contents"/> as a file has them that was opened or saved here since the last <see cref="Refresh"/>.</summary>
+    public (string Text, string Contents)? Kept { get; private set; }
+
+    /// <summary>The tables and plots in a form that differs after any change to them. What a table calculated does not count.</summary>
+    public string Contents()
+    {
+        var text = new StringBuilder();
+        void Add(GridTable table)
+        {
+            text.Append(table.Name).Append('\n');
+            for (int c = 0; c < table.ColumnCount; c++) text.Append(table.Heading(c)).Append(table.FormatOf(c)).Append('\t');
+            for (int r = 0; r < table.RowCount; r++)
+                for (int c = 0; c < table.ColumnCount; c++) text.Append(c == 0 ? '\n' : '\t').Append(table.IsEntered(r, c) ? table.EditText(r, c) : "");
+        }
+        foreach (var table in Document.ParametricTables) Add(new ParametricGrid(table, _ => ""));
+        foreach (var table in Tables.GetAllTables()) if (!table.IsParametric) Add(new LookupGrid(table));
+        foreach (var plot in Plots) text.Append('\n').Append(plot.Name).Append(plot.Changes);
+        return text.ToString();
     }
 
     /// <summary>
@@ -98,6 +131,7 @@ public sealed partial class ModelSession
         ModelPath = Path.GetFullPath(path);
         Folder = Path.GetDirectoryName(ModelPath)!;
         Reset();
+        Kept = (Document.EquationsText, Contents());
     }
 
     public void New()
@@ -105,6 +139,7 @@ public sealed partial class ModelSession
         Document = new EesDocument();
         ModelPath = Path.Combine(Folder, "untitled.lse");
         Reset();
+        Kept = ("", Contents());
     }
 
     private void Reset()
@@ -673,7 +708,8 @@ public sealed partial class ModelSession
         if (Path.GetExtension(path).ToLowerInvariant() is not (".ees" or ".eez" or ".lse" or ".txt")) throw new InvalidOperationException($"'{Path.GetFileName(path)}' was not written: a model is saved as .ees, .eez, .lse or .txt.");
         StoreIn(Document);
         EesBinaryCodec.WriteFile(Document, path);
-        ModelPath = path;
+        MoveTo(path);
+        Kept = (Document.EquationsText, Contents());
         Messages.Add($"Wrote {path}");
         if (Document.SavingNote is { } note) Messages.Add(note);
         return path;

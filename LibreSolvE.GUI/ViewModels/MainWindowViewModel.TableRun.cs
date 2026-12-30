@@ -95,12 +95,19 @@ public partial class MainWindowViewModel
     // ----- Print preview -----
 
     /// <summary>Shows the pages as they will be printed, in the program that this computer has for PDF files.</summary>
-    private void PreviewPages(IReadOnlyList<string> parts, bool landscape, Action<string> say) => WithSession("Preparing the preview", session =>
+    private void PreviewPages(IReadOnlyList<string> parts, bool landscape, Action<string> say)
+    {
+        var before = (KpiSummary, StatusText);
+        WithSession("Preparing the preview", session => ShowPages(session, parts, landscape), done => { (KpiSummary, StatusText) = before; say(done); });
+    }
+
+    private static string ShowPages(ModelSession session, IReadOnlyList<string> parts, bool landscape)
     {
         string file = Path.Combine(Path.GetTempPath(), $"LibreSolvE-preview-{Environment.ProcessId}.pdf");
-        File.WriteAllBytes(file, PrintJob.ToPdf(session, parts, landscape));
+        try { File.WriteAllBytes(file, PrintJob.ToPdf(session, parts, landscape)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or FormatException or ArgumentException) { return ex.Message; }
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true }); }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return "This computer has no program for PDF files."; }
         return "The preview is open in the PDF viewer.";
-    }, done => { StatusText = "Ready"; say(done); });
+    }
 }

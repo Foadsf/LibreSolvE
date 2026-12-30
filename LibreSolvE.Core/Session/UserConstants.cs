@@ -17,16 +17,22 @@ public static class UserConstants
     {
         path ??= DefaultPath;
         if (!File.Exists(path)) return Array.Empty<ConstantInfo>();
-        try
-        {
-            byte[] bytes = File.ReadAllBytes(path);
-            string text;
-            // EES writes the letters of Windows, other editors UTF-8.
-            try { text = new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'); }
-            catch (DecoderFallbackException) { text = Encoding.Latin1.GetString(bytes); }
-            return text.Split('\n').Select(l => ReadLine(l.TrimEnd('\r'))).OfType<ConstantInfo>().GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.Last()).ToList();
-        }
+        try { return Known(Lines(path)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<ConstantInfo>(); }
+    }
+
+    private static List<ConstantInfo> Known(IEnumerable<string> lines) => lines.Select(ReadLine).OfType<ConstantInfo>().GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(g => g.Last()).ToList();
+
+    private static List<string> Lines(string path)
+    {
+        byte[] bytes = File.ReadAllBytes(path);
+        string text;
+        // EES writes the letters of Windows, other editors UTF-8.
+        try { text = new UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'); }
+        catch (DecoderFallbackException) { text = Encoding.Latin1.GetString(bytes); }
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+        return lines;
     }
 
     private static ConstantInfo? ReadLine(string line)
@@ -63,23 +69,29 @@ public static class UserConstants
     public static void Add(ConstantInfo constant, string? path = null)
     {
         Check(constant);
-        Write(Read(path).Where(c => !c.Name.Equals(constant.Name, StringComparison.OrdinalIgnoreCase)).Append(constant), path);
+        Change(constant.Name, constant.Text != null ? $"{constant.Name}\t{constant.Description}\t{constant.Text}"
+            : $"{constant.Name}\t{constant.Description}\t{ModelFiles.Number(constant.SiValue)}\t{constant.SiUnit}\t{ModelFiles.Number(constant.EngValue)}\t{constant.EngUnit}", path);
     }
 
-    public static void Remove(string name, string? path = null) => Write(Read(path).Where(c => !c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)), path);
+    /// <exception cref="IOException">The file cannot be read or written.</exception>
+    public static void Remove(string name, string? path = null) => Change(name, null, path);
 
-    private static void Write(IEnumerable<ConstantInfo> constants, string? path)
+    /// <summary>Changes the line of one constant. Everything else in the file stays: remarks, and lines that LibreSolvE cannot read.</summary>
+    private static void Change(string name, string? line, string? path)
     {
         path ??= DefaultPath;
-        var all = constants.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).ToList();
-        var text = new StringBuilder("//Name [tab] Description [tab] SIValue [tab] SIUnits [tab] EngValue [tab] EngUnits\r\n");
-        foreach (var c in all)
-            text.Append(c.Text != null ? $"{c.Name}\t{c.Description}\t{c.Text}\r\n" : $"{c.Name}\t{c.Description}\t{ModelFiles.Number(c.SiValue)}\t{c.SiUnit}\t{ModelFiles.Number(c.EngValue)}\t{c.EngUnit}\r\n");
+        // A file that is there but cannot be read must not be replaced by a new one.
+        var lines = File.Exists(path) ? Lines(path) : new List<string>();
+        if (lines.Count == 0) lines.Add("//Name [tab] Description [tab] SIValue [tab] SIUnits [tab] EngValue [tab] EngUnits");
+        bool Has(string l) => l.Split('\t')[0].Trim().Equals(name, StringComparison.OrdinalIgnoreCase);
+        int at = lines.FindIndex(Has);
+        lines.RemoveAll(Has);
+        if (line != null) lines.Insert(at < 0 ? lines.Count : at, line);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         string half = path + ".new";
-        File.WriteAllText(half, text.ToString());
+        File.WriteAllText(half, string.Concat(lines.Select(l => l + "\r\n")));
         File.Move(half, path, overwrite: true);
-        VariableStore.UserConstants = all;
+        VariableStore.UserConstants = Known(lines);
     }
 
     /// <summary>The line that gives one model the constant, so that it also solves where the file is not.</summary>

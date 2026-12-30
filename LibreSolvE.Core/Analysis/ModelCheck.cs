@@ -17,6 +17,7 @@ public sealed record ModelCheck(int Equations, int Variables, IReadOnlyList<stri
         var equations = executor.EquationVariables.ToList();
         var calls = executor.CallVariables.ToList();
         var given = result.BoundInputs.Select(b => b.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var integrated = executor.IntegrationVariables.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var number = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var names = new List<string>();
         var rows = new List<List<int>>();
@@ -24,11 +25,12 @@ public sealed record ModelCheck(int Equations, int Variables, IReadOnlyList<stri
         void Row(IEnumerable<string> variables, int line, string text)
         {
             var row = new List<int>();
-            foreach (string name in variables.Where(v => !v.EndsWith('$') && !given.Contains(v)).Distinct(StringComparer.OrdinalIgnoreCase))
+            foreach (string name in variables.Where(v => !v.EndsWith('$') && !given.Contains(v) && !integrated.Contains(v)).Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (!number.TryGetValue(name, out int at)) { number[name] = at = names.Count; names.Add(name); }
                 row.Add(at);
             }
+            if (row.Count == 0 && variables.Any(integrated.Contains)) return;
             rows.Add(row);
             where.Add((line, text));
         }

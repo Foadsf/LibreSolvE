@@ -169,8 +169,7 @@ public static class TableDialogs
         {
             int r = rows.SelectedIndex switch { 0 => row, 2 => table.RowCount, _ => 0 }, c = columns.SelectedIndex switch { 0 => column, 2 => table.ColumnCount, _ => 0 };
             int skipped = what.SelectedIndex;
-            if (rows.SelectedIndex == 3) table.InsertRows(0, Math.Max(1, text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').Length - skipped));
-            table.PasteSpecial(r, c, text, (PastedHeadings)skipped, Separator(separator.SelectedIndex));
+            table.PasteSpecial(r, c, text, (PastedHeadings)skipped, Separator(separator.SelectedIndex), inNewRows: rows.SelectedIndex == 3);
             accept();
         });
     }

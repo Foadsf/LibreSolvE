@@ -55,7 +55,7 @@ public sealed class PlotCommandTests : IDisposable
     {
         var session = Solved("n=3\n" + Squares.Replace("i^2", "i^2*n"));
         session.NewPlot(new PlotRequest(new[] { new CurveRequest("ARR", "x[i]", "y[i]") { FollowsTable = true }, new CurveRequest("ARR", "x[i]", "y[i]") }));
-        session.Refresh(new EesDocument { EquationsText = "n=5\n" + Squares.Replace("i^2", "i^2*n") }, new LseRunOptions());
+        session.Refresh(new EesDocument { EquationsText = "n=5\n" + Squares.Replace("i^2", "i^2*n") }, new LseRunOptions(), session.ModelPath);
         session.Solve();
         Assert.Equal(125, session.Plots[0].Data.Series[0].YValues[^1]);
         Assert.Equal(75, session.Plots[0].Data.Series[1].YValues[^1]);
@@ -80,7 +80,7 @@ public sealed class PlotCommandTests : IDisposable
         session.NewPropertyPlot("Water", "TS", Array.Empty<double>(), Array.Empty<double>());
         SessionPlot plot = Assert.Single(twin.Plots);
         Assert.Equal(("mine", "before"), (plot.Name, plot.Data.Settings.Title));
-        twin.Refresh(new EesDocument { EquationsText = "n=5\n" + Squares.Replace("i^2", "i^2*n") }, new LseRunOptions());
+        twin.Refresh(new EesDocument { EquationsText = "n=5\n" + Squares.Replace("i^2", "i^2*n") }, new LseRunOptions(), session.ModelPath);
         twin.Solve();
         Assert.Equal(125, twin.Plots[0].Data.Series[0].YValues[^1]);
         Assert.Equal(75, session.Plots[0].Data.Series[0].YValues[^1]);

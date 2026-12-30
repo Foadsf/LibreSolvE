@@ -118,7 +118,9 @@ public abstract class GridTable
 
     /// <summary>EES's Paste Special for Lookup tables: text from another program, with the names and units of the columns in it. The table gets the rows and columns it needs.</summary>
     /// <param name="separator">What stands between the cells besides a tab; '\0' for the tab alone, ' ' for any number of spaces.</param>
-    public void PasteSpecial(int row, int column, string text, PastedHeadings headings, char separator = '\0')
+    /// <param name="inNewRows">Puts new rows before <paramref name="row"/> and pastes into those.</param>
+    /// <exception cref="FormatException">The text does not fit; the table stays as it was.</exception>
+    public void PasteSpecial(int row, int column, string text, PastedHeadings headings, char separator = '\0', bool inNewRows = false)
     {
         if (this is not LookupGrid) throw new FormatException("Only a Lookup table takes the names of its columns with the numbers.");
         if (row < 0 || column < 0 || column > ColumnCount) throw new FormatException("The first row and column are 1 or more, and there is no gap between the columns.");
@@ -135,20 +137,20 @@ public abstract class GridTable
             string name = above > 0 && c < lines[0].Length ? lines[0][c].Trim().Trim('"') : "", unit = above > 1 && c < lines[1].Length ? lines[1][c].Trim().Trim('"', '[', ']') : "";
             // LibreSolvE copies headings as T [C].
             if (above == 1 && System.Text.RegularExpressions.Regex.Match(name, @"^(.+?)\s*\[([^\[\]]*)\]$") is { Success: true } both && both.Groups[2].Value.Any(char.IsLetter)) (name, unit) = (both.Groups[1].Value, both.Groups[2].Value);
+            if (name.Length == 0 && column + c < ColumnCount) name = Heading(column + c).Name;
             if (name.Length > 0 && !taken.Add(name)) throw new FormatException($"Two columns would have the name '{name}'.");
             names.Add((name, unit));
         }
-        for (int c = ColumnCount; c < column + width; c++)
-        {
-            string free = names[c - column].Name;
-            for (int n = c + 1; free.Length == 0; n++) if (!taken.Contains($"Column{n}")) taken.Add(free = $"Column{n}");
-            InsertColumn(c, free, names[c - column].Unit);
-        }
+        for (int c = 0; c < width; c++)
+            for (int n = column + c + 1; names[c].Name.Length == 0; n++) if (taken.Add($"Column{n}")) names[c] = ($"Column{n}", names[c].Unit);
         // Names that change places, such as x and y, would be there twice on the way.
-        var changed = Enumerable.Range(0, width).Where(c => names[c].Name.Length > 0 && names[c].Name != Heading(column + c).Name).ToList();
+        int old = Math.Min(width, ColumnCount - column);
+        var changed = Enumerable.Range(0, old).Where(c => names[c].Name != Heading(column + c).Name).ToList();
         foreach (int c in changed) Rename(column + c, $"~{c}~", Heading(column + c).Unit);
+        for (int c = old; c < width; c++) InsertColumn(column + c, names[c].Name, names[c].Unit);
         foreach (int c in changed) Rename(column + c, names[c].Name, Heading(column + c).Unit);
-        if (above > 0) for (int c = 0; c < width; c++) if (names[c].Unit.Length > 0) Rename(column + c, Heading(column + c).Name, names[c].Unit);
+        if (above > 0) for (int c = 0; c < old; c++) if (names[c].Unit.Length > 0) Rename(column + c, Heading(column + c).Name, names[c].Unit);
+        if (inNewRows) InsertRows(row, lines.Count - above);
         Paste(row, column, string.Join("\n", lines.Skip(above).Select(l => string.Join('\t', l.Select(cell => cell.Trim())))));
     }
 

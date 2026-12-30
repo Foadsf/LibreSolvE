@@ -438,10 +438,10 @@ public sealed class EesSavingTests : IDisposable
         Assert.Equal((5, true, false), (kept2.Rows[1][1], kept2.IsInput[1][1], kept2.IsInput[1][0]));
     }
 
-    [Fact]
+    [CorpusFact]
     public void The_colours_in_the_examples_of_EES_are_read()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        string folder = CorpusFactAttribute.Folder!;
         var doc = EesBinaryCodec.ReadFile(Directory.EnumerateFiles(folder, "Tungsten.EES", SearchOption.AllDirectories).First());
         var table = doc.EmbeddedLookupTables.GetAllTables().First(t => t.Columns.Contains("lambda"));
         Assert.Equal((4, 4), (table.Look.ColumnColour("lambda"), table.Look.RowColour(0)));
@@ -490,10 +490,10 @@ public sealed class EesSavingTests : IDisposable
         Assert.Equal(("the 'answer'", 1, null, ""), (look("z").Key, look("z").KeyOrder, look("y").Key, look("x").Key));
     }
 
-    [Fact]
+    [CorpusFact]
     public void The_key_variables_in_the_examples_of_EES_are_read()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        string folder = CorpusFactAttribute.Folder!;
         var keys = Directory.EnumerateFiles(folder, "*.*", SearchOption.AllDirectories).Where(f => Path.GetFileName(f).ToLowerInvariant() is "ch1ex.ees" or "dinner.ees" or "guesses.ees")
             .SelectMany(f => EesBinaryCodec.ReadFile(f).Variables.Where(v => v.KeyOrder > 0)).ToDictionary(v => v.Name, v => (v.KeyOrder, v.KeyComment));
         Assert.Equal((2, "temperature at the throttle outlet"), keys["T_2"]);
@@ -533,10 +533,10 @@ public sealed class EesSavingTests : IDisposable
         Assert.False(plot.CanRedo);
     }
 
-    [Fact]
+    [CorpusFact]
     public void Drawings_in_the_plots_of_EES_have_their_colours()
     {
-        if (Environment.GetEnvironmentVariable("EES_CORPUS_DIR") is not { Length: > 0 } folder) return;
+        string folder = CorpusFactAttribute.Folder!;
         List<PlotShape> Of(string name) => EesBinaryCodec.ReadFile(Directory.EnumerateFiles(folder, name, SearchOption.AllDirectories).First()).CurrentPlots(null, null).SelectMany(p => p.Shapes).ToList();
         Assert.Contains(Of("Blasius.EES"), s => s is { Kind: PlotShapeKind.Arrow, Color: "#FF0000" });
         Assert.Contains(Of("genetic_test1.EES"), s => s is { Kind: PlotShapeKind.Ellipse, Fill: "#FF0000" });

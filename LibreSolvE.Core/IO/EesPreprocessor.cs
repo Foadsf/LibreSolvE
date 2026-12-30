@@ -92,7 +92,7 @@ public static partial class EesPreprocessor
     [GeneratedRegex(@"^\$RunMacroAfter\b(\s*/A\b)?\s*((?:[^{""/]|/(?!/))*)", RegexOptions.IgnoreCase)]
     private static partial Regex RunMacroAfterRegexPattern();
     private static readonly Regex RunMacroAfterRegex = RunMacroAfterRegexPattern();
-    [GeneratedRegex(@"^\$(Export|ExportText|ExportPlot|Import|ImportText|SaveTable|SaveLookup|SaveVarInfo|CopyToLookup|ClearLookup|ClearParametric|UpdateGuesses|StopCrit(eria)?|Trace|ShowWindow|HideWindow|SumRow|Arrays)\b", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^\$(Export|ExportText|ExportPlot|Import|ImportText|SaveTable|OpenLookup|SaveLookup|SaveVarInfo|CopyToLookup|ClearLookup|ClearParametric|UpdateGuesses|StopCrit(eria)?|Trace|ShowWindow|HideWindow|SumRow|Arrays)\b", RegexOptions.IgnoreCase)]
     private static partial Regex DataDirectiveRegexPattern();
     private static readonly Regex DataDirectiveRegex = DataDirectiveRegexPattern();
 
