@@ -10,20 +10,20 @@ internal static class Starter
 {
     public static Start Find()
     {
-        bool keys = !Console.IsInputRedirected, text = !Console.IsOutputRedirected;
         if (OperatingSystem.IsWindows())
         {
             bool opened = OpenedInWindows();
-            return new(keys && text && !opened, opened, opened);
+            return new(!opened && !Console.IsInputRedirected && !Console.IsOutputRedirected, opened, opened);
         }
+        bool keys = !Console.IsInputRedirected, text = !Console.IsOutputRedirected;
         if (keys && text)
         {
             bool opened = OperatingSystem.IsMacOS() && OpenedInFinder();
             return new(!opened, opened, false);
         }
         // A file manager gives its programs no terminal. Scripts do the same, but they mostly read the text through a pipe.
-        bool alone = !keys && !text && Console.IsErrorRedirected && !Has("SSH_CONNECTION") && !HasControllingTerminal()
-            && (OperatingSystem.IsMacOS() || ((Has("DISPLAY") || Has("WAYLAND_DISPLAY")) && !WritesToPipe()));
+        bool alone = !keys && !text && Console.IsErrorRedirected && !Has("SSH_CONNECTION") && !HasControllingTerminal() && !WritesToPipe()
+            && (OperatingSystem.IsMacOS() || Has("DISPLAY") || Has("WAYLAND_DISPLAY"));
         // A menu entry, or "Open With", leaves the number of the program that it started. What that program starts has another number.
         return new(false, alone, alone && Environment.GetEnvironmentVariable("GIO_LAUNCHED_DESKTOP_FILE_PID") == Environment.ProcessId.ToString());
     }
@@ -38,8 +38,13 @@ internal static class Starter
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
+    [DllImport("libc")]
+    private static extern long lseek(int file, long offset, int from);
+
     private static bool WritesToPipe()
     {
+        // There is no /proc on macOS. A pipe has no position there, and what a launcher gives, /dev/null, has one.
+        if (OperatingSystem.IsMacOS()) return lseek(1, 0, 1) < 0;
         try { return File.ResolveLinkTarget("/proc/self/fd/1", false)?.Name.StartsWith("pipe:", StringComparison.Ordinal) == true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
@@ -89,6 +94,7 @@ internal static class Starter
     {
         if (!Environment.UserInteractive || Has("WT_SESSION") || Has("TERM") || Has("MSYSTEM") || Has("SSH_CONNECTION")) return false;
         const int output = -11;
+        // Without a console, .NET must not be asked about it: it remembers the answer after NeedConsole has made one.
         bool nowhere = GetStdHandle(output) is 0 or -1;
         return OnConsole() <= 1 && (nowhere || !Console.IsOutputRedirected);
     }

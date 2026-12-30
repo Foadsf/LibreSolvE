@@ -24,22 +24,20 @@ look() { # what, expected
   while [ $n -lt 20 ]; do n=$((n+1)); sleep 1; seen=$(face); [ "$seen" = "$2" ] && [ $n -ge 5 ] && break; done
   echo "$1 -> $seen"
   pkill -f "^$program" || true; sleep 1
-  [ "$seen" = "$2" ] || fail "$1 should open the $2, not the $seen"
+  [ "$seen" = "$2" ] || { cat -v "$out"; [ "$os" != Darwin ] || ps -axo pid,ppid,lstart,command | grep -iE "terminal|login|zsh|lse" | cut -c1-200; fail "$1 should open the $2, not the $seen"; }
 }
 
 if command -v python3 > /dev/null; then
-  python3 - "$program" <<'PY' &
-import os, pty, sys, time
+  python3 - "$program" "$out" <<'PY' &
+import os, pty, sys
 os.environ["TERM"] = "xterm-256color"
 pid, fd = pty.fork()
 if pid == 0: os.execv(sys.argv[1], [sys.argv[1]])
-import threading
-def drain():
-    try:
-        while os.read(fd, 65536): pass
-    except OSError: pass
-threading.Thread(target=drain, daemon=True).start()
-os.waitpid(pid, 0)
+text = b""
+try:
+    while part := os.read(fd, 65536): text += part
+except OSError: pass
+open(sys.argv[2], "wb").write(text[-3000:] + b"\nstatus %d\n" % os.waitpid(pid, 0)[1])
 PY
   look "typed in a terminal" "terminal app"
 fi
